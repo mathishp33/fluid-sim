@@ -33,8 +33,31 @@ EXPERIENCES.md (protocoles).
   pression d'une cuve fermée pleine de liquide qui oscille de quelques kPa sous un corps libre ; masse ajoutée apparente jusqu'à
   1.4 quand le pas double au démarrage.
 - [M] Grains : leur sédimentation ignore les corps (la fermeture les pousse hors du corps, mais ils n'y voient pas une paroi).
-- [M] Plus tard : bloc de glace qui fond, bûche qui brûle, liaisons, butées, ressorts, formes non convexes, température non uniforme
-  dans un corps (nombre de Biot élevé).
+- [M] Séparer les solides, pour les mécanismes qu'on peine à faire en 2D, où des pièces se croisent sur des plans différents
+  (bielle qui passe devant une roue ; deux roues sur un même axe, l'engrenage composé, impossible aujourd'hui : SOLID.md § 8) :
+  des groupes de contact, `corps … groupe 2` — un corps ne touche que les corps de son groupe (toujours les bords et les solides),
+  deux corps de groupes différents se traversent. Contacts : un test de plus par paire (mp_contacts.rs), corps libres comme
+  pièces menées. Le fluide voit les deux : la somme des fractions de corps qui se recouvrent, aujourd'hui plafonnée à 1, est à
+  remplacer par l'aire de leur union ; à voir, la vitesse donnée au fluide d'une maille couverte par deux corps qui bougent
+  différemment, et la chaleur entre deux corps qui se recouvrent.
+- [M] Corps sur mesure : formes composées de formes simples, par union et par différence — extruder un disque dans un rect (rect
+  percé), anneau, L, bras percé à ses charnières, roue à rayons : `corps rect (0.1, 0.1) (0.3, 0.2) moins disque (0.2, 0.15)
+  rayon 0.03 "acier"`. Aujourd'hui un corps est convexe (disque, rect, polygone convexe : `Shape`, mp_bodies.rs). Pistes : fraction
+  de maille et ouvertures des faces par morceaux convexes signés (A − B, c'est A moins A ∩ B, et A ∩ B est convexe : le découpage
+  de Sutherland–Hodgman suffit) ; contacts par découpe en morceaux convexes (SAT par paire de morceaux) ; masse, centre et inertie
+  sommés ; le contour pour le dessin, et un outil « percer » dans la fenêtre.
+- [M] Pendules articulés (double, triple pendule) : il manque les mécanismes à plusieurs degrés de liberté. Aujourd'hui un
+  mécanisme a un seul angle θ (pendule simple : période à 2e-5 près, SOLID.md § 8) et un corps libre ne tourne qu'autour d'un point
+  fixe (`pivot (x, y)`). À faire : des angles θ1 … θn ; une articulation entre deux pièces (le bras i tourne autour d'un point du
+  bras i − 1 : `pièce rect … articulée sur "P.bras1" en (x, y)`) ; les équations de Lagrange M(θ) θ̈ + termes de Coriolis = Q, de
+  matrice de masse n × n (aujourd'hui l'inertie ramenée à l'arbre, un nombre) ; pas de contact entre deux bras à leur charnière
+  (groupes, ci-dessus). Couplage au fluide explicite comme aujourd'hui (forces de la dernière projection) : un bras léger dans
+  l'eau demandera peut-être le couplage monolithique des corps libres (masse ajoutée). Validation : petites oscillations d'un
+  double pendule aux deux fréquences propres (ω² = (2 ± √2) g/l pour deux masses égales au bout de bras égaux), énergie presque
+  gardée dans l'air ; triple pendule chaotique (deux départs écartés de 1e-6 rad qui divergent) ; amorti dans l'eau. Exemple
+  `experiences/triple_pendule.exp`.
+- [M] Plus tard : bloc de glace qui fond, bûche qui brûle, autres liaisons (glissière entre deux corps, câble), butées, ressorts,
+  température non uniforme dans un corps (nombre de Biot élevé).
 
 ### Poudres, grains et feux (voir GRANULAIRE.md)
 - [M] Lit fluidisé trop agité : au-delà de la vitesse minimale de fluidisation (juste, voir MESURES.md), le lit gonfle trop (×2 au
