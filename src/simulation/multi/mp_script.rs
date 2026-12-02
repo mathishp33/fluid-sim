@@ -967,6 +967,27 @@ const NOT_ACTIONS: [&str; 20] = [
 ];
 
 /// nom d'une variable du protocole (`soit`, la commande d'un régulateur) : lettres, chiffres, « _ », pas un mot du protocole
+/// Groupes de contact après « groupe » : un ou plusieurs numéros de 1 à MAX_CONTACT_GROUP (`groupe 2`, `groupes 1 et 3`,
+/// `groupes 1, 2, 4`) ; leur masque (bit g − 1 pour le groupe g).
+fn contact_groups(p: &mut P) -> R<u32> {
+    use super::mp_bodies::MAX_CONTACT_GROUP;
+    let mut mask = 0u32;
+    loop {
+        let g = p.count("le numéro du groupe de contact")?;
+        if g > MAX_CONTACT_GROUP as usize {
+            return p.err(format!("groupe de contact {g} : les groupes vont de 1 à {MAX_CONTACT_GROUP}"));
+        }
+        mask |= 1 << (g - 1);
+        // (« et » ou une virgule : un autre numéro suit ; un numéro seul aussi)
+        if p.peek_w() == Some("et") || p.peek() == Some(&Tok::Comma) {
+            p.i += 1;
+        } else if !matches!(p.peek(), Some(Tok::N(_))) {
+            break;
+        }
+    }
+    Ok(mask)
+}
+
 fn check_var_name(p: &P, name: &str) -> R<()> {
     if !name.chars().next().is_some_and(|c| c.is_alphabetic()) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
         return p.err(format!("« {name} » : un nom de variable est fait de lettres, de chiffres et de « _ », et commence par une lettre"));
@@ -1481,6 +1502,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 load: None,
                 temp: None,
                 name: None,
+                groups: None,
             };
             let deg = |p: &mut P, what: &str| -> R<f64> {
                 let v = p.number(what)?;
@@ -1488,7 +1510,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 Ok(if unit { v.to_degrees() } else { v })
             };
             while !p.done() {
-                match p.word("une option (axe, angle, alésage, piston, cylindre, chambre, paroi, rotation, libre, inertie, couple, nom, à T)")?.as_str() {
+                match p.word("une option (axe, angle, alésage, piston, cylindre, chambre, paroi, rotation, libre, inertie, couple, nom, groupe, à T)")?.as_str() {
+                    "groupe" | "groupes" => spec.groups = Some(spec.groups.unwrap_or(0) | contact_groups(p)?),
                     "axe" => spec.axis_deg = deg(p, "la direction de l'axe du cylindre")?,
                     "angle" => spec.angle_deg = deg(p, "l'angle de départ depuis le point mort haut")?,
                     "alesage" => spec.bore = Some(p.quantity(Dim::Length, "l'alésage")?),
@@ -1589,7 +1612,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 return p.err("le rayon d'une roue doit être positif");
             }
             let mut spec =
-                WheelSpec { center, r, material: "acier".into(), on: WheelOn::Mesh(String::new()), teeth: None, blades: None, angle_deg: 0.0, name: None, temp: None };
+                WheelSpec { center, r, material: "acier".into(), on: WheelOn::Mesh(String::new()), teeth: None, blades: None, angle_deg: 0.0, name: None, temp: None, groups: None };
             let (mut on, mut ratio) = (None, None);
             while !p.done() {
                 // (le matériau, entre guillemets, n'importe où parmi les options)
@@ -1598,7 +1621,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     p.i += 1;
                     continue;
                 }
-                match p.word("une option (sur, engrène, rapport, dents, pales, angle, nom, à T) ou le matériau entre guillemets")?.as_str() {
+                match p.word("une option (sur, engrène, rapport, dents, pales, angle, nom, groupe, à T) ou le matériau entre guillemets")?.as_str() {
+                    "groupe" | "groupes" => spec.groups = Some(spec.groups.unwrap_or(0) | contact_groups(p)?),
                     "sur" => on = Some(WheelOn::Shaft { mech: p.named("le mécanisme qui porte la roue", Kind::Mech)?, ratio: 1.0 }),
                     "engrene" => on = Some(WheelOn::Mesh(p.named("la roue qu'elle engrène", Kind::Wheel)?)),
                     "rapport" => {
@@ -1636,7 +1660,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                         spec.name = Some(n);
                     }
                     "a" => spec.temp = Some(p.quantity(Dim::Temp, "la température de la roue")?),
-                    o => return p.err(format!("option « {o} » inconnue après « roue » : sur \"mécanisme\" [rapport k] ou engrène \"roue\", dents n, pales n longueur L [épaisseur e], angle a, nom \"R\", à T")),
+                    o => return p.err(format!("option « {o} » inconnue après « roue » : sur \"mécanisme\" [rapport k] ou engrène \"roue\", dents n, pales n longueur L [épaisseur e], angle a, nom \"R\", groupe g, à T")),
                 }
             }
             spec.on = match (on, ratio) {
@@ -1656,7 +1680,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         "piece" => {
             // pièce <forme> ["matériau"] [angle a] sur "M" [position "x(θ)" "y(θ)"] [angle "a(θ)"] [nom "P"] [à T]
             let shape = body_shape(p)?;
-            let mut spec = PieceSpec { shape, material: "acier".into(), angle: 0.0, mech: String::new(), x: None, y: None, a: None, name: None, temp: None };
+            let mut spec = PieceSpec { shape, material: "acier".into(), angle: 0.0, mech: String::new(), x: None, y: None, a: None, name: None, temp: None, groups: None };
             let formula = |p: &mut P, what: &str| -> R<String> {
                 let f = p.string(what)?;
                 if let Err(e) = super::mp_fields::Formula::parse_vars(&norm(&f), &super::mp_mechanism::PIECE_VARS) {
@@ -1670,7 +1694,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     p.i += 1;
                     continue;
                 }
-                match p.word("une option (sur, position, angle, nom, à T) ou le matériau entre guillemets")?.as_str() {
+                match p.word("une option (sur, position, angle, nom, groupe, à T) ou le matériau entre guillemets")?.as_str() {
+                    "groupe" | "groupes" => spec.groups = Some(spec.groups.unwrap_or(0) | contact_groups(p)?),
                     "sur" => spec.mech = p.named("le mécanisme qui mène la pièce", Kind::Mech)?,
                     "position" => {
                         p.eat_w("formule");
@@ -1692,7 +1717,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                         spec.name = Some(n);
                     }
                     "a" => spec.temp = Some(p.quantity(Dim::Temp, "la température de la pièce")?),
-                    o => return p.err(format!("option « {o} » inconnue après « pièce » : sur \"mécanisme\", position \"x\" \"y\", angle \"a\" (formules), angle a, nom \"P\", à T")),
+                    o => return p.err(format!("option « {o} » inconnue après « pièce » : sur \"mécanisme\", position \"x\" \"y\", angle \"a\" (formules), angle a, nom \"P\", groupe g, à T")),
                 }
             }
             if spec.mech.is_empty() {
@@ -1745,7 +1770,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 Ok(if unit { v } else { v.to_radians() })
             };
             while !p.done() {
-                match p.word("une option (angle, fixe, libre, bloqué, vitesse, rotation, oscillation, période, pivot, masse volumique, rebond, frottement, nom, à T)")?.as_str() {
+                match p.word("une option (angle, fixe, libre, bloqué, vitesse, rotation, oscillation, période, pivot, masse volumique, rebond, frottement, groupe, nom, à T)")?.as_str() {
+                    "groupe" | "groupes" => motion.groups = Some(motion.groups.unwrap_or(0) | contact_groups(p)?),
                     "a" => temp = Some(p.quantity(Dim::Temp, "la température du corps")?),
                     "angle" if p.peek_w() == Some("formule") => {
                         let f = law_formulas(p, 1, "angle")?;
@@ -1854,7 +1880,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                         return p.err(format!(
                             "option « {o} » inconnue après « corps » : angle <a>, fixe, libre, bloqué x | y | rotation, vitesse (vx, vy), \
                              rotation <ω>, oscillation (vx, vy) | oscillation rotation <ω> avec période <T>, pivot (x, y), masse volumique <ρ>, \
-                             rebond <e>, frottement <μ>, nom \"X\", à <T> ; lois en formules : position | vitesse | accélération formule \"…\" \"…\", \
+                             rebond <e>, frottement <μ>, groupe <g> [et <g2> …], nom \"X\", à <T> ; lois en formules : position | vitesse | accélération formule \"…\" \"…\", \
                              angle | rotation formule \"…\", force formule \"…\" \"…\", couple formule \"…\""
                         ))
                     }

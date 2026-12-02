@@ -33,13 +33,13 @@ EXPERIENCES.md (protocoles).
   pression d'une cuve fermée pleine de liquide qui oscille de quelques kPa sous un corps libre ; masse ajoutée apparente jusqu'à
   1.4 quand le pas double au démarrage.
 - [M] Grains : leur sédimentation ignore les corps (la fermeture les pousse hors du corps, mais ils n'y voient pas une paroi).
-- [M] Séparer les solides, pour les mécanismes qu'on peine à faire en 2D, où des pièces se croisent sur des plans différents
-  (bielle qui passe devant une roue ; deux roues sur un même axe, l'engrenage composé, impossible aujourd'hui : SOLID.md § 8) :
-  des groupes de contact, `corps … groupe 2` — un corps ne touche que les corps de son groupe (toujours les bords et les solides),
-  deux corps de groupes différents se traversent. Contacts : un test de plus par paire (mp_contacts.rs), corps libres comme
-  pièces menées. Le fluide voit les deux : la somme des fractions de corps qui se recouvrent, aujourd'hui plafonnée à 1, est à
-  remplacer par l'aire de leur union ; à voir, la vitesse donnée au fluide d'une maille couverte par deux corps qui bougent
-  différemment, et la chaleur entre deux corps qui se recouvrent.
+- [M] Groupes de contact (faits, SOLID.md § 8), suites : la vitesse donnée au fluide d'une maille couverte par deux corps qui
+  bougent différemment (celle du corps qui la couvre le plus) ; la chaleur entre deux corps qui se recouvrent ; la lame de liquide
+  prise entre deux corps qui se traversent à plat — un bloc qui tombe dans l'eau sur un bloc d'un autre groupe s'arrête dessus,
+  le liquide ne s'échappe que par les côtés (dans l'air, il le traverse) ; l'engrenage composé (deux roues sur un même axe, dont
+  le fluide voit maintenant l'union) est à essayer ; le coup de pression asymétrique de l'air pincé quand un corps dont les côtés
+  tombent pile sur des lignes de la grille entre à plat dans un autre (bloc de 3 × 2 cm : couple vingt fois plus fort que décalé
+  de 0.1 mm, il retombe sur un coin et peut basculer), cause à trouver.
 - [M] Corps sur mesure : formes composées de formes simples, par union et par différence — extruder un disque dans un rect (rect
   percé), anneau, L, bras percé à ses charnières, roue à rayons : `corps rect (0.1, 0.1) (0.3, 0.2) moins disque (0.2, 0.15)
   rayon 0.03 "acier"`. Aujourd'hui un corps est convexe (disque, rect, polygone convexe : `Shape`, mp_bodies.rs). Pistes : fraction
@@ -51,7 +51,10 @@ EXPERIENCES.md (protocoles).
   fixe (`pivot (x, y)`). À faire : des angles θ1 … θn ; une articulation entre deux pièces (le bras i tourne autour d'un point du
   bras i − 1 : `pièce rect … articulée sur "P.bras1" en (x, y)`) ; les équations de Lagrange M(θ) θ̈ + termes de Coriolis = Q, de
   matrice de masse n × n (aujourd'hui l'inertie ramenée à l'arbre, un nombre) ; pas de contact entre deux bras à leur charnière
-  (groupes, ci-dessus). Couplage au fluide explicite comme aujourd'hui (forces de la dernière projection) : un bras léger dans
+  (groupes de contact, faits). À comprendre d'abord : un pendule libre sur un pivot dans l'air ne garde pas son amplitude (bras
+  d'acier de 12 × 1 cm, maille de 1 cm, lâché à 40°) — il remonte à 40.7° puis 41.8° au bout de deux périodes à pas de 2.5 ms,
+  mais redescend à 39.5° puis 38.2° à pas de 1 ms ; bilan d'énergie du couplage d'un corps libre sur un pivot. Couplage au
+  fluide explicite comme aujourd'hui (forces de la dernière projection) : un bras léger dans
   l'eau demandera peut-être le couplage monolithique des corps libres (masse ajoutée). Validation : petites oscillations d'un
   double pendule aux deux fréquences propres (ω² = (2 ± √2) g/l pour deux masses égales au bout de bras égaux), énergie presque
   gardée dans l'air ; triple pendule chaotique (deux départs écartés de 1e-6 rad qui divergent) ; amorti dans l'eau. Exemple

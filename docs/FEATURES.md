@@ -120,6 +120,14 @@ détail dans les documents de conception et l'historique git.
   garde 1.65 K d'écart), chauffage coupé à la mise à jour qui suit une consigne abaissée après 3 s de saturation ; pression d'une
   cuve tenue par une pompe réversible, CPU et GPU d'accord à quelques Pa près, exemple `experiences/pression_reglee.exp` (composant
   `compresseur_regle.exp` : la pompe compense un consommateur sans écart restant).
+- Groupes de contact `corps … groupe 2 [et 3]` (aussi `vilebrequin`, `roue`, `pièce` ; 32 groupes, le 1 par défaut) : deux corps
+  sans groupe commun se traversent, comme dans deux plans ; les bords et les solides les arrêtent toujours. Le fluide voit leur
+  union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à
+  la pression du fluide le plus proche et hors du bilan de volume. Un bloc du groupe 2 traverse un bloc posé au fond d'une cuve
+  d'air fermée et se pose au sol, dans lui : masse d'air gardée à 1e-14 près, l'air se détend de la place rendue (pression
+  × 0.9726, entre l'isotherme 0.9789 et l'adiabatique 0.9706). Deux pendules lâchés à ±40° se croisent et remontent à 40.4° (de
+  groupes différents) ou se heurtent vers 22° (du même groupe) ; exemple `experiences/pendules_croises.exp` (composant
+  `pendule.exp`), outil de la fenêtre d'expérience (contour coloré par groupe) ; état version 26.
 
 ## Expériences et interface
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir

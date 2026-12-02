@@ -1,5 +1,6 @@
 //! Contacts des corps libres (solides mobiles, étape 4 de SOLID.md) : contre les bords du domaine, les solides fixes (mailles
-//! carrées) et les autres corps.
+//! carrées) et les autres corps — ceux qui partagent l'un de ses groupes de contact (`RigidBody::touches`) ; les autres, il les
+//! traverse.
 //!
 //! Contact SOUPLE, comme dans la méthode des éléments discrets : dès qu'un corps passe à moins de la peau (CONTACT_SKIN maille) d'un
 //! obstacle, de profondeur δ = peau − écart, une force normale F_n = k (δ − δ0) − c v_n (ressort-amortisseur, jamais attractive) et
@@ -318,9 +319,9 @@ impl MultiphaseSim {
                     }
                 }
             }
-            // autres corps (une fois par paire de corps libres)
+            // autres corps (une fois par paire de corps libres ; ceux d'autres groupes de contact se traversent)
             for (l, c) in self.bodies.iter().enumerate() {
-                if l == k || (c.is_free() && l < k) {
+                if l == k || (c.is_free() && l < k) || !b.touches(c) {
                     continue;
                 }
                 let (rb, rc) = (b.shape.radius(), c.shape.radius());
@@ -594,7 +595,7 @@ impl MultiphaseSim {
             let margin = (2.0 * v * self.last_dt.max(0.0)).max(dx);
             let mut vhit = if near(b, margin) { Some(v) } else { None };
             for (l, c) in self.bodies.iter().enumerate() {
-                if l == k {
+                if l == k || !b.touches(c) {
                     continue;
                 }
                 let d = sub(b.pos, c.pos);

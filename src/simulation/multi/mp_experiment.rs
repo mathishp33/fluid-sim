@@ -377,6 +377,8 @@ pub struct CrankSpec {
     pub temp: Option<f64>,
     /// nom (`nom "X"`) : relevés `vilebrequin "X" …`, pièces « X.manivelle », « X.bielle », « X.piston »
     pub name: Option<String>,
+    /// groupes de contact des pièces (masque) ; None : le groupe 1
+    pub groups: Option<u32>,
 }
 
 /// Grandeur mesurée sur un corps rigide.
@@ -525,6 +527,8 @@ pub struct BodyMotion {
     /// contacts : coefficient de restitution et de frottement (sinon ceux par défaut)
     pub restitution: Option<f64>,
     pub friction: Option<f64>,
+    /// groupes de contact (masque : bit g − 1 pour le groupe g) ; None : le groupe 1
+    pub groups: Option<u32>,
     /// lois en formules (variables `mp_bodies::LAW_VARS`) : translation et rotation imposées ; force (N/m) et couple (N) ajoutés à un
     /// corps libre
     pub lin_law: Option<super::mp_bodies::LinLaw>,
@@ -593,6 +597,9 @@ impl BodySpec {
         }
         if let Some(m) = motion.friction {
             b.friction = m;
+        }
+        if let Some(g) = motion.groups {
+            b.contact_groups = g;
         }
         if motion.free {
             b.motion = Motion::Free;
@@ -784,6 +791,8 @@ pub struct WheelSpec {
     pub angle_deg: f64,
     pub name: Option<String>,
     pub temp: Option<f64>,
+    /// groupes de contact (masque) ; None : le groupe 1
+    pub groups: Option<u32>,
 }
 
 /// Pièce menée par un mécanisme, en formules (`pièce <forme> … sur "X" …`).
@@ -800,6 +809,8 @@ pub struct PieceSpec {
     pub a: Option<String>,
     pub name: Option<String>,
     pub temp: Option<f64>,
+    /// groupes de contact (masque) ; None : le groupe 1
+    pub groups: Option<u32>,
 }
 
 /// Comparaison d'une condition d'arrêt (`simuler jusqu'à ce que <relevé> < v`)
@@ -1441,19 +1452,31 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             apply_tool_with(sim, MpTool::ClearCell, &cs, &tool_opts(t_amb, MpThermal::Passive));
             Ok(cs.len())
         }
-        Action::Crank(spec) => add_crank(sim, spec, base),
+        Action::Crank(spec) => {
+            let n0 = sim.bodies.len();
+            let n = add_crank(sim, spec, base)?;
+            set_contact_groups(sim, n0, spec.groups);
+            Ok(n)
+        }
         Action::Mechanism(s) => {
             let m = super::mp_mechanism::Mechanism::new(&s.name, s.angle_deg.to_radians(), s.omega, (!s.free).then_some(s.omega), s.inertia, s.load.clone());
             sim.add_mechanism(m)?;
             Ok(0)
         }
-        Action::Wheel(s) => add_wheel(sim, s),
+        Action::Wheel(s) => {
+            let n0 = sim.bodies.len();
+            let n = add_wheel(sim, s)?;
+            set_contact_groups(sim, n0, s.groups);
+            Ok(n)
+        }
         Action::Piece(s) => {
             let mi = sim.mechanism_named(&s.mech).ok_or_else(|| no_mechanism(&s.mech))?;
             let mat = find_solid(sim, &s.material)?;
             let mut b = s.shape.body(mat, s.angle, s.temp.unwrap_or(t_amb), &BodyMotion::default())?;
             b.name = s.name.clone().unwrap_or_default();
+            let n0 = sim.bodies.len();
             sim.add_formula_piece(mi, b, s.x.clone(), s.y.clone(), s.a.clone())?;
+            set_contact_groups(sim, n0, s.groups);
             Ok(1)
         }
         Action::Body { shape, material, angle, motion, temp, name } => {
@@ -1720,6 +1743,23 @@ fn add_crank(sim: &mut MultiphaseSim, spec: &CrankSpec, base: &Path) -> Result<u
 }
 
 /// Pose une roue (`roue …`) : sur l'arbre d'un mécanisme, ou qui en engrène une autre (même mécanisme)
+/// groupes de contact `groups` donnés aux corps posés depuis l'indice `n0` (pièces d'un mécanisme)
+fn set_contact_groups(sim: &mut MultiphaseSim, n0: usize, groups: Option<u32>) {
+    if let Some(g) = groups {
+        for b in &mut sim.bodies[n0..] {
+            b.contact_groups = g;
+        }
+    }
+}
+
+/// « , groupe 2 », « , groupes 1 et 3 » (rien sans groupe donné), pour les descriptions
+fn groups_text(groups: Option<u32>) -> String {
+    match groups {
+        Some(g) => format!(", groupe{} {}", if g.count_ones() > 1 { "s" } else { "" }, super::mp_bodies::contact_groups_text(g)),
+        None => String::new(),
+    }
+}
+
 fn add_wheel(sim: &mut MultiphaseSim, s: &WheelSpec) -> Result<usize, String> {
     use super::mp_mechanism::Rim;
     let mat = find_solid(sim, &s.material)?;
@@ -4027,6 +4067,7 @@ fn describe(a: &Action) -> String {
                 Some(n) => format!("{a}, nommé « {n} »"),
                 None => a,
             };
+            let a = format!("{a}{}", groups_text(motion.groups));
             if motion.free {
                 let m = motion;
                 let mut parts = vec![];
@@ -4099,7 +4140,7 @@ fn describe(a: &Action) -> String {
                 WheelOn::Mesh(w) => format!("qui engrène « {w} »"),
             };
             let name = s.name.as_ref().map_or(String::new(), |n| format!(" « {n} »"));
-            format!("roue{name} {} rayon {} m{rim}, « {} », {on}", fmt_point(s.center), fmt_num(s.r), s.material)
+            format!("roue{name} {} rayon {} m{rim}, « {} », {on}{}", fmt_point(s.center), fmt_num(s.r), s.material, groups_text(s.groups))
         }
         Action::Piece(s) => {
             let mut f = vec![];
@@ -4110,12 +4151,18 @@ fn describe(a: &Action) -> String {
                 f.push(format!("angle « {a} »"));
             }
             let name = s.name.as_ref().map_or(String::new(), |n| format!(" « {n} »"));
-            format!("pièce{name} « {} » sur « {} »{}", s.material, s.mech, if f.is_empty() { " (immobile)".to_string() } else { format!(" : {}", f.join(", ")) })
+            format!(
+                "pièce{name} « {} » sur « {} »{}{}",
+                s.material,
+                s.mech,
+                groups_text(s.groups),
+                if f.is_empty() { " (immobile)".to_string() } else { format!(" : {}", f.join(", ")) }
+            )
         }
         Action::Crank(c) => {
             let how = if c.free { "libre".to_string() } else { format!("mené à {} tr/min", fmt_num(c.omega * 60.0 / std::f64::consts::TAU)) };
             let cyl = if c.cylinder.is_some() { ", dans son cylindre" } else { "" };
-            format!("vilebrequin {} rayon {} m, bielle {} m, « {} »{cyl} — {how}", fmt_point(c.pivot), fmt_num(c.r), fmt_num(c.l), c.material)
+            format!("vilebrequin {} rayon {} m, bielle {} m, « {} »{cyl}{} — {how}", fmt_point(c.pivot), fmt_num(c.r), fmt_num(c.l), c.material, groups_text(c.groups))
         }
         Action::Let { value, .. } => match value {
             LetValue::Num(v) => format!("variable = {}", fmt_num(*v)),

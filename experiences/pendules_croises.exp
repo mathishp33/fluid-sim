@@ -1,0 +1,18 @@
+# Pendules croisés : les groupes de contact, pour les mécanismes dont les pièces se croisent en 2D. Deux paires de pendules d'acier
+# (bras de 12 × 1 cm, pivots écartés de 10 cm, composant « composants/pendule.exp »), lâchés de part et d'autre à 40° : ils se
+# rejoignent au milieu. À gauche, du même groupe, ils se heurtent quand leurs bouts se touchent (vers 21°) et repartent en
+# arrière. À droite, de groupes différents, ils se croisent comme s'ils battaient dans deux plans, et remontent de l'autre côté
+# à 39.5°, comme un pendule seul dans la même cuve. Maille de 1 cm : quelques secondes de calcul.
+#   fluid-sim experience experiences/pendules_croises.exp
+
+départ scénario "Cuve vide" grille 60 x 30 maille 1 cm
+
+# même groupe : ils se heurtent
+inclure "composants/pendule.exp" avec PX = 0.1, PY = 0.25, ANGLE = -40, NOM = gauche1
+inclure "composants/pendule.exp" avec PX = 0.2, PY = 0.25, ANGLE = 40, NOM = gauche2
+# groupes différents : ils se croisent
+inclure "composants/pendule.exp" avec PX = 0.4, PY = 0.25, ANGLE = -40, NOM = droite1
+inclure "composants/pendule.exp" avec PX = 0.5, PY = 0.25, ANGLE = 40, NOM = droite2, GROUPE = 2
+
+mesurer toutes les 5 ms : corps "gauche1" angle, corps "gauche2" angle, corps "droite1" angle, corps "droite2" angle
+simuler 1.2 s

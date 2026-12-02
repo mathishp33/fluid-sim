@@ -564,6 +564,39 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   roues sur un même axe se recouvrent en 2D) ; les pièces menées ne se touchent pas entre elles ; un corps libre rebondit sur une
   pièce menée sans que le mécanisme sente le choc.
 
+**Groupes de contact (fait le 2026-12-02).**
+- Chaque corps a ses groupes de contact (`RigidBody::contact_groups`, un masque de 32 bits, le groupe 1 par défaut ; état complet
+  en version 26). Deux corps sans groupe commun ne se touchent pas : `contacts` et `contact_dt_bound` (mp_contacts.rs) sautent la
+  paire ; les bords du domaine et les solides arrêtent tous les corps. Commande `corps … groupe 2 [et 3]`, aussi pour les pièces
+  d'un vilebrequin, d'une roue et les pièces en formules ; outil de la fenêtre d'expérience (contour d'une couleur par groupe).
+- En 2D, des corps qui se traversent restent dans le même plan : le fluide voit leur union.
+  - Fraction de maille (`body_fractions_owned`) : là où des corps se recouvrent, l'aire exacte de leur union, par
+    inclusion–exclusion (intersections de convexes par la découpe de Sutherland–Hodgman) ; sans recouvrement, la somme, au bit
+    près comme avant.
+  - Bord d'un corps caché dans un autre : il ne balaie aucun fluide. Dans une maille entièrement couverte, hors de la résolution,
+    sa pression est celle du fluide le plus proche plus l'écart hydrostatique (`refresh_hidden_pressure`) ; dans une maille où
+    reste du fluide, la partie cachée d'un morceau de bord d'un corps libre (découpe de Cyrus–Beck) sort du bilan de volume — qui
+    suit alors l'union, comme `push_fluid` — et sa force reste, explicite, à la pression de sa maille. Le bord reste fermé : une
+    pression uniforme n'exerce aucune force.
+- Validations (mp_bodies.rs, mp_experiment_tests.rs, experiment_window.rs) :
+  - aire couverte égale à l'aire de l'union à 1e-15 près (rectangle tourné, disque et carré qui se recouvrent, sept décalages) ;
+    des corps côte à côte gardent la somme au bit près ;
+  - un bloc d'acier du groupe 2 tombe sur un bloc posé au fond d'une cuve d'air fermée, le traverse et se pose au sol, dans lui :
+    masse d'air gardée à 1e-14 près, et l'air se détend de la place rendue (pression × 0.9726, entre l'isotherme 0.9789 et
+    l'adiabatique 0.9706) ;
+  - deux pendules d'acier lâchés à ±40° : de groupes différents, ils se croisent et remontent à 40.4° ; du même groupe, ils se
+    heurtent vers 22° et repartent en arrière. En maille de 1 cm (`experiences/pendules_croises.exp`), croiser l'autre pendule
+    coûte 0.03° d'amplitude au premier passage et 0.4° au quatrième, devant un pendule seul dans la même cuve ;
+  - deux blocs d'acier l'un dans l'autre au fond de l'eau : la partie cachée du bord hors du bilan de volume rend leurs forces deux
+    à trois fois moins bruitées.
+- Limites : l'air pris entre deux corps qui se traversent se comprime ou s'échappe, mais un liquide ne passe que par les côtés —
+  un bloc qui tombe à plat dans l'eau sur un bloc d'un autre groupe reste porté par la lame qu'il emprisonne et s'arrête dessus,
+  deux bras qui se croisent dans l'eau en chassent l'eau et sont très freinés. Un corps dont les côtés tombent pile sur des
+  lignes de la grille et qui entre à plat dans un autre reçoit un coup de pression asymétrique de l'air pincé entre leurs faces
+  (bloc de 3 × 2 cm : couple de 0.43 N·m/m pendant un pas, vingt fois celui du même bloc décalé de 0.1 mm). Une maille couverte
+  par deux corps qui bougent différemment prend la vitesse de celui qui la couvre le plus ; chaque corps n'échange de chaleur
+  qu'avec le fluide que touche son bord, pas avec un corps qui le recouvre.
+
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone).

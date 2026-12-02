@@ -904,6 +904,48 @@ simuler {run}
 }
 
 #[test]
+fn contact_groups_are_read_described_and_given_to_bodies_and_pieces() {
+    let text = "départ scénario \"cuve vide\" grille 30 x 20 maille 1 cm
+corps disque (0.05, 0.1) rayon 0.02 \"acier\" libre groupe 2
+corps rect (0.1, 0.05) (0.14, 0.09) \"acier\" groupes 1 et 3
+corps disque (0.05, 0.16) rayon 0.02 \"acier\" libre groupes 1, 2, 4 groupe 32
+mécanisme \"m\" rotation 60 tr/min
+roue (0.2, 0.05) rayon 0.03 sur \"m\" groupe 5
+pièce rect (0.24, 0.12) (0.26, 0.16) sur \"m\" groupe 6
+vilebrequin (0.1, 0.15) rayon 0.01 bielle 0.03 rotation 60 tr/min groupe 7
+corps disque (0.25, 0.04) rayon 0.01 \"acier\"
+simuler 0.01 s
+";
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(false)).unwrap();
+    run_to_end(&mut r);
+    let log = r.log.join("\n");
+    let masks: Vec<u32> = r.sim.bodies.iter().map(|b| b.contact_groups).collect();
+    // disque, rect, disque, roue, pièce, manivelle, bielle, piston, disque sans groupe
+    assert_eq!(masks, [0b10, 0b101, 0b1011 | 1 << 31, 1 << 4, 1 << 5, 1 << 6, 1 << 6, 1 << 6, 1], "{log}");
+    assert!(r.sim.bodies[0].touches(&r.sim.bodies[2]) && !r.sim.bodies[0].touches(&r.sim.bodies[1]) && r.sim.bodies[1].touches(&r.sim.bodies[8]));
+    for line in [
+        "corps libre « acier » disque (0.05, 0.1) rayon 0.02, groupe 2",
+        "corps fixe « acier » rect (0.1, 0.05) (0.14, 0.09), groupes 1 et 3",
+        "rayon 0.02, groupes 1, 2, 4 et 32",
+        "« acier », sur « m », groupe 5",
+        "pièce « acier » sur « m », groupe 6 (immobile)",
+        "bielle 0.03 m, « acier », groupe 7 — mené",
+    ] {
+        assert!(log.contains(line), "{line}\n{log}");
+    }
+    for (bad, what) in [
+        ("corps disque (0.05, 0.1) rayon 0.02 \"acier\" groupe 0", "entier positif"),
+        ("corps disque (0.05, 0.1) rayon 0.02 \"acier\" groupe 33", "de 1 à 32"),
+        ("corps disque (0.05, 0.1) rayon 0.02 \"acier\" groupe 1.5", "entier positif"),
+        ("corps disque (0.05, 0.1) rayon 0.02 \"acier\" groupe", "groupe de contact"),
+        ("corps disque (0.05, 0.1) rayon 0.02 \"acier\" groupes 1 et", "groupe de contact"),
+    ] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].line == 2 && e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
+#[test]
 fn a_pi_regulator_reads_its_options() {
     use super::mp_experiment::{RegSpec, Threshold};
     let p = proto(

@@ -99,6 +99,13 @@ enum BodyMode {
     Free,
 }
 
+/// couleur du contour d'un corps selon son premier groupe de contact (bleu clair : le groupe 1, celui de tous les corps sauf mention)
+fn body_outline(groups: u32) -> Color32 {
+    const COLS: [(u8, u8, u8); 6] = [(150, 190, 255), (255, 170, 80), (120, 230, 130), (240, 120, 220), (250, 230, 100), (110, 225, 230)];
+    let (r, g, b) = COLS[groups.trailing_zeros() as usize % COLS.len()];
+    Color32::from_rgb(r, g, b)
+}
+
 /// pivot d'un corps posé par l'outil : milieu d'un côté de sa boîte (charnière)
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PivotAt {
@@ -180,6 +187,7 @@ CONDITIONS INITIALES ET ACTIONS (instantanées)
         — ou libre, poussé par l'écoulement : libre [bloqué x | y | rotation] [pivot (x, y)] [vitesse (vx, vy)] [masse volumique 600 kg/m³]
           [rebond 0.5] [frottement 0.3] [force formule \"-100*(x - x0)\" \"0\"] [couple formule \"…\"]   (contacts contre les bords, les solides, les corps)
         — tout corps : à 80 °C   (température de départ ; il échange ensuite sa chaleur avec le fluide) · nom \"bille\"   (relevés corps \"bille\" y)
+          · groupe 2 [et 3]   (groupes de contact, 1 par défaut : deux corps sans groupe commun se traversent ; aussi vilebrequin, roue, pièce)
   vilebrequin (x, y) rayon 2 cm bielle 6 cm \"acier\" [axe 90] [alésage 4 cm] [piston 1 cm] [cylindre] [chambre 1 cm] [angle 0]
         rotation 600 tr/min (mené) | libre [rotation …] [inertie 0.005] [couple \"-0.001*rotation\"]   (manivelle, bielle, piston)
         [nom \"gauche\"]   (relevés vilebrequin \"gauche\" angle ; pièces corps \"gauche.manivelle\" | \"gauche.bielle\" | \"gauche.piston\")
@@ -324,6 +332,8 @@ pub struct ExperimentWindow {
     body_rho: f64,
     body_rebound: f64,
     body_friction: f64,
+    /// groupe de contact du corps (1 : celui de tous les corps, sauf mention)
+    body_group: u32,
     body_own_temp: bool,
     stroke: Vec<[f64; 2]>,
     drag_start: Option<(usize, usize)>,
@@ -420,6 +430,7 @@ impl ExperimentWindow {
             body_rho: 0.0,
             body_rebound: crate::simulation::multi::mp_bodies::DEFAULT_RESTITUTION,
             body_friction: crate::simulation::multi::mp_bodies::DEFAULT_FRICTION,
+            body_group: 1,
             body_own_temp: false,
             stroke: vec![],
             drag_start: None,
@@ -939,6 +950,11 @@ impl ExperimentWindow {
                     ui.checkbox(&mut self.body_locked[2], "rotation");
                 });
             }
+            ui.horizontal(|ui| {
+                let max = crate::simulation::multi::mp_bodies::MAX_CONTACT_GROUP;
+                ui.add(egui::DragValue::new(&mut self.body_group).range(1..=max).prefix("Groupe de contact : "));
+                ui.weak("deux corps de groupes différents se traversent ; bords et solides arrêtent tous les corps");
+            });
             ui.checkbox(&mut self.body_own_temp, "Température propre (sinon celle du fluide ambiant)");
             if self.body_own_temp {
                 ui.add(egui::Slider::new(&mut self.temp, 100.0..=3000.0).text("T (K)"));
@@ -1138,6 +1154,9 @@ impl ExperimentWindow {
             if (self.body_friction - DEFAULT_FRICTION).abs() > 1e-9 {
                 o += &format!(" frottement {}", fmt_num((self.body_friction * 100.0).round() / 100.0));
             }
+        }
+        if self.body_group != 1 {
+            o += &format!(" groupe {}", self.body_group);
         }
         if self.body_own_temp {
             o += &format!(" à {}", Self::temp_text(self.temp));
@@ -1665,7 +1684,7 @@ impl ExperimentWindow {
                 if let Some(&f) = pts.first() {
                     pts.push(f);
                 }
-                painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, Color32::from_rgb(150, 190, 255))));
+                painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, body_outline(b.contact_groups))));
             }
         }
         let dx = self.shown().map_or(0.01, |s| s.dx);
@@ -1979,16 +1998,19 @@ mod tests {
         w.body_mode = BodyMode::Free;
         w.body_rho = 600.0;
         w.body_rebound = 0.2;
+        w.body_group = 3;
         w.body_own_temp = true;
         w.temp = 353.15;
         let path = [at(&w, 20, 20)];
         drag(&ctx, &mut w, &path);
-        assert!(w.text.contains("rayon 0.03 \"acier\" libre masse volumique 600 kg/m3 rebond 0.2 à 353.15 K"), "{}", w.text);
+        assert!(w.text.contains("rayon 0.03 \"acier\" libre masse volumique 600 kg/m3 rebond 0.2 groupe 3 à 353.15 K"), "{}", w.text);
         let s = w.preview.as_ref().unwrap();
         assert_eq!(s.bodies.len(), 3);
         let b = &s.bodies[2];
         assert!(b.is_free() && b.rho == Some(600.0) && (b.restitution - 0.2).abs() < 1e-12 && (b.temp - 353.15).abs() < 1e-9);
+        assert!(b.contact_groups == 0b100 && s.bodies[0].contact_groups == 1 && !b.touches(&s.bodies[0]), "{}", b.contact_groups);
         assert!(w.errors.is_empty(), "{:?}", w.errors);
+        w.body_group = 1;
         // mouvement imposé : translation et oscillation de rotation (°/s dans la ligne, rad/s dans le corps)
         use crate::simulation::multi::mp_bodies::{Dof, Motion};
         w.body_mode = BodyMode::Imposed;

@@ -654,6 +654,10 @@ impl MultiphaseSim {
         let darcy = self.darcy_faces();
         let skel: Vec<bool> = darcy.as_ref().map_or_else(|| vec![false; n], |d| d.skel.clone());
         self.skeleton_transitions(&skel);
+        // bord d'un corps caché dans un autre (groupes de contact différents) : pression du fluide le plus proche
+        if self.bodies.len() > 1 {
+            self.refresh_hidden_pressure();
+        }
         let p_start = self.p.clone();
         let ng = self.groups.len();
         // températures de groupe du début de la projection et dT_g/dp adiabatique (fixes pendant les itérations de Newton)

@@ -269,12 +269,30 @@ pub struct RigidBody {
     /// nom donné par le protocole (`corps … nom "X"`), vide sinon ; les pièces d'un vilebrequin nommé « X » s'appellent « X.manivelle »,
     /// « X.bielle » et « X.piston »
     pub name: String,
+    /// groupes de contact (bit g − 1 pour le groupe g, de 1 à MAX_CONTACT_GROUP) : deux corps ne se touchent que s'ils ont un groupe
+    /// en commun, et se traversent sinon (pièces de plans différents d'un mécanisme, qui se croisent en 2D) ; les bords du domaine et
+    /// les solides, toujours. Le groupe 1 par défaut
+    pub contact_groups: u32,
 }
 
 /// coefficient de restitution d'un corps, sauf mention
 pub const DEFAULT_RESTITUTION: f64 = 0.5;
 /// coefficient de frottement d'un corps contre une paroi ou un autre corps, sauf mention
 pub const DEFAULT_FRICTION: f64 = 0.3;
+/// groupes de contact d'un corps, sauf mention : le groupe 1
+pub const DEFAULT_CONTACT_GROUPS: u32 = 1;
+/// plus grand numéro de groupe de contact
+pub const MAX_CONTACT_GROUP: u32 = 32;
+
+/// Groupes de contact d'un masque, pour les messages : « 2 », « 1 et 3 », « 1, 2 et 5 ».
+pub fn contact_groups_text(mask: u32) -> String {
+    let g: Vec<String> = (0..MAX_CONTACT_GROUP).filter(|b| (mask >> b) & 1 == 1).map(|b| (b + 1).to_string()).collect();
+    match g.len() {
+        0 => "aucun".into(),
+        1 => g[0].clone(),
+        n => format!("{} et {}", g[..n - 1].join(", "), g[n - 1]),
+    }
+}
 
 impl RigidBody {
     pub fn new(shape: Shape, material: usize, pos: [f64; 2], temp: f64) -> RigidBody {
@@ -296,6 +314,7 @@ impl RigidBody {
             restitution: DEFAULT_RESTITUTION,
             friction: DEFAULT_FRICTION,
             name: String::new(),
+            contact_groups: DEFAULT_CONTACT_GROUPS,
         }
     }
 
@@ -312,6 +331,12 @@ impl RigidBody {
     /// corps qui bouge (mouvement imposé ou libre) ?
     pub fn is_moving(&self) -> bool {
         !matches!(self.motion, Motion::Fixed)
+    }
+
+    /// ce corps et `other` se touchent-ils (un groupe de contact en commun) ? Sinon ils se traversent.
+    #[inline]
+    pub fn touches(&self, other: &RigidBody) -> bool {
+        self.contact_groups & other.contact_groups != 0
     }
 
     /// Mouvements permis d'un corps libre, en coordonnées (Vx, Vy, ω) autour du centre de masse : colonnes d'une base (axes non
@@ -589,6 +614,92 @@ fn clip_to_box(poly: &[[f64; 2]], x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f6
     cur
 }
 
+/// Découpe le polygone `poly` par le polygone convexe `by` (Sutherland–Hodgman ; `by` dans un sens ou dans l'autre) : leur
+/// intersection, convexe si `poly` l'est.
+fn clip_convex(poly: &[[f64; 2]], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let s = polygon_area(by).signum();
+    let n = by.len();
+    let mut cur: Vec<[f64; 2]> = poly.to_vec();
+    for e in 0..n {
+        if cur.is_empty() {
+            break;
+        }
+        let (a, d) = (by[e], sub(by[(e + 1) % n], by[e]));
+        // intérieur : à gauche du côté a → a + d, dans le sens de `by`
+        let side = |p: [f64; 2]| s * cross(d, sub(p, a));
+        let mut out = Vec::with_capacity(cur.len() + 2);
+        for k in 0..cur.len() {
+            let (p, q) = (cur[k], cur[(k + 1) % cur.len()]);
+            let (sp, sq) = (side(p), side(q));
+            if sp >= 0.0 {
+                out.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sp / (sp - sq);
+                out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+            }
+        }
+        cur = out;
+    }
+    cur
+}
+
+/// Partie du segment p → q à l'intérieur du polygone convexe `by` (dans un sens ou dans l'autre), à plus de `tol` de son bord :
+/// l'intervalle [t0, t1] du paramètre de p + t (q − p) (Cyrus–Beck), None si le segment ne le traverse pas. Un segment posé sur un
+/// côté de `by` (deux corps qui se touchent) reste dehors.
+fn segment_inside_convex(p: [f64; 2], q: [f64; 2], by: &[[f64; 2]], tol: f64) -> Option<(f64, f64)> {
+    let s = polygon_area(by).signum();
+    let n = by.len();
+    let d = sub(q, p);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for e in 0..n {
+        let (a, ed) = (by[e], sub(by[(e + 1) % n], by[e]));
+        let len = ed[0].hypot(ed[1]);
+        if len == 0.0 {
+            continue;
+        }
+        // profondeur sous ce côté le long du segment, moins tol : num + t den (intérieur : à gauche du côté, dans le sens de `by`)
+        let num = s * cross(ed, sub(p, a)) / len - tol;
+        let den = s * cross(ed, d) / len;
+        if den == 0.0 {
+            if num <= 0.0 {
+                return None;
+            }
+        } else if den > 0.0 {
+            t0 = t0.max(-num / den);
+        } else {
+            t1 = t1.min(-num / den);
+        }
+        if t0 >= t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
+}
+
+/// Aire de l'union des polygones convexes `polys`, par inclusion–exclusion (l'intersection de convexes est convexe ; une
+/// intersection vide clôt sa branche) — None s'ils ne se recouvrent pas (aucune intersection de plus de `eps`) : leur somme est
+/// alors exacte.
+fn union_area(polys: &[&[[f64; 2]]], eps: f64) -> Option<f64> {
+    fn rec(polys: &[&[[f64; 2]]], from: usize, cur: &[[f64; 2]], sign: f64, eps: f64, total: &mut f64, over: &mut bool) {
+        for j in from..polys.len() {
+            let inter = clip_convex(cur, polys[j]);
+            let a = polygon_area(&inter).abs();
+            if a > 0.0 {
+                *over |= a > eps;
+                *total += sign * a;
+                rec(polys, j + 1, &inter, -sign, eps, total, over);
+            }
+        }
+    }
+    let (mut total, mut over) = (0.0, false);
+    for (i, p) in polys.iter().enumerate() {
+        total += polygon_area(p).abs();
+        rec(polys, i + 1, p, -1.0, eps, &mut total, &mut over);
+    }
+    over.then_some(total)
+}
+
 /// Morceaux du bord d'un polygone convexe (sens trigonométrique) dans chaque maille : (maille, p, q), les côtés étant découpés par
 /// les lignes de la grille. La normale sortante de p → q, multipliée par sa longueur, est (q_y − p_y, −(q_x − p_x)). Un morceau posé
 /// sur une ligne de la grille compte pour la maille du côté extérieur (celle que le corps couvre s'il avance). Hors du domaine : la
@@ -688,7 +799,8 @@ pub(crate) struct BodyCoupling {
     /// mailles qui reçoivent le volume que le corps balaie (`push_target`) et sensibilité de ce volume à (X, Y, θ) (m, m, m²) : la
     /// force de pression est −Σ p_m J_m + `hydro`, et le pas suivant déplacera dt J_m·V de fluide dans la maille m
     pub cells: Vec<(usize, [f64; 3])>,
-    /// part hydrostatique de la pression entre le centre de ces mailles et le bord du corps : −Σ ρ_m ∫ g·(x − x_m) n dS
+    /// part explicite de la pression : écart hydrostatique entre le centre de ces mailles et le bord du corps, −Σ ρ_m ∫ g·(x − x_m) n dS, et
+    /// force de la partie du bord d'un corps libre cachée dans un autre corps (pression de sa maille au début de la projection)
     pub hydro: [f64; 3],
     /// frottement (quantité de mouvement que le corps échange avec le fluide qu'il entraîne) : F_v = fu − D·V
     pub fu: [f64; 3],
@@ -769,35 +881,46 @@ impl BodyLowRank {
     }
 }
 
-/// Fraction de chaque maille (nx × ny, pas dx) occupée par les corps ; la somme de corps qui se chevauchent est plafonnée à 1.
+/// Fraction de chaque maille (nx × ny, pas dx) occupée par les corps : l'aire de leur union (des corps qui se recouvrent ne sont
+/// comptés qu'une fois).
 pub fn body_fractions(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64) -> Vec<f64> {
     body_fractions_owned(bodies, nx, ny, dx).0
 }
 
-/// Comme `body_fractions`, avec pour chaque maille l'indice du corps qui la couvre le plus (−1 : aucun).
+/// Comme `body_fractions`, avec pour chaque maille l'indice du corps qui la couvre le plus (−1 : aucun). Une maille que plusieurs
+/// corps couvrent et où ils se recouvrent (corps de groupes de contact différents, pièces d'un mécanisme) prend l'aire exacte de
+/// leur union, par inclusion–exclusion ; sans recouvrement, la somme des corps, exacte.
 pub fn body_fractions_owned(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64) -> (Vec<f64>, Vec<i32>) {
     let mut f = vec![0.0; nx * ny];
     let mut owner = vec![-1i32; nx * ny];
     let mut best = vec![0.0f64; nx * ny];
     let cell_area = dx * dx;
-    for (bi, b) in bodies.iter().enumerate() {
-        let poly = b.world_vertices();
-        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in &poly {
-            x0 = x0.min(p[0]);
-            y0 = y0.min(p[1]);
-            x1 = x1.max(p[0]);
-            y1 = y1.max(p[1]);
-        }
-        let (lx, ly) = (nx as f64 * dx, ny as f64 * dx);
-        if x1 <= 0.0 || y1 <= 0.0 || x0 >= lx || y0 >= ly {
-            continue;
-        }
-        let ci = |x: f64, n: usize| ((x / dx).floor().max(0.0) as usize).min(n - 1);
-        for j in ci(y0, ny)..=ci(y1, ny) {
-            for i in ci(x0, nx)..=ci(x1, nx) {
+    let several = bodies.len() > 1;
+    // nombre de corps dans chaque maille (plusieurs corps seulement)
+    let mut count = if several { vec![0u16; nx * ny] } else { vec![] };
+    let (lx, ly) = (nx as f64 * dx, ny as f64 * dx);
+    let ci = |x: f64, n: usize| ((x / dx).floor().max(0.0) as usize).min(n - 1);
+    // polygone et mailles de sa boîte (i0, i1, j0, j1) de chaque corps dans le domaine
+    let placed: Vec<Option<(Vec<[f64; 2]>, [usize; 4])>> = bodies
+        .iter()
+        .map(|b| {
+            let poly = b.world_vertices();
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+            for p in &poly {
+                x0 = x0.min(p[0]);
+                y0 = y0.min(p[1]);
+                x1 = x1.max(p[0]);
+                y1 = y1.max(p[1]);
+            }
+            (!(x1 <= 0.0 || y1 <= 0.0 || x0 >= lx || y0 >= ly)).then(|| (poly, [ci(x0, nx), ci(x1, nx), ci(y0, ny), ci(y1, ny)]))
+        })
+        .collect();
+    for (bi, pb) in placed.iter().enumerate() {
+        let Some((poly, [i0, i1, j0, j1])) = pb else { continue };
+        for j in *j0..=*j1 {
+            for i in *i0..=*i1 {
                 let (cx0, cy0) = (i as f64 * dx, j as f64 * dx);
-                let part = clip_to_box(&poly, cx0, cy0, cx0 + dx, cy0 + dx);
+                let part = clip_to_box(poly, cx0, cy0, cx0 + dx, cy0 + dx);
                 let a = polygon_area(&part);
                 if a > 0.0 {
                     let c = j * nx + i;
@@ -806,8 +929,42 @@ pub fn body_fractions_owned(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64)
                         best[c] = a;
                         owner[c] = bi as i32;
                     }
+                    if several {
+                        count[c] = count[c].saturating_add(1);
+                    }
                 }
             }
+        }
+    }
+    // mailles de plusieurs corps : l'aire de leur union s'ils s'y recouvrent
+    if several && count.iter().any(|&n| n > 1) {
+        let mut parts: Vec<(usize, Vec<[f64; 2]>)> = vec![];
+        for pb in &placed {
+            let Some((poly, [i0, i1, j0, j1])) = pb else { continue };
+            for j in *j0..=*j1 {
+                for i in *i0..=*i1 {
+                    let c = j * nx + i;
+                    if count[c] > 1 {
+                        let (cx0, cy0) = (i as f64 * dx, j as f64 * dx);
+                        let part = clip_to_box(poly, cx0, cy0, cx0 + dx, cy0 + dx);
+                        if polygon_area(&part) > 0.0 {
+                            parts.push((c, part));
+                        }
+                    }
+                }
+            }
+        }
+        // (tri stable : les morceaux d'une maille restent dans l'ordre des corps)
+        parts.sort_by_key(|(c, _)| *c);
+        let mut k = 0;
+        while k < parts.len() {
+            let c = parts[k].0;
+            let e = k + parts[k..].iter().take_while(|(cc, _)| *cc == c).count();
+            let polys: Vec<&[[f64; 2]]> = parts[k..e].iter().map(|(_, p)| p.as_slice()).collect();
+            if let Some(u) = union_area(&polys, 1e-12 * cell_area) {
+                f[c] = u / cell_area;
+            }
+            k = e;
         }
     }
     for a in &mut f {
@@ -1294,6 +1451,83 @@ impl super::multiphase::MultiphaseSim {
         self.e[to] += e;
     }
 
+    /// Pression des mailles entièrement couvertes que traverse le bord d'un corps : sa partie cachée dans un autre corps (d'un autre
+    /// groupe de contact, qu'il traverse, ou une pièce d'un mécanisme qui en recouvre une autre). Aucun fluide n'y touche, et la
+    /// pression de ces mailles, hors de la résolution (`body_trace`), datait du moment où elles ont été couvertes. Elle devient celle
+    /// du fluide le plus proche — moyenne des mailles découvertes atteintes au plus petit nombre de pas de maille en maille —, plus
+    /// l'écart hydrostatique : le bord caché est baigné comme si le corps passait dans un autre plan, et un bord fermé sous une
+    /// pression uniforme ne reçoit aucune force. (Avec la pression périmée, la détente de l'air d'une cuve fermée — 2.7 % quand un
+    /// bloc entre dans un autre — poussait le bloc caché.) Sans recouvrement, rien ne change.
+    pub(crate) fn refresh_hidden_pressure(&mut self) {
+        let nb = self.bodies.len();
+        // (deux corps au moins dont les cercles englobants se recoupent)
+        let near = (0..nb).any(|k| {
+            (k + 1..nb).any(|l| {
+                let (a, b) = (&self.bodies[k], &self.bodies[l]);
+                let d = sub(a.pos, b.pos);
+                d[0].hypot(d[1]) < a.shape.radius() + b.shape.radius()
+            })
+        });
+        if !near {
+            return;
+        }
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let mut hidden: Vec<usize> = vec![];
+        for b in &self.bodies {
+            for (c, _, _) in boundary_pieces(&b.world_vertices(), nx, ny, dx) {
+                if !self.is_solid(c) && self.body_trace(c) {
+                    hidden.push(c);
+                }
+            }
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        hidden.sort_unstable();
+        hidden.dedup();
+        let g = self.gravity;
+        let centre = |c: usize| [((c % nx) as f64 + 0.5) * dx, ((c / nx) as f64 + 0.5) * dx];
+        let mut stamp = vec![0u32; nx * ny];
+        let mut out = Vec::with_capacity(hidden.len());
+        for (k, &c) in hidden.iter().enumerate() {
+            let tag = k as u32 + 1;
+            stamp[c] = tag;
+            let mut front = vec![c];
+            let xc = centre(c);
+            while !front.is_empty() {
+                let (mut next, mut sum, mut cnt) = (vec![], 0.0, 0usize);
+                for &f in &front {
+                    let (i, j) = (f % nx, f / nx);
+                    for (ii, jj) in [(i + 1, j), (i.wrapping_sub(1), j), (i, j + 1), (i, j.wrapping_sub(1))] {
+                        if ii >= nx || jj >= ny {
+                            continue;
+                        }
+                        let n = jj * nx + ii;
+                        if stamp[n] == tag || self.is_solid(n) {
+                            continue;
+                        }
+                        stamp[n] = tag;
+                        if self.body_trace(n) {
+                            next.push(n);
+                        } else {
+                            let xn = centre(n);
+                            sum += self.p[n] + self.rho_mix[n] * (g[0] * (xc[0] - xn[0]) + g[1] * (xc[1] - xn[1]));
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    out.push((c, sum / cnt as f64));
+                    break;
+                }
+                front = next;
+            }
+        }
+        for (c, v) in out {
+            self.p[c] = v;
+        }
+    }
+
     /// vitesse maximale d'un point de la surface d'un corps (CFL)
     pub(crate) fn body_surface_speed(&self) -> f64 {
         self.bodies.iter().map(|b| b.vel[0].hypot(b.vel[1]) + b.omega.abs() * b.shape.radius()).fold(0.0, f64::max)
@@ -1319,12 +1553,45 @@ impl super::multiphase::MultiphaseSim {
         // contacts des corps libres (mp_contacts.rs) : forces explicites, avec la pesanteur
         let (contact, contact_damp) = self.contact_forces(dt);
         let mut out = Vec::with_capacity(self.bodies.len());
+        // polygones de tous les corps, pour la partie du bord d'un corps libre cachée dans un autre (ci-dessous)
+        let polys: Vec<Vec<[f64; 2]>> = if self.bodies.len() > 1 { self.bodies.iter().map(|b| b.world_vertices()).collect() } else { vec![] };
+        let tol = 1e-9 * dx;
+        let mut hidden: Vec<(f64, f64)> = vec![];
         for (k, b) in self.bodies.iter().enumerate() {
             let gc = b.pos;
             // 1. pression : sensibilités du bord, routées vers les mailles qui reçoivent le fluide balayé
             let poly = b.world_vertices();
             let mut acc: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
             let mut hydro = [0.0; 3];
+            // sensibilité du morceau p → q (normale × longueur, et son moment) et sa part hydrostatique, rapportées à la maille m :
+            // p(x) ≈ p_m + ρ_m g·(x − x_m) le long du morceau, force exacte (linéaire), couple par Simpson (quadratique)
+            let piece = |m: usize, p: [f64; 2], q: [f64; 2]| -> ([f64; 3], [f64; 3]) {
+                let nl = [q[1] - p[1], -(q[0] - p[0])];
+                let mid = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+                let xm = [((m % nx) as f64 + 0.5) * dx, ((m / nx) as f64 + 0.5) * dx];
+                let f = |x: [f64; 2]| g[0] * (x[0] - xm[0]) + g[1] * (x[1] - xm[1]);
+                let rho = self.rho_mix[m];
+                let fm = f(mid);
+                let h = [
+                    -(rho * fm * nl[0]),
+                    -(rho * fm * nl[1]),
+                    -(rho * (f(p) * cross(sub(p, gc), nl) + 4.0 * fm * cross(sub(mid, gc), nl) + f(q) * cross(sub(q, gc), nl)) / 6.0),
+                ];
+                ([nl[0], nl[1], cross(sub(mid, gc), nl)], h)
+            };
+            // corps libre : les corps qui peuvent le recouvrir (cercles englobants qui se coupent)
+            let others: Vec<&[[f64; 2]]> = if b.is_free() && !polys.is_empty() {
+                (0..self.bodies.len())
+                    .filter(|&l| {
+                        let o = &self.bodies[l];
+                        let d = sub(b.pos, o.pos);
+                        l != k && d[0].hypot(d[1]) < b.shape.radius() + o.shape.radius()
+                    })
+                    .map(|l| polys[l].as_slice())
+                    .collect()
+            } else {
+                vec![]
+            };
             for (c, p, q) in boundary_pieces(&poly, nx, ny, dx) {
                 // (morceau dans une maille solide, corps en contact : maille fluide voisine — même raison que hors du domaine)
                 let c = if self.is_solid(c) {
@@ -1341,21 +1608,62 @@ impl super::multiphase::MultiphaseSim {
                 } else {
                     c
                 };
-                let m = self.push_target(c).unwrap_or(c);
-                let nl = [q[1] - p[1], -(q[0] - p[0])];
-                let mid = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
-                let e = acc.entry(m).or_insert([0.0; 3]);
-                e[0] += nl[0];
-                e[1] += nl[1];
-                e[2] += cross(sub(mid, gc), nl);
-                // p(x) ≈ p_m + ρ_m g·(x − x_m) le long du morceau : force exacte (linéaire), couple par Simpson (quadratique)
-                let xm = [((m % nx) as f64 + 0.5) * dx, ((m / nx) as f64 + 0.5) * dx];
-                let f = |x: [f64; 2]| g[0] * (x[0] - xm[0]) + g[1] * (x[1] - xm[1]);
-                let rho = self.rho_mix[m];
-                let fm = f(mid);
-                hydro[0] -= rho * fm * nl[0];
-                hydro[1] -= rho * fm * nl[1];
-                hydro[2] -= rho * (f(p) * cross(sub(p, gc), nl) + 4.0 * fm * cross(sub(mid, gc), nl) + f(q) * cross(sub(q, gc), nl)) / 6.0;
+                // (morceau caché dans une maille entièrement couverte, au fond d'un autre corps qu'il traverse : il ne balaie aucun fluide,
+                // sa maille, hors de la résolution, lui donne la pression prolongée du fluide voisin, `refresh_hidden_pressure`)
+                let trace = self.body_trace(c);
+                let m = if trace { c } else { self.push_target(c).unwrap_or(c) };
+                // (corps libre dont une partie du morceau est cachée dans un autre corps — d'un autre groupe de contact — dans une maille
+                // où reste du fluide : cette partie ne balaie aucun fluide, le fluide voit l'union des corps, dont le bord est la partie
+                // découverte. Elle sort du bilan de volume, qui suit alors l'union comme `push_fluid` au pas suivant (sinon la projection
+                // faisait place à un volume que le corps ne déplace pas, et l'écart revenait en pression : deux blocs d'acier l'un dans
+                // l'autre au fond de l'eau avaient des forces deux à trois fois plus bruitées). Sa force reste, explicite, à la pression
+                // de sa maille au début de la projection : le bord reste fermé, une pression uniforme n'y exerce aucune force.)
+                hidden.clear();
+                if !trace {
+                    hidden.extend(others.iter().filter_map(|o| segment_inside_convex(p, q, o, tol)));
+                }
+                if hidden.is_empty() {
+                    let (j, h) = piece(m, p, q);
+                    let e = acc.entry(m).or_insert([0.0; 3]);
+                    for r in 0..3 {
+                        e[r] += j[r];
+                        hydro[r] += h[r];
+                    }
+                    continue;
+                }
+                hidden.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let at = |t: f64| [p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])];
+                // (t0, t1, caché ?) le long du morceau
+                let mut parts: Vec<(f64, f64, bool)> = Vec::with_capacity(2 * hidden.len() + 1);
+                let mut t = 0.0f64;
+                for &(t0, t1) in &hidden {
+                    let t0 = t0.max(t);
+                    if t1 > t0 {
+                        if t0 > t {
+                            parts.push((t, t0, false));
+                        }
+                        parts.push((t0, t1, true));
+                        t = t1;
+                    }
+                }
+                if t < 1.0 {
+                    parts.push((t, 1.0, false));
+                }
+                for (t0, t1, hid) in parts {
+                    if hid {
+                        let (j, h) = piece(c, at(t0), at(t1));
+                        for r in 0..3 {
+                            hydro[r] += h[r] - self.p[c] * j[r];
+                        }
+                    } else {
+                        let (j, h) = piece(m, at(t0), at(t1));
+                        let e = acc.entry(m).or_insert([0.0; 3]);
+                        for r in 0..3 {
+                            e[r] += j[r];
+                            hydro[r] += h[r];
+                        }
+                    }
+                }
             }
             let cells: Vec<(usize, [f64; 3])> = acc.into_iter().collect();
             // 2. frottement : contraintes visqueuses sur la part du corps (1 − A) des faces qu'il porte, F = Σ (1 − A) dx² ∇·τ e_f
@@ -1654,6 +1962,41 @@ mod tests {
 
     fn b_angle(k: usize) -> f64 {
         0.37 * k as f64
+    }
+
+    #[test]
+    fn overlapping_bodies_count_once_in_the_cell_fractions() {
+        // corps qui se recouvrent (de groupes de contact différents) — rectangle tourné, disque, carré —, décalés d'une fraction de
+        // maille à chaque essai : leurs mailles couvrent l'aire de leur union, |A| + |B| − |A ∩ B| (et pour trois, l'inclusion–
+        // exclusion jusqu'à |A ∩ B ∩ C|), où qu'ils soient dans les mailles ; la somme plafonnée à 1 la surestimait au bord du
+        // recouvrement
+        let dx = 0.01;
+        let ar = |p: &[[f64; 2]]| polygon_area(p).abs();
+        for k in 0..7 {
+            let off = [0.0013 * k as f64, 0.0007 * k as f64];
+            let mut a = RigidBody::new(Shape::Rect { w: 0.05, h: 0.02 }, 0, [0.041 + off[0], 0.043 + off[1]], 300.0);
+            a.angle = 0.5;
+            let b = RigidBody::new(Shape::Disc { r: 0.017 }, 0, [0.062 + off[0], 0.051 + off[1]], 300.0);
+            let c = RigidBody::new(Shape::Rect { w: 0.03, h: 0.03 }, 0, [0.05 + off[0], 0.03 + off[1]], 300.0);
+            let (pa, pb, pc) = (a.world_vertices(), b.world_vertices(), c.world_vertices());
+            let ab = clip_convex(&pa, &pb);
+            assert!(ar(&ab) > 1e-4 && ar(&clip_convex(&ab, &pc)) > 1e-5, "les corps se recouvrent : {}", ar(&ab));
+            let union2 = ar(&pa) + ar(&pb) - ar(&ab);
+            let f2 = body_fractions(&[a.clone(), b.clone()], 12, 10, dx);
+            let total2: f64 = f2.iter().sum::<f64>() * dx * dx;
+            let union3 = union2 + ar(&pc) - ar(&clip_convex(&pa, &pc)) - ar(&clip_convex(&pb, &pc)) + ar(&clip_convex(&ab, &pc));
+            let f3 = body_fractions(&[a, b, c], 12, 10, dx);
+            let total3: f64 = f3.iter().sum::<f64>() * dx * dx;
+            assert!((total2 - union2).abs() < 1e-15, "deux corps : {total2} pour {union2}");
+            assert!((total3 - union3).abs() < 1e-15, "trois corps : {total3} pour {union3}");
+            assert!(f2.iter().chain(&f3).all(|&x| (0.0..=1.0).contains(&x)));
+        }
+        // deux corps qui se touchent sans se recouvrir : la somme de leurs fractions, au bit près
+        let a = RigidBody::new(Shape::Rect { w: 0.02, h: 0.02 }, 0, [0.033, 0.045], 300.0);
+        let b = RigidBody::new(Shape::Rect { w: 0.02, h: 0.02 }, 0, [0.053, 0.045], 300.0);
+        let (fa, fb) = (body_fractions(std::slice::from_ref(&a), 10, 10, dx), body_fractions(std::slice::from_ref(&b), 10, 10, dx));
+        let f = body_fractions(&[a, b], 10, 10, dx);
+        assert!(f.iter().zip(fa.iter().zip(&fb)).all(|(&x, (&p, &q))| x == (p + q).min(1.0)), "corps côte à côte");
     }
 
     #[test]
@@ -2733,6 +3076,113 @@ mod tests {
         assert!((b.pos[0] - 0.1).abs() < 0.2 * s.dx, "le petit bloc glisse : x = {}", b.pos[0]);
         assert!(a.angle.abs() < 0.02 && b.angle.abs() < 0.02, "les blocs basculent");
         assert!(vmax_late < 5e-3, "les blocs bougent encore : {vmax_late} m/s");
+    }
+
+    #[test]
+    fn a_block_of_another_contact_group_falls_through_the_one_below() {
+        // les deux blocs de l'essai précédent, le petit dans le groupe de contact 2, dans une cuve FERMÉE : il traverse le grand et se
+        // pose au sol, dans lui. Les mailles où ils se recouvrent comptent leur union une fois : la place qu'ils occupent diminue de
+        // celle du petit bloc (6 cm², 2.2 % de l'air), l'air, dont la masse est gardée, se détend. (Le petit bloc est décalé de
+        // 0.1 mm des lignes de la grille : ses côtés pile sur deux lignes, il recevait en entrant à plat dans le grand bloc un coup
+        // de pression asymétrique de l'air pincé entre leurs faces, un couple vingt fois plus fort, et retombait sur un coin — TODO.md)
+        let mut s = scene(
+            "départ scénario \"cuve vide\" grille 40 x 30 maille 5 mm
+             bord haut mur
+             corps rect (0.06, 0.0015) (0.14, 0.0215) \"acier\" libre
+             corps rect (0.0851, 0.03) (0.1151, 0.05) \"acier\" libre groupe 2
+",
+        );
+        assert!(s.bodies[1].contact_groups == 0b10 && !s.bodies[0].touches(&s.bodies[1]));
+        let air = |s: &crate::simulation::multi::multiphase::MultiphaseSim| s.mass.iter().map(|m| m.iter().sum::<f64>()).sum::<f64>();
+        let probe = s.idx(20, 25);
+        let (m0, p0) = (air(&s), s.p[probe]);
+        let (mut vmax_late, mut worst_union) = (0.0f64, 0.0f64);
+        while s.time < 1.0 && !s.diverged {
+            s.step();
+            if s.time > 0.7 {
+                vmax_late = s.bodies.iter().map(|b| b.vel[0].hypot(b.vel[1])).fold(vmax_late, f64::max);
+            }
+            let (pa, pb) = (s.bodies[0].world_vertices(), s.bodies[1].world_vertices());
+            let union = polygon_area(&pa).abs() + polygon_area(&pb).abs() - polygon_area(&clip_convex(&pa, &pb)).abs();
+            let covered = s.body_frac.iter().sum::<f64>() * s.dx * s.dx;
+            worst_union = worst_union.max((covered - union).abs());
+        }
+        assert!(!s.diverged && s.state_is_sane());
+        let (a, b) = (&s.bodies[0], &s.bodies[1]);
+        let dm = (air(&s) - m0).abs() / m0;
+        let ratio = s.p[probe] / p0;
+        // détente de l'air : entre l'isotherme V0/V1 et l'adiabatique (V0/V1)^1.4
+        let (v0, v1): (f64, f64) = (0.03 - 2.2e-3, 0.03 - 1.6e-3);
+        eprintln!(
+            "bloc d'un autre groupe : en bas y {:.5} et {:.5} (0.01), x {:.5}, angles {:.2}° et {:.2}° ; aire couverte à {worst_union:.1e} m² de \
+             l'union, masse d'air à {dm:.1e}, pression × {ratio:.5} (isotherme {:.5}, adiabatique {:.5}) ; vitesse ≤ {vmax_late:.2e} m/s \
+             après 0.7 s ; {} pas, {} refaits",
+            a.pos[1],
+            b.pos[1],
+            b.pos[0],
+            a.angle.to_degrees(),
+            b.angle.to_degrees(),
+            v0 / v1,
+            (v0 / v1).powf(1.4),
+            s.step_count,
+            s.rollbacks
+        );
+        // les deux blocs reposent au sol, dans la peau de contact
+        let gap = (CONTACT_SKIN - CONTACT_PENETRATION) * s.dx;
+        assert!((a.pos[1] - 0.01 - gap).abs() < 0.2 * s.dx && (b.pos[1] - 0.01 - gap).abs() < 0.2 * s.dx, "au sol : {} et {}", a.pos[1], b.pos[1]);
+        // (il tombe de 2.8 cm et rebondit sur le fond : un bloc seul s'y décale de 1.4 mm ; ici, l'air qu'aspire la place libérée
+        // le pousse un peu plus)
+        assert!((b.pos[0] - 0.1001).abs() < 2.0 * s.dx && a.angle.abs() < 0.02 && b.angle.abs() < 0.02, "le petit bloc glisse ou bascule");
+        assert!((a.pos[0] - 0.1).abs() < 0.2 * s.dx, "le grand bloc glisse : x = {}", a.pos[0]);
+        assert!(vmax_late < 5e-3, "les blocs bougent encore : {vmax_late} m/s");
+        assert!(worst_union < 1e-12, "aire couverte : {worst_union} m² de plus ou de moins que l'union");
+        assert!(dm < 1e-12, "masse d'air : écart relatif {dm}");
+        assert!(ratio > (v0 / v1).powf(1.4) - 1e-3 && ratio < v0 / v1 + 1e-3, "pression × {ratio}");
+    }
+
+    #[test]
+    fn pendulums_of_different_contact_groups_swing_through_each_other() {
+        // deux pendules d'acier (bras de 12 × 1 cm) sur des pivots écartés de 10 cm, lâchés de part et d'autre à 40° : ils se
+        // rejoignent au milieu. De groupes de contact différents, ils se croisent et montent de l'autre côté presque aussi haut ;
+        // du même groupe, ils se heurtent quand leurs bouts se touchent (à 24.6° de la verticale) et repartent en arrière
+        let arm = |q: [f64; 2], deg: f64, extra: &str| {
+            let (l, w, t) = (0.12, 0.01, deg.to_radians());
+            let c = [q[0] + 0.5 * l * t.sin(), q[1] - 0.5 * l * t.cos()];
+            format!(
+                "corps rect ({}, {}) ({}, {}) \"acier\" angle {deg} libre pivot ({}, {}){extra}\n",
+                c[0] - 0.5 * w,
+                c[1] - 0.5 * l,
+                c[0] + 0.5 * w,
+                c[1] + 0.5 * l,
+                q[0],
+                q[1]
+            )
+        };
+        let run = |extra: &str| -> (f64, f64, f64) {
+            let text = format!(
+                "départ scénario \"cuve vide\" grille 80 x 60 maille 5 mm\n{}{}",
+                arm([0.15, 0.25], -40.0, ""),
+                arm([0.25, 0.25], 40.0, extra)
+            );
+            let mut s = scene(&text);
+            // plus grands angles atteints de l'autre côté (°, depuis la verticale) pendant la première demi-période
+            let (mut a_max, mut b_min) = (f64::MIN, f64::MAX);
+            while s.time < 0.35 && !s.diverged {
+                s.step();
+                a_max = a_max.max(s.bodies[0].angle.to_degrees());
+                b_min = b_min.min(s.bodies[1].angle.to_degrees());
+            }
+            assert!(!s.diverged && s.state_is_sane());
+            (a_max, b_min, s.bodies[0].angle.to_degrees())
+        };
+        let (a_cross, b_cross, _) = run(" groupe 2");
+        let (a_hit, b_hit, a_end) = run("");
+        eprintln!(
+            "pendules qui se croisent : groupes différents, ils montent à {a_cross:.2}° et {b_cross:.2}° ; même groupe, à {a_hit:.2}° et \
+             {b_hit:.2}° (le premier à {a_end:.2}° à 0.35 s)"
+        );
+        assert!(a_cross > 37.0 && b_cross < -37.0, "ils se croisent : {a_cross}° et {b_cross}°");
+        assert!(a_hit < 24.6 && b_hit > -24.6 && a_end < 0.0, "ils se heurtent : {a_hit}° et {b_hit}°, puis {a_end}°");
     }
 
     #[test]

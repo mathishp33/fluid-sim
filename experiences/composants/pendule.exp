@@ -1,0 +1,21 @@
+# Composant : pendule (expérience « pendules_croises.exp ») — un bras d'acier, corps libre sur un pivot à son bout du haut, lâché
+# à ANGLE degrés de la verticale (positif : le bras penche vers la droite). GROUPE est son groupe de contact : deux pendules de
+# groupes différents se traversent, comme s'ils battaient dans deux plans.
+#   inclure "composants/pendule.exp" avec PX = 0.1, PY = 0.25, ANGLE = 40, NOM = gauche
+#
+# PX, PY : le pivot (m) ; LONGUEUR et LARGEUR du bras (m) ; NOM : relevés « corps "gauche" angle » (°, depuis la verticale).
+
+paramètre PX = 0.1
+paramètre PY = 0.25
+paramètre LONGUEUR = 0.12
+paramètre LARGEUR = 0.01
+paramètre ANGLE = 40
+paramètre GROUPE = 1
+paramètre MATERIAU = acier
+paramètre NOM = pendule
+
+# centre du bras, à mi-longueur sous le pivot dans la direction de l'angle
+paramètre CX = $(PX + LONGUEUR/2*sin(ANGLE*pi/180))
+paramètre CY = $(PY - LONGUEUR/2*cos(ANGLE*pi/180))
+
+corps rect ($(CX - LARGEUR/2), $(CY - LONGUEUR/2)) ($(CX + LARGEUR/2), $(CY + LONGUEUR/2)) "$MATERIAU" angle $ANGLE libre pivot ($PX, $PY) groupe $GROUPE nom "$NOM"
