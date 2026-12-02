@@ -2294,6 +2294,7 @@ fn the_examples_built_from_components_give_the_same_experiments_as_before() {
     same_rows(
         "départ scénario \"Explosion confinée (hydrogène–air)\" grille 30 x 40 maille 5 mm
 remplir partout avec \"air sec (O2 + N2)\" à 20 °C
+bord gauche ouvert
 vilebrequin (0.075, 0.05) rayon 2 cm bielle 6 cm \"acier\" alésage 4 cm piston 1 cm cylindre chambre 1 cm angle 180 libre rotation 600 tr/min inertie 0.5 couple \"-0.5*max(rotation - 3600, 0)\"
 effacer rect (0.07, 0.15) (0.08, 0.155)
 vanne rect (0.07, 0.15) (0.08, 0.155) fermée
