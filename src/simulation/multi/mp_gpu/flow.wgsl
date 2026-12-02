@@ -371,34 +371,39 @@ fn k_visc_xy(@builtin(global_invocation_id) g: vec3<u32>) {
     if (q >= W * (P.ny + 1u)) { return; }
     let i = q % W; let j = q / W;
     var t = 0.0;
+    var inner = false;
     if (i >= 1u && i < P.nx && j >= 1u && j < P.ny) {
         let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
         if (!(is_solid(c0) || is_solid(c1) || is_solid(c2) || is_solid(c3))) {
             let mu = min(0.25 * (mu_exp(c0) + mu_exp(c1) + mu_exp(c2) + mu_exp(c3)), mu_node_cap(c0, c1, c2, c3));
             t = mu * ((S[O_U + uidx(i, j)] - S[O_U + uidx(i, j - 1u)]) / P.dx + (S[O_V + vidx(i, j)] - S[O_V + vidx(i - 1u, j)]) / P.dx);
+            inner = true;
         }
-    } else if ((j == 0u || j == P.ny) && i >= 1u && i < P.nx) {
-        // paroi adhérente en bas ou en haut : non-glissement à sa vitesse, la face voisine à une demi-maille (miroir de wall_node_txy)
-        let top = j == P.ny;
-        if (select(P.ns_b, P.ns_t, top) != 0u) {
-            let jc = select(0u, P.ny - 1u, top);
-            let a = cidx(i - 1u, jc); let b = cidx(i, jc);
+    }
+    if (!inner) {
+        // paroi adhérente (bord du domaine, surface d'un solide) : non-glissement à sa vitesse, la face voisine à une demi-maille
+        // (miroir de wall_node_txy) ; glissement libre ailleurs
+        let wn = wall_node(i, j);
+        let k = u32(wn.x + 0.5);
+        if (k != 0u) {
+            var a = 0u; var b = 0u; var d = 0.0;
+            if (k == 1u) { a = cidx(i - 1u, j); b = cidx(i, j); d = S[O_U + uidx(i, j)] - wn.y; }
+            else if (k == 2u) { a = cidx(i - 1u, j - 1u); b = cidx(i, j - 1u); d = wn.y - S[O_U + uidx(i, j - 1u)]; }
+            else if (k == 3u) { a = cidx(i, j - 1u); b = cidx(i, j); d = S[O_V + vidx(i, j)] - wn.y; }
+            else { a = cidx(i - 1u, j - 1u); b = cidx(i - 1u, j); d = wn.y - S[O_V + vidx(i - 1u, j)]; }
             if (!is_solid(a) && !is_solid(b)) {
                 let mu = min(0.5 * (mu_exp(a) + mu_exp(b)), mu_node_cap(a, b, a, b));
-                let du = S[O_U + uidx(i, jc)] - select(P.uw_b, P.uw_t, top);
-                t = 2.0 * mu * select(du, -du, top) / P.dx;
+                t = 2.0 * mu * d / P.dx;
             }
-        }
-    } else if ((i == 0u || i == P.nx) && j >= 1u && j < P.ny) {
-        // paroi adhérente à gauche ou à droite
-        let right = i == P.nx;
-        if (select(P.ns_l, P.ns_r, right) != 0u) {
-            let ic = select(0u, P.nx - 1u, right);
-            let a = cidx(ic, j - 1u); let b = cidx(ic, j);
-            if (!is_solid(a) && !is_solid(b)) {
-                let mu = min(0.5 * (mu_exp(a) + mu_exp(b)), mu_node_cap(a, b, a, b));
-                let dv = S[O_V + vidx(ic, j)] - select(P.uw_l, P.uw_r, right);
-                t = 2.0 * mu * select(dv, -dv, right) / P.dx;
+        } else {
+            // coin saillant d'un solide adhérent (miroir de corner_node_txy) : μ des trois mailles fluides
+            let cq = corner_node(i, j);
+            if (cq != 0u) {
+                let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
+                var f0 = c1; var f1 = c2; var f2 = c3;
+                if (cq == 2u) { f0 = c0; f1 = c2; f2 = c3; } else if (cq == 3u) { f0 = c0; f1 = c1; f2 = c3; } else if (cq == 4u) { f0 = c0; f1 = c1; f2 = c2; }
+                let mu = min((mu_exp(f0) + mu_exp(f1) + mu_exp(f2)) / 3.0, mu_node_cap(f0, f1, f2, f0));
+                t = mu * corner_gamma(S[O_U + uidx(i, j - 1u)], S[O_U + uidx(i, j)], S[O_V + vidx(i - 1u, j)], S[O_V + vidx(i, j)], i, j, cq, true);
             }
         }
     }

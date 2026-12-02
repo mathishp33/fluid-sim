@@ -129,9 +129,10 @@ EXPERIENCES.md (protocoles).
   du tout ou rien des règles `quand` — bain-marie, couveuse, débit régulé.
 - [M] Clapet anti-retour en mailles : faces qui ne laissent passer l'écoulement que dans un sens (le clapet sur pivot existe, mais
   c'est un corps : CPU seulement, et cher). Dans la projection : fermer les faces où le flux s'inverserait, puis résoudre à nouveau.
-- [M] Paroi mobile en mailles : solide dont la surface glisse à vitesse imposée (tapis roulant, cylindre qui tourne en mailles), et
-  non-glissement contre les obstacles en mailles solides, qui glissent encore librement (seuls les bords du domaine adhèrent :
-  `bord … mur adhérent | mobile`) — la traînée d'un obstacle fixe en mailles en dépend.
+- [M] Obstacles courbes en mailles (bord en escalier) : un cylindre de mailles adhérentes traîne 7 % de moins que la référence à
+  Re = 20 (frottement 0.47 au lieu de ≈ 0.8, le fluide piégé dans les marches ; pression 1.44 au lieu de ≈ 1.2), sans converger en
+  raffinant (1.86 à 20 mailles par diamètre : l'escalier garde sa forme). Un bord coupé (fraction de solide par maille, comme les
+  corps) donnerait la traînée juste.
 - [M] Ventilateur à courbe Δp(Q) : saut de pression imposé à travers la zone, qui baisse quand le débit monte (Δp = Δp₀ (1 −
   Q/Q_max)), au lieu du débit fixé de la pompe : le débit s'ajuste aux pertes du circuit.
 - [M] Membrane sélective : faces ouvertes à une seule phase — évent qui laisse passer le gaz et retient le liquide, filtre qui
@@ -302,6 +303,11 @@ détail dans les documents de conception et l'historique git.
   viscosité explicite et implicite, CPU et GPU ; les grains y adhèrent aussi à sa vitesse) : canal fermé à couvercle mobile (profil
   exact à 0.7 % de U), Poiseuille (0.4 %), cavité entraînée à Re = 100 (solutions de référence à 2 % près en 40 × 40, 0.6 % en
   80 × 80) ; exemple `experiences/cavite.exp` ; case « Murs adhérents » de la fenêtre multiphasique.
+- Solides : surfaces adhérentes et mobiles `solide … adhérent | mobile (vx, vy) | rotation ω [autour de (x, y)]` (non-glissement
+  le long des parois en mailles et à leurs coins saillants, viscosité explicite et implicite, CPU et GPU ; frottement compté par
+  `force x | y sur <zone>`) : Poiseuille entre deux rangées solides (0.4 %, frottement de paroi à 0.4 %), tapis (0.7 %) ; allée de
+  Kármán derrière un cylindre en mailles à Re = 100 (Strouhal 0.174 pour 0.164), exemple `experiences/karman.exp` ; option des
+  outils « Solide » des deux fenêtres.
 
 ### Expériences et interface
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir

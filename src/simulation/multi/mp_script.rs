@@ -8,7 +8,7 @@
 
 use super::mp_experiment::{
     norm, Action, BodyMotion, BodyQty, BodySpec, BoundarySpec, Calc, Clause, Cmp, CrankQty, CrankSpec, FieldQty, FieldSource, Includes, LetValue, Logic, Measure,
-    MechSpec, PieceSpec, Protocol, Quantity, Reduce, Start, Step, ThermalSpec, Threshold, WheelOn, WheelSpec, Who, Zone,
+    MechSpec, PieceSpec, Protocol, Quantity, Reduce, Start, Step, SurfaceSpec, ThermalSpec, Threshold, WheelOn, WheelSpec, Who, Zone,
 };
 use std::path::Path;
 use super::mp_view::T_IGNITION;
@@ -1319,9 +1319,9 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         "solide" => {
             let zone = p.zone()?;
             let material = p.string("le matériau solide")?;
-            let (mut thermal, mut temp) = (ThermalSpec::Passive, None);
+            let (mut thermal, mut temp, mut surface) = (ThermalSpec::Passive, None, None);
             while !p.done() {
-                let w = p.word("une option (isotherme, chauffant, à)")?;
+                let w = p.word("une option (isotherme, chauffant, adhérent, mobile, rotation, à)")?;
                 match w.as_str() {
                     "isotherme" => {
                         p.eat_w("a");
@@ -1329,10 +1329,30 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     }
                     "chauffant" => thermal = ThermalSpec::Heater(p.quantity(Dim::Power, "la puissance de chauffe")?),
                     "a" => temp = Some(p.quantity(Dim::Temp, "la température")?),
-                    o => return p.err(format!("option « {o} » inconnue après « solide » : isotherme <T>, chauffant <W/m³>, à <T>")),
+                    // surface adhérente : immobile, qui glisse (tapis), qui tourne (tambour, autour du centre de la zone par défaut)
+                    "adherent" | "adherente" => surface = Some(SurfaceSpec::Fixed),
+                    "mobile" => surface = Some(SurfaceSpec::Moving(p.vector(Dim::Speed, "la vitesse de la surface")?)),
+                    "rotation" => {
+                        let v = p.number("la vitesse de rotation")?;
+                        let (v, unit) = p.opt_unit(Dim::AngSpeed, v)?;
+                        let omega = if unit { v } else { v.to_radians() };
+                        let center = if p.eat_w("autour") {
+                            p.eat_w("de");
+                            Some(p.point()?)
+                        } else {
+                            None
+                        };
+                        surface = Some(SurfaceSpec::Rotating { omega, center });
+                    }
+                    o => {
+                        return p.err(format!(
+                            "option « {o} » inconnue après « solide » : isotherme <T>, chauffant <W/m³>, adhérent, mobile (vx, vy), rotation <ω> \
+                             [autour de (x, y)], à <T>"
+                        ))
+                    }
                 }
             }
-            push(proto, Action::Solid { zone, material, thermal, temp }, ln);
+            push(proto, Action::Solid { zone, material, thermal, temp, surface }, ln);
         }
         "effacer" => {
             let zone = p.zone()?;

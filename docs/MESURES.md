@@ -31,6 +31,16 @@ Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'ar
 | Profil de Poiseuille entre deux parois adhérentes | 1.496 U au milieu, tout le profil à 0.4 % de U | 6 U η (1 − η) : 1.5 U au milieu | 0.4 % de U | air entré à U = 5 cm/s, Re = 33, 20 mailles dans la hauteur, à 3.5 cm de l'entrée |
 | Cavité entraînée à Re = 100 : extrema des vitesses sur les axes | u_min −0.2102 U, v_max +0.1758 U, v_min −0.2477 U | solutions fines −0.2140, +0.1796, −0.2538 (Ghia, Ghia et Shin 1982 : −0.2109, +0.1753, −0.2453) | 1.8 à 2.4 % | 40 × 40 mailles, CPU et GPU au même chiffre ; 80 × 80 : −0.2130, +0.1787, −0.2520 (0.5 à 0.7 %, ordre 2) ; `experiences/cavite.exp` |
 
+### Viscosité contre les solides (surfaces adhérentes des mailles solides)
+
+| Grandeur | Simulé | Référence | Écart | Conditions |
+|---|---|---|---|---|
+| Profil de Poiseuille entre deux rangées de mailles solides adhérentes | tout le profil à 0.4 % de U (GPU : 0.5 %) | 6 U η (1 − η) | 0.4 % de U | air, Re = 33, 20 mailles dans la hauteur |
+| Frottement de cet écoulement sur 2 cm de paroi (mesure `force x sur <zone>`) | 1.0813e-5 N/m | 6 μ U / H × 2 cm : 1.0860e-5 N/m | −0.4 % | même calcul |
+| Profil d'un canal fermé sous un tapis (rangée solide qui glisse à U) | U (3η² − 2η) à 0.7 % de U | U (3η² − 2η) | 0.7 % de U | air, 10 mailles dans la hauteur ; de même en viscosité implicite, CPU et GPU |
+| Traînée d'un cylindre de mailles adhérentes (bord en escalier) à Re = 20 | C_D = 1.91 : pression 1.44, frottement 0.47 (10 mailles par diamètre) ; 1.86 à 20 | 2.0–2.05 (Dennis & Chang 1970, Fornberg 1980), dont ≈ 0.8 de frottement | −7 % | l'escalier piège le fluide dans ses marches et présente ses contremarches à l'écoulement ; ne converge pas en raffinant (`solid_cylinder_drag_split_diag`) |
+| Allée de Kármán derrière un cylindre de mailles adhérentes à Re = 100 : nombre de Strouhal | 0.174 ; C_D moyen 1.24, C_L ± 0.21 | 0.164 (Williamson 1989) ; C_D ≈ 1.33, C_L ≈ ± 0.33 | +6 % | 10 mailles par diamètre, canal de 10 diamètres ; `experiences/karman.exp` |
+
 ## 2. Chaleur et changements d'état
 
 | Grandeur | Simulé | Référence | Écart | Conditions |

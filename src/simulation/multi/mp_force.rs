@@ -4,6 +4,15 @@
 
 use super::multiphase::{Bc, MultiphaseSim};
 
+/// Paroi adhérente à un nœud du maillage, vue du fluide : sol (le fluide au-dessus), plafond, paroi à gauche, paroi à droite.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum WallSide {
+    Floor,
+    Ceiling,
+    Left,
+    Right,
+}
+
 impl MultiphaseSim {
     /// Fraction volumique totale de liquide ℓ (marqueur de l'interface liquide/gaz)
     fn liquid_marker(&self) -> Vec<f64> {
@@ -103,34 +112,60 @@ impl MultiphaseSim {
         }
     }
 
-    /// Vitesse de la paroi adhérente au nœud (i, j) d'un bord du domaine (le long du bord, sans les coins) ; None ailleurs
-    pub(crate) fn wall_node_vel(&self, i: usize, j: usize) -> Option<f64> {
-        let (nx, ny) = (self.nx, self.ny);
-        if (j == 0 || j == ny) && i >= 1 && i < nx {
-            self.wall_slide(if j == 0 { 2 } else { 3 })
-        } else if (i == 0 || i == nx) && j >= 1 && j < ny {
-            self.wall_slide(if i == 0 { 0 } else { 1 })
-        } else {
-            None
-        }
+    /// Une cellule solide au moins a-t-elle une surface adhérente ?
+    pub(crate) fn has_adhering_solids(&self) -> bool {
+        self.solid_surface.iter().zip(&self.solid).any(|(s, &k)| k >= 0 && s.is_some())
     }
 
-    /// Contrainte de cisaillement τxy au nœud (i, j) d'un bord du domaine contre une paroi adhérente : non-glissement à la vitesse U
-    /// de la paroi, la face voisine étant à une demi-maille — τxy = 2 μ (u − U) / dx en bas (u de la première rangée), 2 μ (U − u) / dx
-    /// en haut, 2 μ (v − U) / dx à gauche, 2 μ (U − v) / dx à droite (la vitesse normale d'une paroi est nulle tout du long : ∂v/∂x
-    /// = 0 en bas). μ moyenne des deux mailles du nœud, plafonnée comme à un nœud intérieur si `cap_dt`. None : pas une paroi
-    /// adhérente, ou une des deux mailles est solide (glissement libre, comme avant).
+    /// Paroi adhérente au nœud (i, j) : son genre vu du fluide et sa vitesse tangentielle (vx pour un sol ou un plafond, vy pour une
+    /// paroi à gauche ou à droite). Bords du domaine (le long d'un bord, sans les coins) : la paroi du côté, si elle est adhérente
+    /// (`wall_slide`) ; nœud intérieur : deux mailles solides alignées, toutes deux à surface adhérente (`solid_surface`, vitesse : la
+    /// moyenne des deux), les deux autres non solides. None ailleurs (glissement libre ; coin d'un solide).
+    pub(crate) fn wall_node(&self, i: usize, j: usize) -> Option<(WallSide, f64)> {
+        let (nx, ny) = (self.nx, self.ny);
+        if i == 0 || j == 0 || i == nx || j == ny {
+            if (j == 0 || j == ny) && i >= 1 && i < nx {
+                let side = if j == 0 { WallSide::Floor } else { WallSide::Ceiling };
+                return self.wall_slide(if j == 0 { 2 } else { 3 }).map(|v| (side, v));
+            }
+            if (i == 0 || i == nx) && j >= 1 && j < ny {
+                let side = if i == 0 { WallSide::Left } else { WallSide::Right };
+                return self.wall_slide(if i == 0 { 0 } else { 1 }).map(|v| (side, v));
+            }
+            return None;
+        }
+        // mailles SO, SE, NO, NE du nœud
+        let cs = [self.idx(i - 1, j - 1), self.idx(i, j - 1), self.idx(i - 1, j), self.idx(i, j)];
+        let (side, a, b, k) = match cs.map(|c| self.is_solid(c)) {
+            [true, true, false, false] => (WallSide::Floor, cs[0], cs[1], 0),
+            [false, false, true, true] => (WallSide::Ceiling, cs[2], cs[3], 0),
+            [true, false, true, false] => (WallSide::Left, cs[0], cs[2], 1),
+            [false, true, false, true] => (WallSide::Right, cs[1], cs[3], 1),
+            _ => return None,
+        };
+        let (sa, sb) = (self.solid_surface[a]?, self.solid_surface[b]?);
+        Some((side, 0.5 * (sa[k] + sb[k])))
+    }
+
+    /// Vitesse de la paroi adhérente au nœud (i, j) (bord du domaine ou surface d'un solide, voir `wall_node`) ; None ailleurs
+    pub(crate) fn wall_node_vel(&self, i: usize, j: usize) -> Option<f64> {
+        self.wall_node(i, j).map(|(_, v)| v)
+    }
+
+    /// Contrainte de cisaillement τxy au nœud (i, j) contre une paroi adhérente (bord du domaine ou surface d'un solide) :
+    /// non-glissement à la vitesse U de la paroi, la face voisine étant à une demi-maille — τxy = 2 μ (u − U) / dx contre un sol (u la
+    /// face au-dessus du nœud), 2 μ (U − u) / dx contre un plafond, 2 μ (v − U) / dx contre une paroi à gauche, 2 μ (U − v) / dx à
+    /// droite (la vitesse normale d'une paroi est nulle tout du long : ∂v/∂x = 0 le long d'un sol). μ moyenne des deux mailles fluides
+    /// du nœud, plafonnée comme à un nœud intérieur si `cap_dt`. None : pas une paroi adhérente, ou une des deux mailles du bord est
+    /// solide (glissement libre, comme avant).
     pub(crate) fn wall_node_txy(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<f64> {
-        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
-        let uw = self.wall_node_vel(i, j)?;
-        let (a, b, d) = if j == 0 || j == ny {
-            let jc = if j == 0 { 0 } else { ny - 1 };
-            let du = u[jc * (nx + 1) + i] - uw;
-            (self.idx(i - 1, jc), self.idx(i, jc), if j == 0 { du } else { -du })
-        } else {
-            let ic = if i == 0 { 0 } else { nx - 1 };
-            let dv = v[j * nx + ic] - uw;
-            (self.idx(ic, j - 1), self.idx(ic, j), if i == 0 { dv } else { -dv })
+        let (nx, dx) = (self.nx, self.dx);
+        let (side, uw) = self.wall_node(i, j)?;
+        let (a, b, d) = match side {
+            WallSide::Floor => (self.idx(i - 1, j), self.idx(i, j), u[j * (nx + 1) + i] - uw),
+            WallSide::Ceiling => (self.idx(i - 1, j - 1), self.idx(i, j - 1), uw - u[(j - 1) * (nx + 1) + i]),
+            WallSide::Left => (self.idx(i, j - 1), self.idx(i, j), v[j * nx + i] - uw),
+            WallSide::Right => (self.idx(i - 1, j - 1), self.idx(i - 1, j), uw - v[j * nx + i - 1]),
         };
         if self.is_solid(a) || self.is_solid(b) {
             return None;
@@ -141,6 +176,60 @@ impl MultiphaseSim {
             None => m,
         };
         Some(2.0 * m * d / dx)
+    }
+
+    /// Contrainte de cisaillement τxy au nœud intérieur (i, j) qui touche UNE seule maille solide, à surface adhérente (coin saillant
+    /// du solide, les trois autres mailles fluides) : le schéma intérieur μ (∂u/∂y + ∂v/∂x), les deux faces de la maille solide qui
+    /// touchent le nœud prenant la vitesse de sa surface — elles sont sur sa surface, où le fluide colle (glissement libre : 0, et
+    /// la face fermée n'y entre pas). Le long d'un bord oblique en escalier, presque tous les nœuds sont des coins. μ moyenne des
+    /// trois mailles fluides, plafonnée si `cap_dt`. None : pas un tel coin.
+    pub(crate) fn corner_node_txy(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<f64> {
+        let (nx, dx) = (self.nx, self.dx);
+        let (q, w) = self.corner_node(i, j)?;
+        // mailles SO, SE, NO, NE ; faces u en dessous et au-dessus du nœud, v à sa gauche et à sa droite
+        let cs = [self.idx(i - 1, j - 1), self.idx(i, j - 1), self.idx(i - 1, j), self.idx(i, j)];
+        let (mut ub, mut ua, mut vl, mut vr) = (u[(j - 1) * (nx + 1) + i], u[j * (nx + 1) + i], v[j * nx + i - 1], v[j * nx + i]);
+        match q {
+            0 => (ub, vl) = (w[0], w[1]),
+            1 => (ub, vr) = (w[0], w[1]),
+            2 => (ua, vl) = (w[0], w[1]),
+            _ => (ua, vr) = (w[0], w[1]),
+        }
+        let fl: Vec<usize> = (0..4).filter(|&k| k != q).map(|k| cs[k]).collect();
+        let m = fl.iter().map(|&c| mu[c]).sum::<f64>() / 3.0;
+        let m = match cap_dt {
+            Some(dt) => m.min(self.explicit_node_mu_cap([fl[0], fl[1], fl[2], fl[0]], dt)),
+            None => m,
+        };
+        Some(m * ((ua - ub) / dx + (vr - vl) / dx))
+    }
+
+    /// Coin saillant d'un solide adhérent au nœud intérieur (i, j) : une seule de ses quatre mailles est solide, à surface adhérente,
+    /// les trois autres ni solides ni grilles — (place de la maille solide autour du nœud : 0 SO, 1 SE, 2 NO, 3 NE ; vitesse de sa
+    /// surface)
+    pub(crate) fn corner_node(&self, i: usize, j: usize) -> Option<(usize, [f64; 2])> {
+        if i == 0 || j == 0 || i >= self.nx || j >= self.ny {
+            return None;
+        }
+        let cs = [self.idx(i - 1, j - 1), self.idx(i, j - 1), self.idx(i - 1, j), self.idx(i, j)];
+        let solid = cs.map(|c| self.is_solid(c));
+        if solid.iter().filter(|&&s| s).count() != 1 {
+            return None;
+        }
+        let q = solid.iter().position(|&s| s).unwrap();
+        if (0..4).any(|k| k != q && self.is_grille(cs[k])) {
+            return None;
+        }
+        Some((q, self.solid_surface[cs[q]]?))
+    }
+
+    /// Cisaillement au nœud intérieur (i, j) contre la surface adhérente d'un solide : paroi droite (`wall_node_txy`) ou coin saillant
+    /// (`corner_node_txy`)
+    pub(crate) fn solid_node_txy(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<f64> {
+        if i == 0 || j == 0 || i >= self.nx || j >= self.ny {
+            return None;
+        }
+        self.wall_node_txy(i, j, mu, u, v, cap_dt).or_else(|| self.corner_node_txy(i, j, mu, u, v, cap_dt))
     }
 
     /// Ajoute dt × (gravité + viscosité + tension de surface) aux champs de face us, vs. Les champs ρ, μ, α sont ceux du début de pas.
@@ -216,12 +305,19 @@ impl MultiphaseSim {
                     tyy[c] = 2.0 * mue[c] * (vi(i, j + 1) - vi(i, j)) / dx;
                 }
             }
-            // τxy aux nœuds (i, j) : 0 ≤ i ≤ nx, 0 ≤ j ≤ ny ; nul sur les bords et contre les solides (glissement libre)
+            // τxy aux nœuds (i, j) : 0 ≤ i ≤ nx, 0 ≤ j ≤ ny ; nul sur les bords et contre les solides (glissement libre), sauf contre une
+            // paroi adhérente (bords `no_slip`, surfaces `solid_surface`)
             let mut txy = vec![0.0; (nx + 1) * (ny + 1)];
+            let solid_walls = self.has_adhering_solids();
             for j in 1..ny {
                 for i in 1..nx {
                     let cs = [self.idx(i - 1, j - 1), self.idx(i, j - 1), self.idx(i - 1, j), self.idx(i, j)];
                     if cs.iter().any(|&c| self.is_solid(c)) {
+                        if solid_walls {
+                            if let Some(t) = self.solid_node_txy(i, j, &mue, u, v, Some(dt)) {
+                                txy[j * (nx + 1) + i] = t;
+                            }
+                        }
                         continue;
                     }
                     let mu = (cs.iter().map(|&c| mue[c]).sum::<f64>() / 4.0).min(self.explicit_node_mu_cap(cs, dt));

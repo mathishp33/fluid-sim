@@ -70,6 +70,55 @@ fn uidx(i: u32, j: u32) -> u32 { return j * (P.nx + 1u) + i; }
 fn vidx(i: u32, j: u32) -> u32 { return j * P.nx + i; }
 fn solid_id(c: u32) -> i32 { return i32(S[O_solid + c]); }
 fn is_solid(c: u32) -> bool { return S[O_solid + c] >= 0.0; }
+// Paroi adhérente au nœud (i, j) (miroir de wall_node) : (genre, vitesse tangentielle) — genre 0 aucune, 1 sol (le fluide au-dessus),
+// 2 plafond, 3 paroi à gauche, 4 à droite ; vitesse vx pour un sol ou un plafond, vy pour une paroi à gauche ou à droite. Bords du
+// domaine (le long d'un bord, sans les coins) : la paroi du côté, si elle est adhérente ; nœud intérieur : deux mailles solides
+// alignées à surface adhérente (moyenne de leurs vitesses), les deux autres non solides
+fn wall_node(i: u32, j: u32) -> vec2<f32> {
+    let nx = P.nx; let ny = P.ny;
+    if (i == 0u || j == 0u || i == nx || j == ny) {
+        if ((j == 0u || j == ny) && i >= 1u && i < nx) {
+            let top = j == ny;
+            if (select(P.ns_b, P.ns_t, top) != 0u) { return vec2<f32>(select(1.0, 2.0, top), select(P.uw_b, P.uw_t, top)); }
+        } else if ((i == 0u || i == nx) && j >= 1u && j < ny) {
+            let right = i == nx;
+            if (select(P.ns_l, P.ns_r, right) != 0u) { return vec2<f32>(select(3.0, 4.0, right), select(P.uw_l, P.uw_r, right)); }
+        }
+        return vec2<f32>(0.0, 0.0);
+    }
+    let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
+    let b = select(0u, 1u, is_solid(c0)) | select(0u, 2u, is_solid(c1)) | select(0u, 4u, is_solid(c2)) | select(0u, 8u, is_solid(c3));
+    var a = c0; var d = c1; var k = 0.0;
+    if (b == 3u) { a = c0; d = c1; k = 1.0; }
+    else if (b == 12u) { a = c2; d = c3; k = 2.0; }
+    else if (b == 5u) { a = c0; d = c2; k = 3.0; }
+    else if (b == 10u) { a = c1; d = c3; k = 4.0; }
+    if (k == 0.0 || S[O_ss_on + a] < 0.5 || S[O_ss_on + d] < 0.5) { return vec2<f32>(0.0, 0.0); }
+    let o = select(O_ss_y, O_ss_x, k < 2.5);
+    return vec2<f32>(k, 0.5 * (S[o + a] + S[o + d]));
+}
+// coin saillant d'un solide adhérent au nœud (i, j) (miroir de corner_node) : place de sa maille solide + 1 (1 SO, 2 SE, 3 NO, 4 NE),
+// 0 sinon — une seule maille solide, à surface adhérente, les trois autres ni solides ni grilles
+fn corner_node(i: u32, j: u32) -> u32 {
+    if (i == 0u || j == 0u || i >= P.nx || j >= P.ny) { return 0u; }
+    let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
+    let b = select(0u, 1u, is_solid(c0)) | select(0u, 2u, is_solid(c1)) | select(0u, 4u, is_solid(c2)) | select(0u, 8u, is_solid(c3));
+    var q = 0u; var c = c0;
+    if (b == 1u) { q = 1u; c = c0; } else if (b == 2u) { q = 2u; c = c1; } else if (b == 4u) { q = 3u; c = c2; } else if (b == 8u) { q = 4u; c = c3; }
+    if (q == 0u || S[O_ss_on + c] < 0.5) { return 0u; }
+    if (is_grille(c0) || is_grille(c1) || is_grille(c2) || is_grille(c3)) { return 0u; }
+    return q;
+}
+// cisaillement γ d'un coin saillant (q = corner_node, faces u en dessous et au-dessus du nœud, v à sa gauche et à sa droite) : schéma
+// intérieur, les deux faces de la maille solide prenant la vitesse de sa surface (`surf` faux : 0, dans l'opérateur linéaire)
+fn corner_gamma(ub0: f32, ua0: f32, vl0: f32, vr0: f32, i: u32, j: u32, q: u32, surf: bool) -> f32 {
+    var c = cidx(i, j);
+    if (q == 1u) { c = cidx(i - 1u, j - 1u); } else if (q == 2u) { c = cidx(i, j - 1u); } else if (q == 3u) { c = cidx(i - 1u, j); }
+    let wx = select(0.0, S[O_ss_x + c], surf); let wy = select(0.0, S[O_ss_y + c], surf);
+    var ub = ub0; var ua = ua0; var vl = vl0; var vr = vr0;
+    if (q == 1u) { ub = wx; vl = wy; } else if (q == 2u) { ub = wx; vr = wy; } else if (q == 3u) { ua = wx; vl = wy; } else { ua = wx; vr = wy; }
+    return ((ua - ub) + (vr - vl)) / P.dx;
+}
 fn pinned(c: u32) -> bool { return S[O_pin_kind + c] > 0.5; }
 fn has(f: u32) -> bool { return (P.flags & f) != 0u; }
 fn mass(k: u32, c: u32) -> f32 { return S[O_mass + k * ncell() + c]; }

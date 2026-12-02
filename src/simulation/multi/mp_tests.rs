@@ -727,7 +727,7 @@ pub(crate) fn hot_oil_stroke(s: &mut MultiphaseSim, f: usize, frames: usize, t_o
     let ci = (nx / 4 + (f * nx / 2) / frames.max(1)).min(nx - 1);
     let cj = ny * 3 / 4 - (f.min(20) * ny / 3) / 20;
     let cells = brush_cells(nx, ny, ci, cj, 3, true);
-    apply_tool_with(s, MpTool::Phase(oil), &cells, &ToolOpts { temp: t_oil, cursor: (0.0, 0.0), dt: 1.0 / 60.0, thermal: MpThermal::Passive });
+    apply_tool_with(s, MpTool::Phase(oil), &cells, &ToolOpts { temp: t_oil, cursor: (0.0, 0.0), dt: 1.0 / 60.0, thermal: MpThermal::Passive , surface: None });
 }
 
 #[test]

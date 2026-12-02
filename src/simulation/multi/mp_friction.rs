@@ -337,13 +337,17 @@ impl MultiphaseSim {
         let kinds: Vec<NodeKind> = map_ranges(nn, MIN_HEAVY, |lo, hi| (lo..hi).map(|q| self.node_kind(q % (nx + 1), q / (nx + 1))).collect::<Vec<_>>()).concat();
         let cells: Vec<Vec<usize>> =
             map_ranges(nn, MIN_HEAVY, |lo, hi| (lo..hi).map(|q| self.node_cells(q % (nx + 1), q / (nx + 1))).collect::<Vec<_>>()).into_iter().flatten().collect();
-        // parois adhérentes des bords : vitesse de la paroi à leurs nœuds (fluides et grains y adhèrent à cette vitesse)
-        let walls: Vec<Option<f64>> = (0..nn)
-            .map(|q| {
-                let (i, j) = (q % (nx + 1), q / (nx + 1));
-                if matches!(kinds[q], NodeKind::Floor | NodeKind::Ceiling | NodeKind::Left | NodeKind::Right) { self.wall_node_vel(i, j) } else { None }
-            })
-            .collect();
+        // parois adhérentes (bords, surfaces des solides) : vitesse de la paroi à leurs nœuds (fluides et grains y adhèrent à cette
+        // vitesse) ; coins saillants des solides adhérents (les fluides seuls)
+        let walls = NodeWalls {
+            vel: (0..nn)
+                .map(|q| {
+                    let (i, j) = (q % (nx + 1), q / (nx + 1));
+                    if matches!(kinds[q], NodeKind::Floor | NodeKind::Ceiling | NodeKind::Left | NodeKind::Right) { self.wall_node_vel(i, j) } else { None }
+                })
+                .collect(),
+            corner: (0..nn).map(|q| if kinds[q] == NodeKind::None { self.corner_node(q % (nx + 1), q / (nx + 1)) } else { None }).collect(),
+        };
         // inconnues : faces intérieures entre deux cellules fluides
         let mut ku = vec![false; nu];
         let mut rho_u = vec![0.0; nu];
@@ -455,11 +459,22 @@ impl MultiphaseSim {
     }
 }
 
+/// Parois adhérentes vues des nœuds : vitesse de la paroi aux nœuds de paroi droite (`wall_node_vel`), coins saillants des solides
+/// adhérents (`corner_node` : place de la maille solide autour du nœud, vitesse de sa surface).
+pub(crate) struct NodeWalls {
+    pub vel: Vec<Option<f64>>,
+    pub corner: Vec<Option<(usize, [f64; 2])>>,
+}
+
 /// contrainte de cisaillement au nœud q (genre `kind`) : μ_g avec non-glissement aux parois, μ_i (fluides) aux nœuds intérieurs et
 /// contre une paroi adhérente (μ_i nul aux autres parois) ; `uw` : vitesse de la paroi (0 pour une paroi immobile, et dans l'opérateur
-/// du gradient conjugué, linéaire : la vitesse de la paroi n'entre que dans le second membre)
+/// du gradient conjugué, linéaire : la vitesse de la paroi n'entre que dans le second membre). Coin saillant d'un solide adhérent
+/// (`corner` : place de la maille solide, vitesse de sa surface — nulle dans l'opérateur) : μ_i, schéma intérieur, les deux faces de
+/// la maille solide prenant la vitesse de sa surface (miroir de `corner_node_txy`).
 #[allow(clippy::too_many_arguments)]
-fn node_txy(kind: NodeKind, mgn: f64, min: f64, uw: f64, wu: &[f64], wv: &[f64], nx: usize, i: usize, j: usize, dx: f64) -> f64 {
+fn node_txy(
+    kind: NodeKind, mgn: f64, min: f64, uw: f64, corner: Option<(usize, [f64; 2])>, wu: &[f64], wv: &[f64], nx: usize, i: usize, j: usize, dx: f64,
+) -> f64 {
     let ui = |i: usize, j: usize| wu[j * (nx + 1) + i];
     let vi = |i: usize, j: usize| wv[j * nx + i];
     let m = mgn + min;
@@ -469,22 +484,36 @@ fn node_txy(kind: NodeKind, mgn: f64, min: f64, uw: f64, wu: &[f64], wv: &[f64],
         NodeKind::Ceiling => -m * 2.0 * (ui(i, j - 1) - uw) / dx,
         NodeKind::Left => m * 2.0 * (vi(i, j) - uw) / dx,
         NodeKind::Right => -m * 2.0 * (vi(i - 1, j) - uw) / dx,
-        NodeKind::None => 0.0,
+        NodeKind::None => match corner {
+            Some((q, w)) => {
+                let (mut ub, mut ua, mut vl, mut vr) = (ui(i, j - 1), ui(i, j), vi(i - 1, j), vi(i, j));
+                match q {
+                    0 => (ub, vl) = (w[0], w[1]),
+                    1 => (ub, vr) = (w[0], w[1]),
+                    2 => (ua, vl) = (w[0], w[1]),
+                    _ => (ua, vr) = (w[0], w[1]),
+                }
+                min * ((ua - ub) + (vr - vl)) / dx
+            }
+            None => 0.0,
+        },
     }
 }
 
-/// viscosités aux nœuds : (μ_g moyen des cellules non bloquées, μ_i moyen aux nœuds intérieurs et contre les parois adhérentes,
-/// `walls`)
-fn node_mu(kinds: &[NodeKind], cells: &[Vec<usize>], walls: &[Option<f64>], mg: &[f64], mi: &[f64]) -> (Vec<f64>, Vec<f64>) {
+/// viscosités aux nœuds : (μ_g moyen des cellules non bloquées, μ_i moyen aux nœuds intérieurs, contre les parois adhérentes et aux
+/// coins saillants des solides adhérents, `walls`)
+fn node_mu(kinds: &[NodeKind], cells: &[Vec<usize>], walls: &NodeWalls, mg: &[f64], mi: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let mut a = vec![0.0; kinds.len()];
     let mut b = vec![0.0; kinds.len()];
     for q in 0..kinds.len() {
-        if kinds[q] == NodeKind::None || cells[q].is_empty() {
+        if cells[q].is_empty() {
             continue;
         }
         let k = cells[q].len() as f64;
-        a[q] = cells[q].iter().map(|&c| mg[c]).sum::<f64>() / k;
-        if kinds[q] == NodeKind::Interior || walls[q].is_some() {
+        if kinds[q] != NodeKind::None {
+            a[q] = cells[q].iter().map(|&c| mg[c]).sum::<f64>() / k;
+        }
+        if kinds[q] == NodeKind::Interior || walls.vel[q].is_some() || walls.corner[q].is_some() {
             b[q] = cells[q].iter().map(|&c| mi[c]).sum::<f64>() / k;
         }
     }
@@ -494,7 +523,7 @@ fn node_mu(kinds: &[NodeKind], cells: &[Vec<usize>], walls: &[Option<f64>], mg: 
 /// Résout (ρ/dt) δ − F(δ) = F(u_f) (δ = 0 sur les faces fixes) par gradient conjugué préconditionné ; renvoie (itérations, δu, δv).
 #[allow(clippy::too_many_arguments)]
 fn solve_viscous(
-    nx: usize, ny: usize, dx: f64, dt: f64, mg: &[f64], mi: &[f64], kinds: &[NodeKind], cells: &[Vec<usize>], walls: &[Option<f64>], ku: &[bool],
+    nx: usize, ny: usize, dx: f64, dt: f64, mg: &[f64], mi: &[f64], kinds: &[NodeKind], cells: &[Vec<usize>], walls: &NodeWalls, ku: &[bool],
     kv: &[bool], rho_u: &[f64], rho_v: &[f64], uf: &[f64], vf: &[f64], max_it: usize,
 ) -> (usize, Vec<f64>, Vec<f64>) {
     // (parallèle par tranches, `mp_par` : chaque face / cellule / nœud calculé comme en séquentiel ; produits scalaires par blocs fixes)
@@ -532,8 +561,9 @@ fn solve_viscous(
             for_rows(ny + 1, nx + 1, MIN_LIGHT, |j| {
                 for i in 0..=nx {
                     let q = j * (nx + 1) + i;
-                    let uw = if rhs { walls[q].unwrap_or(0.0) } else { 0.0 };
-                    let t = if mgn[q] > 0.0 || min[q] > 0.0 { node_txy(kinds[q], mgn[q], min[q], uw, wu, wv, nx, i, j, dx) } else { 0.0 };
+                    let uw = if rhs { walls.vel[q].unwrap_or(0.0) } else { 0.0 };
+                    let cw = walls.corner[q].map(|(k, w)| (k, if rhs { w } else { [0.0; 2] }));
+                    let t = if mgn[q] > 0.0 || min[q] > 0.0 { node_txy(kinds[q], mgn[q], min[q], uw, cw, wu, wv, nx, i, j, dx) } else { 0.0 };
                     unsafe { *tp.at(q) = t }
                 }
             });
@@ -568,6 +598,7 @@ fn solve_viscous(
         match kinds[q] {
             NodeKind::Interior => mgn[q] + min[q],
             k if k == wall => 2.0 * (mgn[q] + min[q]),
+            NodeKind::None if walls.corner[q].is_some() => min[q],
             _ => 0.0,
         }
     };
@@ -667,7 +698,7 @@ fn solve_viscous(
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn friction_dissipation(
-    nx: usize, ny: usize, dx: f64, mg: &[f64], kinds: &[NodeKind], cells: &[Vec<usize>], walls: &[Option<f64>], wu: &[f64], wv: &[f64],
+    nx: usize, ny: usize, dx: f64, mg: &[f64], kinds: &[NodeKind], cells: &[Vec<usize>], walls: &NodeWalls, wu: &[f64], wv: &[f64],
 ) -> Vec<f64> {
     let ui = |i: usize, j: usize| wu[j * (nx + 1) + i];
     let vi = |i: usize, j: usize| wv[j * nx + i];
@@ -690,7 +721,7 @@ fn friction_dissipation(
                 continue;
             }
             // (contre une paroi mobile : le glissement par rapport à elle)
-            let t = node_txy(kinds[q], mgn[q], 0.0, walls[q].unwrap_or(0.0), wu, wv, nx, i, j, dx);
+            let t = node_txy(kinds[q], mgn[q], 0.0, walls.vel[q].unwrap_or(0.0), None, wu, wv, nx, i, j, dx);
             // γ = τxy / μ ; énergie du nœud μ γ² (poids ½ sur une paroi)
             let gam = t / mgn[q];
             let wgt = if kinds[q] == NodeKind::Interior { 1.0 } else { 0.5 };
@@ -961,6 +992,61 @@ pub(crate) mod tests {
                 (s.u[s.uidx(i, j)] - u_lid * (3.0 * eta * eta - 2.0 * eta)).abs() / u_lid
             })
             .fold(0.0, f64::max)
+    }
+
+    /// Le même canal (gaz très visqueux, pas de 1 ms) entre deux rangées de mailles solides à surface adhérente — en bas immobile, en
+    /// haut qui glisse à 5 cm/s (tapis) — au lieu des parois du domaine : 50 × 12 mailles, le fluide sur les rangées 1 à 10.
+    pub(crate) fn sliding_belt_channel(implicit: bool) -> MultiphaseSim {
+        let mut r = Registry::new();
+        let mut gas = Phase::air();
+        gas.mu_ref = 0.02;
+        gas.mu_law = crate::simulation::materials::PropertyLaw::Constant;
+        let k = r.add_phase(gas);
+        let acier = r.add_solid(super::super::phases::Solid::steel());
+        let mut s = MultiphaseSim::new(50, 12, 1e-3, r, k);
+        s.gravity = [0.0, 0.0];
+        s.surface_tension = false;
+        s.implicit_viscosity = implicit;
+        s.paint_phase(move |_, _| Some(k));
+        s.paint_solid(move |_, y| if y < 1e-3 || y > 0.011 { Some(acier) } else { None });
+        s.finalize_init(|_, _| 293.15);
+        for i in 0..50 {
+            let (a, b) = (s.idx(i, 0), s.idx(i, 11));
+            s.solid_surface[a] = Some([0.0, 0.0]);
+            s.solid_surface[b] = Some([0.05, 0.0]);
+        }
+        s.dt_max = 1e-3;
+        s
+    }
+
+    /// plus grand écart, rapporté à la vitesse U du tapis, entre la colonne de faces du milieu (rangées 1 à 10) du canal de
+    /// `sliding_belt_channel` et son profil exact U (3η² − 2η)
+    pub(crate) fn belt_profile_error(s: &MultiphaseSim, u_belt: f64) -> f64 {
+        let i = s.nx / 2;
+        (1..=10)
+            .map(|j| {
+                let eta = (j as f64 - 0.5) / 10.0;
+                (s.u[s.uidx(i, j)] - u_belt * (3.0 * eta * eta - 2.0 * eta)).abs() / u_belt
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn a_sliding_solid_belt_drags_a_very_viscous_fluid_with_large_time_steps() {
+        // surfaces des solides en viscosité implicite (vitesse du tapis au second membre, comme une paroi du domaine) : profil exact
+        // à 1 % près en 30 pas de 1 ms ; de même en viscosité explicite, à petits pas
+        let run = |mut s: MultiphaseSim| {
+            while s.time < 0.03 && !s.diverged {
+                s.step();
+            }
+            assert!(!s.diverged);
+            (belt_profile_error(&s, 0.05), s.step_count)
+        };
+        let (ei, ni) = run(sliding_belt_channel(true));
+        let (ee, ne) = run(sliding_belt_channel(false));
+        eprintln!("tapis, implicite : écart {ei:.4} U en {ni} pas ; explicite : écart {ee:.4} U en {ne} pas");
+        assert!(ei < 0.01 && ee < 0.01, "écart au profil exact : implicite {ei} U, explicite {ee} U");
+        assert!(ni * 10 < ne, "{ni} pas contre {ne}");
     }
 
     #[test]

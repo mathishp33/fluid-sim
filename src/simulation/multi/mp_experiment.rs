@@ -461,6 +461,15 @@ pub enum ThermalSpec {
     Heater(f64),
 }
 
+/// Surface adhérente d'un solide posé (le fluide qui la longe y colle) : immobile, qui glisse à une vitesse (tapis), ou qui tourne
+/// à ω (rad/s, sens trigonométrique) autour d'un point (le centre de la zone par défaut) — un tambour
+#[derive(Clone, Debug, PartialEq)]
+pub enum SurfaceSpec {
+    Fixed,
+    Moving([f64; 2]),
+    Rotating { omega: f64, center: Option<[f64; 2]> },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum BoundarySpec {
     Wall,
@@ -621,7 +630,8 @@ pub enum Action {
     /// `name` : nom du corps (`nom "X"`), pour ses relevés `corps "X" …`
     Body { shape: BodySpec, material: String, angle: f64, motion: BodyMotion, temp: Option<f64>, name: Option<String> },
     SetTemp { zone: Zone, temp: f64 },
-    Solid { zone: Zone, material: String, thermal: ThermalSpec, temp: Option<f64> },
+    /// `surface` : surface adhérente (sinon glissement libre)
+    Solid { zone: Zone, material: String, thermal: ThermalSpec, temp: Option<f64>, surface: Option<SurfaceSpec> },
     Clear { zone: Zone },
     /// chauffage (cible de température du fluide) pendant `duration` (None : jusqu'à la fin)
     Heat { zone: Zone, temp: f64, duration: Option<f64> },
@@ -1281,7 +1291,7 @@ fn idx_cells(sim: &MultiphaseSim, zone: &Zone) -> Vec<usize> {
 }
 
 fn tool_opts(temp: f64, thermal: MpThermal) -> ToolOpts {
-    ToolOpts { temp, cursor: (0.0, 0.0), dt: 0.0, thermal }
+    ToolOpts { temp, cursor: (0.0, 0.0), dt: 0.0, thermal, surface: None }
 }
 
 /// Applique une action INSTANTANÉE (voir `Action::is_instant_edit`) ; retourne le nombre de mailles touchées. Les autres actions
@@ -1313,7 +1323,7 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             sim.refresh();
             Ok(cs.len())
         }
-        Action::Solid { zone, material, thermal, temp } => {
+        Action::Solid { zone, material, thermal, temp, surface } => {
             let s = find_solid(sim, material)?;
             let (th, t) = match thermal {
                 ThermalSpec::Passive => (MpThermal::Passive, temp.unwrap_or(t_amb)),
@@ -1322,6 +1332,31 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             };
             let cs = cells(sim, zone);
             apply_tool_with(sim, MpTool::Solid(s), &cs, &tool_opts(t, th));
+            // surface adhérente : la vitesse de chaque maille (tambour : ω ẑ × (r − centre), le centre de la zone par défaut)
+            if let Some(spec) = surface {
+                let centroid = || {
+                    let k = cs.len().max(1) as f64;
+                    let (sx, sy) = cs.iter().fold((0.0, 0.0), |(a, b), &(i, j)| (a + (i as f64 + 0.5) * sim.dx, b + (j as f64 + 0.5) * sim.dx));
+                    [sx / k, sy / k]
+                };
+                let at = |i: usize, j: usize| -> [f64; 2] {
+                    match spec {
+                        SurfaceSpec::Fixed => [0.0, 0.0],
+                        SurfaceSpec::Moving(v) => *v,
+                        SurfaceSpec::Rotating { omega, center } => {
+                            let o = center.unwrap_or_else(centroid);
+                            let (x, y) = ((i as f64 + 0.5) * sim.dx - o[0], (j as f64 + 0.5) * sim.dx - o[1]);
+                            [-omega * y, omega * x]
+                        }
+                    }
+                };
+                let vs: Vec<(usize, [f64; 2])> = cs.iter().filter(|&&(i, j)| i < sim.nx && j < sim.ny).map(|&(i, j)| (sim.idx(i, j), at(i, j))).collect();
+                for (c, v) in vs {
+                    if sim.is_solid(c) {
+                        sim.solid_surface[c] = Some(v);
+                    }
+                }
+            }
             Ok(cs.len())
         }
         Action::Clear { zone } => {
@@ -1562,7 +1597,7 @@ fn add_crank(sim: &mut MultiphaseSim, spec: &CrankSpec, base: &Path) -> Result<u
         for (a0, a1, b0, b1) in [(lo, hi + e, -half - e, -half), (lo, hi + e, half, half + e), (hi, hi + e, -half - e, half + e)] {
             let (p, q) = (world(a0, b0), world(a1, b1));
             let zone = Zone::Rect { a: [p[0].min(q[0]), p[1].min(q[1])], b: [p[0].max(q[0]), p[1].max(q[1])] };
-            apply_action(sim, &Action::Solid { zone, material: spec.material.clone(), thermal: ThermalSpec::Passive, temp: spec.temp }, base)?;
+            apply_action(sim, &Action::Solid { zone, material: spec.material.clone(), thermal: ThermalSpec::Passive, temp: spec.temp, surface: None }, base)?;
         }
     }
     let mut m = super::mp_mechanism::Mechanism::new(
@@ -1826,8 +1861,11 @@ impl Cond {
 
 /// Force du fluide sur un ensemble de mailles solides (N par mètre de profondeur) : la pression de chaque maille fluide voisine, ramenée
 /// au centre de la face commune par l'hydrostatique (p + ρ g · (x_face − x_maille)), sur la longueur de la face, poussant vers le
-/// solide. Les parois glissent librement : pas de frottement. Les faces entre deux mailles solides et contre le bord du domaine ne
-/// reçoivent rien (un solide collé au bord est plaqué contre lui par la pression du fluide de l'autre côté).
+/// solide ; plus, contre une surface adhérente, le frottement visqueux — la contrainte τ de chaque nœud qui la touche (paroi droite
+/// ou coin saillant, `solid_node_txy`, avec toute la viscosité) passe au solide par chaque face fluide du nœud, comme elle la
+/// freine : +τ dx en x par la face u au-dessus du nœud, −τ dx par celle en dessous, +τ dx en y par la face v à sa droite, −τ dx par
+/// celle à sa gauche ; partagée entre les mailles solides du nœud. Une surface en glissement libre ne frotte pas. Les faces entre deux mailles solides et contre le bord du domaine ne reçoivent rien (un solide collé au bord est
+/// plaqué contre lui par la pression du fluide de l'autre côté).
 pub(crate) fn solid_force(sim: &MultiphaseSim, cells: &[usize]) -> [f64; 2] {
     let (nx, ny, dx) = (sim.nx, sim.ny, sim.dx);
     let (gx, gy) = (sim.gravity[0], sim.gravity[1]);
@@ -1851,6 +1889,39 @@ pub(crate) fn solid_force(sim: &MultiphaseSim, cells: &[usize]) -> [f64; 2] {
             let p = sim.p[n] + sim.rho_mix[n] * (gx * (-(di as f64)) + gy * (-(dj as f64))) * 0.5 * dx;
             f[0] -= p * dx * di as f64;
             f[1] -= p * dx * dj as f64;
+        }
+    }
+    // frottement des surfaces adhérentes : aux quatre coins de chaque maille solide, la part de la force de chaque nœud qui revient
+    // à la maille (nœud intérieur : ses mailles solides se partagent la force)
+    if sim.has_adhering_solids() {
+        for &c in cells {
+            if !sim.is_solid(c) || sim.solid_surface[c].is_none() {
+                continue;
+            }
+            let (i, j) = (c % nx, c / nx);
+            for (ni, nj) in [(i + 1, j + 1), (i, j + 1), (i + 1, j), (i, j)] {
+                let Some(t) = sim.solid_node_txy(ni, nj, &sim.mu_cell, &sim.u, &sim.v, None) else { continue };
+                let cs = [sim.idx(ni - 1, nj - 1), sim.idx(ni, nj - 1), sim.idx(ni - 1, nj), sim.idx(ni, nj)];
+                let fluid = cs.map(|q| !sim.is_solid(q));
+                let ns = fluid.iter().filter(|&&x| !x).count() as f64;
+                // faces u au-dessus (NO | NE) et en dessous (SO | SE), v à droite (SE | NE) et à gauche (SO | NO)
+                let mut fx = 0.0;
+                let mut fy = 0.0;
+                if fluid[2] && fluid[3] {
+                    fx += t * dx;
+                }
+                if fluid[0] && fluid[1] {
+                    fx -= t * dx;
+                }
+                if fluid[1] && fluid[3] {
+                    fy += t * dx;
+                }
+                if fluid[0] && fluid[2] {
+                    fy -= t * dx;
+                }
+                f[0] += fx / ns;
+                f[1] += fy / ns;
+            }
         }
     }
     f
@@ -3701,7 +3772,20 @@ fn describe(a: &Action) -> String {
     match a {
         Action::Fill { zone, fluid, temp } => format!("remplir {} avec « {fluid} »{}", zone.label(), temp.map_or(String::new(), |t| format!(" à {} K", fmt_num(t)))),
         Action::SetTemp { zone, temp } => format!("température {} à {} K", zone.label(), fmt_num(*temp)),
-        Action::Solid { zone, material, .. } => format!("solide « {material} » {}", zone.label()),
+        Action::Solid { zone, material, surface, .. } => format!(
+            "solide « {material} » {}{}",
+            zone.label(),
+            match surface {
+                None => String::new(),
+                Some(SurfaceSpec::Fixed) => ", adhérent".into(),
+                Some(SurfaceSpec::Moving(v)) => format!(", surface mobile à {} m/s", fmt_point(*v)),
+                Some(SurfaceSpec::Rotating { omega, center }) => format!(
+                    ", surface qui tourne à {} tr/min{}",
+                    fmt_num(omega * 60.0 / std::f64::consts::TAU),
+                    center.map_or(String::new(), |c| format!(" autour de {}", fmt_point(c)))
+                ),
+            }
+        ),
         Action::Clear { zone } => format!("effacer {}", zone.label()),
         Action::Body { shape, material, angle, motion, temp, name } => {
             let f = match shape {

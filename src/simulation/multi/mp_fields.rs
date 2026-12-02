@@ -573,7 +573,7 @@ pub fn apply_field(sim: &mut MultiphaseSim, qty: &FieldQty, source: &FieldSource
                 }
             }
             let t = temp.unwrap_or(sim.t_ambient);
-            apply_tool_with(sim, MpTool::Solid(s), &put, &ToolOpts { temp: t, cursor: (0.0, 0.0), dt: 0.0, thermal: MpThermal::Passive });
+            apply_tool_with(sim, MpTool::Solid(s), &put, &ToolOpts { temp: t, cursor: (0.0, 0.0), dt: 0.0, thermal: MpThermal::Passive, surface: None });
             changed = put.len();
         }
     }

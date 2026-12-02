@@ -2052,3 +2052,14 @@ fn gpu_drags_a_very_viscous_fluid_along_a_moving_wall_like_the_cpu() {
     eprintln!(" écart au profil exact : CPU {ec:.4} U, GPU {eg:.4} U ; pas CPU {} GPU {}", cpu.step_count, gs.step_count);
     assert!(eg < 0.01, "GPU : écart {eg} U au profil exact");
 }
+
+#[test]
+fn gpu_drags_a_very_viscous_fluid_along_a_sliding_solid_belt_like_the_cpu() {
+    // surfaces adhérentes des solides en viscosité implicite (friction.wgsl, `wall_node`) : profil exact du canal à 1 % près
+    use super::mp_friction::tests::{belt_profile_error, sliding_belt_channel};
+    let mk = || sliding_belt_channel(true);
+    let Some((cpu, gs, _)) = compare("tapis en mailles", &mk, 0.03) else { return };
+    let (ec, eg) = (belt_profile_error(&cpu, 0.05), belt_profile_error(&gs, 0.05));
+    eprintln!(" écart au profil exact : CPU {ec:.4} U, GPU {eg:.4} U ; pas CPU {} GPU {}", cpu.step_count, gs.step_count);
+    assert!(eg < 0.01, "GPU : écart {eg} U au profil exact");
+}

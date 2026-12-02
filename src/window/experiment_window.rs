@@ -169,6 +169,7 @@ ZONES
 CONDITIONS INITIALES ET ACTIONS (instantanées)
   remplir <zone> avec \"eau\" [à 20 °C]           température <zone> 350 K
   solide <zone> \"acier\" [isotherme 400 K | chauffant 1e6 W/m³] [à T]
+        [adhérent | mobile (0.1, 0) m/s | rotation 60 tr/min [autour de (x, y)]]   (le fluide colle à sa surface, qui peut glisser ou tourner)
   corps disque (x, y) rayon r \"acier\" | corps rect (x1, y1) (x2, y2) \"verre\" [angle 30] | corps polygone (x1, y1) (x2, y2) (x3, y3) \"acier\"
         (corps rigide aux bords lissés ; angle en degrés) — fixe, ou mouvement imposé :
         vitesse (vx, vy) · rotation 90 (°/s, rad/s, tr/min) · oscillation (vx, vy) période 1 s · oscillation rotation 30 période 2 s · pivot (x, y)
@@ -277,6 +278,8 @@ pub struct ExperimentWindow {
     thermal: SolidThermal,
     thermal_temp: f64,
     thermal_power: f64,
+    /// outil Solide : surface adhérente (`solide … adhérent`)
+    solid_adhering: bool,
     sink_rate: f64,
     emit_v: [f64; 2],
     grille_hole_mm: f64,
@@ -378,6 +381,7 @@ impl ExperimentWindow {
             thermal: SolidThermal::Passive,
             thermal_temp: 400.0,
             thermal_power: 1e6,
+            solid_adhering: false,
             sink_rate: 0.2,
             emit_v: [0.0, 1.0],
             grille_hole_mm: 10.0,
@@ -944,6 +948,10 @@ impl ExperimentWindow {
                     }
                     SolidThermal::Passive => {}
                 }
+                ui.checkbox(&mut self.solid_adhering, "Surface adhérente (le fluide y colle)").on_hover_text(
+                    "Non-glissement : la viscosité freine le fluide le long du solide (traînée d'un obstacle, couche limite) ; sinon il \
+                     glisse librement. Dans le protocole : « mobile (vx, vy) » pour un tapis, « rotation ω » pour un tambour",
+                );
             }
             CiTool::Ignite => {
                 ui.add(egui::Slider::new(&mut self.temp, 1200.0..=3000.0).text("T du noyau (K)"));
@@ -1118,11 +1126,14 @@ impl ExperimentWindow {
         match self.tool {
             CiTool::Fill => format!("remplir {z} avec \"{}\" à {t}", self.fluid),
             CiTool::Temperature => format!("température {z} {t}"),
-            CiTool::Solid => match self.thermal {
-                SolidThermal::Passive => format!("solide {z} \"{}\" à {t}", self.solid),
-                SolidThermal::Isothermal => format!("solide {z} \"{}\" isotherme {}", self.solid, Self::temp_text(self.thermal_temp)),
-                SolidThermal::Heater => format!("solide {z} \"{}\" chauffant {} W/m³ à {t}", self.solid, fmt_num(self.thermal_power)),
-            },
+            CiTool::Solid => {
+                let adh = if self.solid_adhering { " adhérent" } else { "" };
+                match self.thermal {
+                    SolidThermal::Passive => format!("solide {z} \"{}\"{adh} à {t}", self.solid),
+                    SolidThermal::Isothermal => format!("solide {z} \"{}\"{adh} isotherme {}", self.solid, Self::temp_text(self.thermal_temp)),
+                    SolidThermal::Heater => format!("solide {z} \"{}\"{adh} chauffant {} W/m³ à {t}", self.solid, fmt_num(self.thermal_power)),
+                }
+            }
             CiTool::Body => {
                 let disc = |c: [f64; 2], r: f64| ([c[0] - r, c[1] - r], [c[0] + r, c[1] + r]);
                 let (shape, (lo, hi)) = match zone {

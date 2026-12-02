@@ -117,6 +117,7 @@ impl MultiphaseSim {
         if effect.is_some() && self.is_solid(c) {
             self.solid[c] = -1;
             self.thermal[c] = MpThermal::Passive;
+            self.solid_surface[c] = None;
             let t = self.t_ambient;
             self.fill_ambient(c, t);
         }
@@ -146,6 +147,7 @@ impl MultiphaseSim {
         }
         self.special[c] = None;
         self.thermal[c] = MpThermal::Passive;
+        self.solid_surface[c] = None;
     }
 
     /// part de la cellule laissée au fluide par les corps rigides (1 − α_corps, au moins la trace `FLUID_TRACE`, comme à leur pose)

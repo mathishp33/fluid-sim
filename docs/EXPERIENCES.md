@@ -100,7 +100,7 @@ d'expérience.
 |---|---|
 | `remplir <zone> avec "fluide" [à T]` | fluide pur ou mélange nommé, à T (par défaut la température ambiante) ; un liquide au-dessus de son ébullition est posé en vapeur |
 | `température <zone> T` | change la température, composition gardée (les masses suivent : la fermeture reste juste) |
-| `solide <zone> "matériau" [isotherme T \| chauffant P] [à T]` | solide passif, à température imposée, ou chauffant (W/m³) |
+| `solide <zone> "matériau" [isotherme T \| chauffant P] [adhérent \| mobile (vx, vy) \| rotation ω [autour de (x, y)]] [à T]` | solide passif, à température imposée, ou chauffant (W/m³). Sa surface glisse librement, ou ADHÈRE : `adhérent`, le fluide qui la longe y colle (frottement visqueux, couche limite, traînée de frottement) ; `mobile (vx, vy)`, elle glisse à cette vitesse (tapis : seule la composante le long de chaque face compte) ; `rotation ω`, elle tourne à ω (tr/min, rad/s ; sens trigonométrique) autour de (x, y), le centre de la zone par défaut (tambour, cylindre tournant). Le solide, lui, reste en place. Un bord courbe en escalier frotte un peu moins qu'un cercle (cylindre à Re = 20 : C_D 1.91 pour 2.0–2.05). Exemple : `experiences/karman.exp` (allée de Kármán). CPU et GPU |
 | `corps disque (x, y) rayon r "matériau"`, `corps rect (x1, y1) (x2, y2) "matériau" [angle a]`, `corps polygone (x1, y1) (x2, y2) (x3, y3) … "matériau"` | corps rigide aux bords lissés (fraction exacte de chaque maille, voir SOLID.md) : le fluide de son volume est chassé, l'écoulement le contourne ; angle en degrés (ou `rad`) ; polygone convexe. Fixe, ou à mouvement IMPOSÉ (il pousse le fluide), avec les options ci-dessous |
 | … `vitesse (vx, vy)` | translation à vitesse constante |
 | … `rotation ω` | rotation à vitesse constante, en °/s sans unité (ou `rad/s`, `tr/min`, `tr/s`) |
@@ -236,9 +236,9 @@ mesurer toutes les 10 ms : stats, T en (0.2, 0.1), moyenne p dans rect (0, 0) (0
     donne (W/m) ; `mécanisme "X" …` (ou `mécanisme n`, vilebrequins compris), les mêmes pour tout mécanisme. Une roue ou une pièce
     se relève comme un corps (`corps "R" rotation`) ;
   - `force x | y sur <zone>` : force du fluide sur les mailles SOLIDES de la zone (N par mètre de profondeur), celles qui y sont au
-    moment du relevé : la pression de chaque maille fluide voisine, ramenée par l'hydrostatique au centre de la face commune. Les
-    parois glissent : pas de frottement. Une face contre le bord du domaine ne reçoit rien (un solide posé sur le fond y est plaqué
-    par la pression d'au-dessus) ;
+    moment du relevé : la pression de chaque maille fluide voisine, ramenée par l'hydrostatique au centre de la face commune ; plus,
+    contre une surface adhérente (`solide … adhérent`), le frottement visqueux (une surface qui glisse librement ne frotte pas). Une
+    face contre le bord du domaine ne reçoit rien (un solide posé sur le fond y est plaqué par la pression d'au-dessus) ;
   - `débit [massique] ["fluide"] à travers ligne (x1, y1) (x2, y2)` : débit volumique (m²/s, soit m³/s par mètre de profondeur)
     ou massique (kg/(m·s)) d'un fluide pur, ou de tout ce qui passe (fluides et grains), à travers une ligne verticale (même x aux
     deux bouts) ou horizontale (même y). Elle suit la ligne de faces des mailles la plus proche, sur les faces dont le milieu est

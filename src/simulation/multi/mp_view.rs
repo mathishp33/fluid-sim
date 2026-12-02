@@ -661,6 +661,7 @@ fn set_pure(sim: &mut MultiphaseSim, c: usize, k: usize, t: f64) {
     // (dans la place que les corps laissent à la maille)
     let (p, room) = (sim.p[c], sim.fluid_room(c));
     sim.solid[c] = -1;
+    sim.solid_surface[c] = None;
     for j in 0..sim.reg.phases.len() {
         sim.mass[j][c] = if j == k { room * sim.reg.phases[j].rho(p, t) } else { 0.0 };
     }
@@ -678,12 +679,14 @@ pub struct ToolOpts {
     pub dt: f64,
     /// comportement thermique donné aux solides posés
     pub thermal: MpThermal,
+    /// surface des solides posés : None glissement libre, Some(v) adhérente, à la vitesse v (m/s)
+    pub surface: Option<[f64; 2]>,
 }
 
 /// Applique l'outil sur les cellules `cells` (i, j) ; `temp` = température de pinceau (K) ; `cursor` = vitesse du curseur (m/s, y vers le haut) ;
 /// `dt` = durée de la trame (s) pour les outils à taux (chauffage, poussée). Solides posés : passifs (voir `apply_tool_with`).
 pub fn apply_tool(sim: &mut MultiphaseSim, tool: MpTool, cells: &[(usize, usize)], temp: f64, cursor: (f64, f64), dt: f64) {
-    apply_tool_with(sim, tool, cells, &ToolOpts { temp, cursor, dt, thermal: MpThermal::Passive });
+    apply_tool_with(sim, tool, cells, &ToolOpts { temp, cursor, dt, thermal: MpThermal::Passive, surface: None });
 }
 
 pub fn apply_tool_with(sim: &mut MultiphaseSim, tool: MpTool, cells: &[(usize, usize)], o: &ToolOpts) {
@@ -714,6 +717,7 @@ pub fn apply_tool_with(sim: &mut MultiphaseSim, tool: MpTool, cells: &[(usize, u
                 }
                 sim.set_cell_temperature(c, temp);
                 sim.set_thermal_cell(c, o.thermal);
+                sim.solid_surface[c] = o.surface;
                 let (a, b, cc, d) = (sim.uidx(i, j), sim.uidx(i + 1, j), sim.vidx(i, j), sim.vidx(i, j + 1));
                 sim.u[a] = 0.0;
                 sim.u[b] = 0.0;
@@ -723,6 +727,7 @@ pub fn apply_tool_with(sim: &mut MultiphaseSim, tool: MpTool, cells: &[(usize, u
             MpTool::EraseSolid => {
                 if sim.is_solid(c) {
                     sim.thermal[c] = MpThermal::Passive;
+                    sim.solid_surface[c] = None;
                     let t = sim.t_ambient;
                     sim.solid[c] = -1;
                     sim.fill_ambient(c, t);
@@ -1305,15 +1310,21 @@ pub struct SceneFile {
     pub solids: Vec<(usize, String)>,
     pub thermal: Vec<(usize, MpThermal)>,
     pub effects: Vec<(usize, EffectFile)>,
+    /// surfaces adhérentes des solides (vitesse, m/s) ; absentes des scènes enregistrées avant leur ajout
+    #[serde(default)]
+    pub surfaces: Vec<(usize, [f64; 2])>,
 }
 
 pub fn scene_to_json(sim: &MultiphaseSim) -> Result<String, String> {
-    let mut f = SceneFile { version: 1, nx: sim.nx, ny: sim.ny, solids: vec![], thermal: vec![], effects: vec![] };
+    let mut f = SceneFile { version: 1, nx: sim.nx, ny: sim.ny, solids: vec![], thermal: vec![], effects: vec![], surfaces: vec![] };
     for c in 0..sim.nx * sim.ny {
         if sim.is_solid(c) {
             f.solids.push((c, sim.reg.solids[sim.solid[c] as usize].name.clone()));
             if sim.thermal[c] != MpThermal::Passive {
                 f.thermal.push((c, sim.thermal[c]));
+            }
+            if let Some(v) = sim.solid_surface[c] {
+                f.surfaces.push((c, v));
             }
         }
         let name = |k: usize| sim.reg.phases.get(k).map(|p| p.name.clone()).unwrap_or_default();
@@ -1357,6 +1368,11 @@ pub fn scene_from_json(sim: &mut MultiphaseSim, json: &str) -> Result<Vec<String
     for (c, t) in &f.thermal {
         if *c < n {
             sim.set_thermal_cell(*c, *t);
+        }
+    }
+    for (c, v) in &f.surfaces {
+        if *c < n && sim.is_solid(*c) {
+            sim.solid_surface[*c] = Some(*v);
         }
     }
     for (c, e) in &f.effects {
@@ -1463,7 +1479,7 @@ mod tests {
     #[test]
     fn scene_roundtrip_keeps_solids_effects_and_thermal_and_rejects_other_grid() {
         let mut s = build_scenario(MpScenario::Empty, 30, 20, 0.01, 9.81);
-        apply_tool_with(&mut s, MpTool::Solid(ACIER), &brush_cells(30, 20, 5, 5, 2, false), &ToolOpts { temp: 293.15, cursor: (0.0, 0.0), dt: 0.0, thermal: MpThermal::Heater(1e6) });
+        apply_tool_with(&mut s, MpTool::Solid(ACIER), &brush_cells(30, 20, 5, 5, 2, false), &ToolOpts { temp: 293.15, cursor: (0.0, 0.0), dt: 0.0, thermal: MpThermal::Heater(1e6), surface: None });
         apply_tool(&mut s, MpTool::Effect(MpEffect::Emitter { vx: 0.0, vy: 1.0, phase: EAU, temp: 300.0 }), &[(20, 3)], 293.15, (0.0, 0.0), 0.0);
         let dest = s.idx(25, 15);
         apply_tool(&mut s, MpTool::Effect(MpEffect::Teleporter { dest, speed: 0.4, radius: 2 }), &[(10, 10)], 293.15, (0.0, 0.0), 0.0);

@@ -335,8 +335,8 @@ impl MultiphaseGpu {
         sl.add("pfu", nfu);
         sl.add("pfv_on", nfv);
         sl.add("pfv", nfv);
-        // (éponges : σ, σ ux, σ uy de la maille)
-        for name in ["acc_on", "acc_x", "acc_y", "sp_r", "sp_x", "sp_y", "th_kind", "th_val", "heat_t", "ovl"] {
+        // (éponges : σ, σ ux, σ uy de la maille ; surfaces adhérentes des solides : 1, vitesse x, y)
+        for name in ["acc_on", "acc_x", "acc_y", "sp_r", "sp_x", "sp_y", "ss_on", "ss_x", "ss_y", "th_kind", "th_val", "heat_t", "ovl"] {
             sl.add(name, n);
         }
         // faces suivies par les mesures de débit (`watch_faces`) : emplacement + 1, 0 pour aucune
@@ -949,6 +949,7 @@ impl MultiphaseGpu {
         let (o_acc_on, o_ax, o_ay, o_thk, o_thv, o_ht, o_ovl) = (o("acc_on"), o("acc_x"), o("acc_y"), o("th_kind"), o("th_val"), o("heat_t"), o("ovl"));
         let (o_grd, o_gre) = (o("grl_d"), o("grl_e"));
         let (o_spr, o_spx, o_spy) = (o("sp_r"), o("sp_x"), o("sp_y"));
+        let (o_sson, o_ssx, o_ssy) = (o("ss_on"), o("ss_x"), o("ss_y"));
         self.has_accel = false;
         self.has_thermal = false;
         let mut ovl = vec![0u32; n];
@@ -983,6 +984,11 @@ impl MultiphaseGpu {
                     self.has_accel = true;
                 }
             } else {
+                if let Some(v) = sim.solid_surface[c] {
+                    s[o_sson + c] = 1.0;
+                    s[o_ssx + c] = v[0] as f32;
+                    s[o_ssy + c] = v[1] as f32;
+                }
                 match sim.thermal[c] {
                     MpThermal::Isothermal(tt) => {
                         s[o_thk + c] = 1.0;

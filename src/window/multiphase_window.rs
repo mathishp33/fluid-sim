@@ -182,6 +182,8 @@ pub struct MultiphaseWindow {
     boundaries: [Boundary; 4],
     /// murs du domaine adhérents (non-glissement) plutôt qu'en glissement libre
     adhering_walls: bool,
+    /// solides posés à surface adhérente (immobile)
+    solid_adhering: bool,
 
     stats: MpStats,
     stats_age: usize,
@@ -268,6 +270,7 @@ impl MultiphaseWindow {
             picking_destination: false,
             boundaries,
             adhering_walls: false,
+            solid_adhering: false,
             stats: MpStats::default(),
             stats_age: 0,
             status,
@@ -893,6 +896,10 @@ impl MultiphaseWindow {
                         ui.weak(format!("= {:.2} W par mètre de profondeur et par cellule", self.thermal_power * dx * dx));
                     }
                 }
+                ui.checkbox(&mut self.solid_adhering, "Surface adhérente (le fluide y colle)").on_hover_text(
+                    "Non-glissement : la viscosité freine le fluide le long du solide posé (traînée d'un obstacle, couche limite) ; \
+                     sinon il glisse librement le long de sa surface (aussi pour l'outil « Solide » au clic gauche)",
+                );
             }
             CellKind::Sink => {
                 ui.add(egui::Slider::new(&mut self.sink_rate, 0.0..=10.0).text("Aspiration (m/s)"));
@@ -1313,7 +1320,7 @@ impl MultiphaseWindow {
             self.sync_host();
         }
         let t_tool = if self.tool == MpTool::Ignite { self.ignite_temp } else { self.brush_temp };
-        let base = ToolOpts { temp: t_tool, cursor, dt, thermal: self.thermal_for_tool() };
+        let base = ToolOpts { temp: t_tool, cursor, dt, thermal: self.thermal_for_tool(), surface: self.solid_adhering.then_some([0.0, 0.0]) };
         let mut edited = false;
         if left {
             if shift && !ctrl {

@@ -1,0 +1,21 @@
+# Allée de Kármán : de l'air passe à 15 cm/s autour d'un cylindre de 1 cm de diamètre fait de mailles solides à surface ADHÉRENTE
+# (Re = U D / ν = 100). Le sillage se met à osciller vers 3 s et lâche des tourbillons alternés, en allée régulière (image de la
+# vorticité « allee.png » à la fin). La sonde relève la vitesse verticale 3 cm derrière le cylindre : une période de 0.38 s, soit un
+# nombre de Strouhal f D / U = 0.174 (expériences : 0.164, Williamson 1989) ; traînée moyenne C_D = 1.24 (≈ 1.33), portance qui
+# oscille à ± 0.21 (≈ ± 0.33) — un cylindre en escalier de 10 mailles par diamètre frotte un peu moins qu'un cercle. Les forces sont
+# en N par mètre de profondeur ; C = force / (½ ρ U² D), ½ ρ U² D = 1.36e-4 N/m. Le cylindre est décalé d'une demi-maille vers le
+# haut : cette petite dissymétrie déclenche l'oscillation.
+#   fluid-sim experience experiences/karman.exp
+
+départ scénario "Cuve vide" grille 250 x 100 maille 1 mm
+gravité (0, 0)
+remplir partout avec "air" à 20 °C
+bord haut mur
+bord bas mur
+bord gauche entrée (0.15, 0) m/s à 20 °C "air"
+bord droite ouvert
+solide disque (0.05, 0.0505) rayon 0.005 "acier" adhérent
+
+mesurer toutes les 20 ms : vy en (0.08, 0.05) comme "vy sillage", force y sur disque (0.05, 0.0505) rayon 0.006 comme "portance", force x sur disque (0.05, 0.0505) rayon 0.006 comme "traînée"
+simuler 8 s
+sauver image "allee" vorticité

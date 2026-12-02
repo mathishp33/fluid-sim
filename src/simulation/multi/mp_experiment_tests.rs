@@ -2929,3 +2929,171 @@ fn a_lid_driven_cavity_turns_like_the_reference_solutions_at_re_100() {
         }
     }
 }
+
+#[test]
+fn solid_surfaces_can_adhere_slide_or_turn() {
+    use super::mp_experiment::SurfaceSpec;
+    let p = proto(
+        "départ scénario \"cuve vide\"\nsolide rect (0, 0) (0.1, 0.01) \"acier\" adhérent\nsolide rect (0, 0.2) (0.1, 0.21) \"acier\" mobile (0.1, 0) m/s à 20 °C\n\
+         solide disque (0.2, 0.1) rayon 0.02 \"acier\" rotation 60 tr/min autour de (0.2, 0.1)\nsolide disque (0.3, 0.1) rayon 0.02 \"acier\"\n",
+    );
+    let acts: Vec<&Action> = p.steps.iter().filter_map(|(s, _)| if let Step::Do(a) = s { Some(a) } else { None }).collect();
+    assert!(matches!(acts[0], Action::Solid { surface: Some(SurfaceSpec::Fixed), .. }), "{:?}", acts[0]);
+    assert!(matches!(acts[1], Action::Solid { surface: Some(SurfaceSpec::Moving(v)), temp: Some(_), .. } if *v == [0.1, 0.0]), "{:?}", acts[1]);
+    assert!(
+        matches!(acts[2], Action::Solid { surface: Some(SurfaceSpec::Rotating { omega, center: Some(c) }), .. }
+            if (*omega - std::f64::consts::TAU).abs() < 1e-12 && *c == [0.2, 0.1]),
+        "{:?}",
+        acts[2]
+    );
+    assert!(matches!(acts[3], Action::Solid { surface: None, .. }), "{:?}", acts[3]);
+    // tambour de 2 cm de rayon qui tourne à 1 tr/s autour de son centre (le centre de la zone par défaut) : chaque maille a la vitesse
+    // ω ẑ × (r − centre) ; un solide posé sans option glisse librement
+    let mut r = run(
+        "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm\nsolide disque (0.2, 0.2) rayon 0.1 \"acier\" rotation 60 tr/min\n\
+         solide rect (0, 0) (0.4, 0.01) \"acier\"\nsimuler 1 ms\n",
+        None,
+    );
+    let log = r.log.join("\n");
+    assert!(log.contains("solide « acier » disque (0.2, 0.2) rayon 0.1, surface qui tourne à 60 tr/min"), "{log}");
+    let s = &mut r.sim;
+    let w = std::f64::consts::TAU;
+    for (i, j) in [(20, 29), (11, 20), (25, 25)] {
+        let (x, y) = ((i as f64 + 0.5) * 0.01 - 0.2, (j as f64 + 0.5) * 0.01 - 0.2);
+        let v = s.solid_surface[s.idx(i, j)].expect("surface adhérente");
+        assert!((v[0] + w * y).abs() < 1e-12 && (v[1] - w * x).abs() < 1e-12, "({i}, {j}) : {v:?}");
+    }
+    assert!(s.is_solid(s.idx(5, 0)) && s.solid_surface[s.idx(5, 0)].is_none());
+    // la surface suit la maille : effacée, plus de surface
+    let c = s.idx(20, 29);
+    s.clear_cell(c);
+    assert!(s.solid_surface[c].is_none());
+}
+
+/// canal de 1 cm entre deux rangées de mailles solides adhérentes (j = 0 et 21), air entré à 5 cm/s : (état au bout de 2 s)
+fn poiseuille_between_solids(gpu: bool) -> Option<MultiphaseSim> {
+    let text = "départ scénario \"cuve vide\" grille 120 x 22 maille 0.5 mm
+gravité (0, 0)
+remplir partout avec \"air\" à 20 °C
+solide rect (0, 0) (0.06, 0.0005) \"acier\" adhérent
+solide rect (0, 0.0105) (0.06, 0.011) \"acier\" adhérent
+bord gauche entrée (0.05, 0) m/s à 20 °C \"air\"
+bord droite sortie (0.05, 0) m/s
+simuler 2 s
+";
+    if gpu {
+        let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+        super::mp_gpu_tests::gpu_or_skip(&probe)?;
+    }
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(gpu)).unwrap();
+    assert_eq!(r.gpu.is_some(), gpu, "{}", r.log.join("\n"));
+    run_to_end(&mut r);
+    Some(r.sim)
+}
+
+#[test]
+fn air_blown_between_two_adhering_solids_takes_the_poiseuille_profile_and_rubs_them() {
+    // comme entre deux parois adhérentes du domaine : profil u = 6 U η (1 − η) à 0.5 % de U ; le frottement que mesure `force x`
+    // sur 2 cm de la rangée du bas est la contrainte de paroi 6 μ U / H sur cette longueur (mesuré : +0.1 %) ; le GPU comme le CPU
+    let mut seen = vec![];
+    for gpu in [false, true] {
+        let Some(s) = poiseuille_between_solids(gpu) else { break };
+        let what = if gpu { "GPU" } else { "CPU" };
+        let u = u_column(&s, 70);
+        let mut worst = 0.0f64;
+        for j in 1..=20 {
+            let eta = (j as f64 - 0.5) / 20.0;
+            worst = worst.max((u[j] - 0.05 * 6.0 * eta * (1.0 - eta)).abs() / 0.05);
+        }
+        let cells: Vec<usize> = (50..90).map(|i| s.idx(i, 0)).collect();
+        let fx = super::mp_experiment::solid_force(&s, &cells)[0];
+        let want = 6.0 * s.mu_cell[s.idx(60, 10)] * 0.05 / 0.01 * 0.02;
+        eprintln!("{what} : écart au profil {worst:.4} U ; frottement {fx:.4e} N/m ({want:.4e})");
+        assert!(worst < 0.005, "{what} : écart au profil de Poiseuille {worst} U");
+        assert!((fx / want - 1.0).abs() < 0.01, "{what} : frottement {fx} N/m au lieu de {want}");
+        seen.push(u);
+    }
+    if let [c, g] = &seen[..] {
+        let d = c.iter().zip(g).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(d < 1e-3 * 0.05, "GPU et CPU : écart {d} m/s");
+    }
+}
+
+#[test]
+fn a_sliding_solid_belt_drags_the_fluid_of_a_closed_channel_into_the_exact_profile() {
+    // le couvercle mobile, en mailles : rangée solide du haut qui glisse à U (tapis), rangée du bas adhérente immobile ; profil
+    // U (3η² − 2η) loin des bouts, à 0.7 % de U comme avec une paroi du domaine
+    let text = "départ scénario \"cuve vide\" grille 50 x 12 maille 1 mm
+gravité (0, 0)
+bord haut mur
+remplir partout avec \"air\" à 20 °C
+solide rect (0, 0) (0.05, 0.001) \"acier\" adhérent
+solide rect (0, 0.011) (0.05, 0.012) \"acier\" mobile (0.05, 0) m/s
+simuler 6 s
+";
+    let r = run(text, None);
+    let u = u_column(&r.sim, 25);
+    let mut worst = 0.0f64;
+    for j in 1..=10 {
+        let eta = (j as f64 - 0.5) / 10.0;
+        worst = worst.max((u[j] - 0.05 * (3.0 * eta * eta - 2.0 * eta)).abs() / 0.05);
+    }
+    eprintln!("tapis : écart au profil exact {worst:.4} U");
+    assert!(worst < 0.01, "écart au profil exact : {worst} U");
+}
+
+/// Traînée d'un cylindre de mailles solides adhérentes (10 mailles par diamètre, en escalier) dans un écoulement uniforme d'air à
+/// Re = 20, et sa part de pression et de frottement (parois droites, coins saillants). Mesuré : C_D = 1.91 = pression 1.44 +
+/// frottement 0.47 (0.37 + 0.09), contre ≈ 2.0–2.05 (Dennis & Chang 1970 ; Fornberg 1980), dont ≈ 0.8 de frottement : l'escalier
+/// piège le fluide dans ses marches (moins de frottement) et présente ses contremarches à l'écoulement (plus de pression) ; à 20
+/// mailles par diamètre, 1.86 — l'escalier garde sa forme. Diagnostic : `cargo test --release solid_cylinder_drag -- --ignored
+/// --nocapture`
+#[test]
+#[ignore]
+fn solid_cylinder_drag_split_diag() {
+    let text = "départ scénario \"cuve vide\" grille 300 x 150 maille 1 mm
+gravité (0, 0)
+remplir partout avec \"air\" à 20 °C
+bord haut mur
+bord bas mur
+bord gauche entrée (0.03, 0) m/s à 20 °C \"air\"
+bord droite ouvert
+solide disque (0.08, 0.075) rayon 0.005 \"acier\" adhérent
+simuler 6 s
+";
+    let mut r = run(text, None);
+    let s = &mut r.sim;
+    let cells: Vec<usize> = (0..s.nx * s.ny).filter(|&c| s.is_solid(c)).collect();
+    let q = 0.5 * s.rho_mix[s.idx(10, 10)] * 0.03 * 0.03 * 0.01;
+    let mu = s.mu_cell[s.idx(10, 10)];
+    let total = super::mp_experiment::solid_force(s, &cells)[0] / q;
+    // frottement des seules parois droites (sans les coins)
+    let (mut walls, mut corners) = (0.0, 0.0);
+    for j in 1..s.ny {
+        for i in 1..s.nx {
+            if let Some((side, _)) = s.wall_node(i, j) {
+                let t = s.wall_node_txy(i, j, &s.mu_cell, &s.u, &s.v, None).unwrap_or(0.0);
+                match side {
+                    super::mp_force::WallSide::Floor => walls += t * s.dx,
+                    super::mp_force::WallSide::Ceiling => walls -= t * s.dx,
+                    _ => {}
+                }
+            } else if let Some(t) = s.corner_node_txy(i, j, &s.mu_cell, &s.u, &s.v, None) {
+                let cs = [s.idx(i - 1, j - 1), s.idx(i, j - 1), s.idx(i - 1, j), s.idx(i, j)];
+                let fl = cs.map(|c| !s.is_solid(c));
+                if fl[2] && fl[3] {
+                    corners += t * s.dx;
+                }
+                if fl[0] && fl[1] {
+                    corners -= t * s.dx;
+                }
+            }
+        }
+    }
+    for c in 0..s.nx * s.ny {
+        s.solid_surface[c] = None;
+    }
+    let pressure = super::mp_experiment::solid_force(s, &cells)[0] / q;
+    let re = 0.03 * 0.01 * s.rho_mix[s.idx(10, 10)] / mu;
+    eprintln!("Re = {re:.1} : C_D = {total:.3} = pression {pressure:.3} + frottement {:.3} (parois droites {:.3}, coins {:.3})", total - pressure, walls / q, corners / q);
+}
