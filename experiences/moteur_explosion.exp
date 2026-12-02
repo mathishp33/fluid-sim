@@ -1,16 +1,8 @@
-# Moteur à explosion, un cylindre, cycle à deux temps idéalisé : vilebrequin libre avec un volant, bielle, piston dans son cylindre
-# (rapport volumétrique 5). À chaque tour : une lumière de la culasse, ouverte de 140 à 180° après le point mort haut, laisse
-# échapper les gaz brûlés ; au point mort bas, la chambre est balayée (remplie de mélange frais hydrogène–air) et la lumière se
-# ferme ; le piston comprime la charge (≈ 9 atm, 540 K) ; une étincelle (un petit noyau de gaz brûlés : un gros remplacerait la
-# charge sans la brûler) l'allume à 355° ; la combustion (jusqu'à ≈ 44 atm, 3000 K) pousse le piston et relance le volant. Un frein
-# de banc d'essai absorbe la puissance : il ne freine qu'au-dessus de 3600 °/s, et le moteur tient ≈ 615 tr/min.
-#   fluid-sim experience experiences/moteur_explosion.exp
-#
-# Le moteur est un composant, « composants/moteur_2t.exp » (son cylindre : « composants/cylindre.exp ») : « deux_moteurs.exp » en
-# pose deux côte à côte, « avance.exp » le relance pour plusieurs avances à l'allumage.
-
 départ scénario "Explosion confinée (hydrogène–air)" grille 30 x 40 maille 5 mm
 remplir partout avec "air sec (O2 + N2)" à 20 °C
+bord gauche ouvert
+
+
 inclure "composants/moteur_2t.exp"
 
 mesurer toutes les 2 ms

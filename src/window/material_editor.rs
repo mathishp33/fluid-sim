@@ -212,7 +212,7 @@ impl MaterialEditor {
         self.sel_fluid = self.sel_fluid.min(lib.fluids.len() - 1);
         ui.horizontal_wrapped(|ui| {
             for (i, p) in lib.fluids.iter().enumerate() {
-                let tag = if p.is_gas() { "gaz" } else { "liquide" };
+                let tag = if p.is_gas() { "gaz" } else if p.is_granular() { "grains" } else { "liquide" };
                 ui.selectable_value(&mut self.sel_fluid, i, format!("{} ({tag})", p.name));
             }
         });
