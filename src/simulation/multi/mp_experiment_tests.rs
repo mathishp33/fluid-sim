@@ -3043,58 +3043,201 @@ simuler 6 s
     assert!(worst < 0.01, "écart au profil exact : {worst} U");
 }
 
-/// Traînée d'un cylindre de mailles solides adhérentes (10 mailles par diamètre, en escalier) dans un écoulement uniforme d'air à
-/// Re = 20, et sa part de pression et de frottement (parois droites, coins saillants). Mesuré : C_D = 1.91 = pression 1.44 +
-/// frottement 0.47 (0.37 + 0.09), contre ≈ 2.0–2.05 (Dennis & Chang 1970 ; Fornberg 1980), dont ≈ 0.8 de frottement : l'escalier
-/// piège le fluide dans ses marches (moins de frottement) et présente ses contremarches à l'écoulement (plus de pression) ; à 20
-/// mailles par diamètre, 1.86 — l'escalier garde sa forme. Diagnostic : `cargo test --release solid_cylinder_drag -- --ignored
-/// --nocapture`
-#[test]
-#[ignore]
-fn solid_cylinder_drag_split_diag() {
-    let text = "départ scénario \"cuve vide\" grille 300 x 150 maille 1 mm
+/// Force x (N par mètre de profondeur) que le fluide exerce sur ce qu'enferme la boîte de faces [i1, i2] × [j1, j2] (en mailles),
+/// par le bilan de quantité de mouvement d'un écoulement établi : ∮ (ρ u (u·n) + p n − τ·n) sur ses quatre côtés, quelle que soit la
+/// façon dont l'obstacle est représenté (mailles, corps, bord coupé). Vitesses aux faces de la boîte (moyennées où il le faut),
+/// pression et masse volumique moyennées sur les deux mailles de chaque face, contraintes visqueuses en différences centrées.
+fn box_drag(s: &MultiphaseSim, i1: usize, i2: usize, j1: usize, j2: usize) -> f64 {
+    let (nx, dx) = (s.nx, s.dx);
+    let u = |i: usize, j: usize| s.u[j * (nx + 1) + i];
+    let v = |i: usize, j: usize| s.v[j * nx + i];
+    let cell = |i: usize, j: usize| s.idx(i, j);
+    let avg = |f: &dyn Fn(usize) -> f64, a: usize, b: usize| 0.5 * (f(a) + f(b));
+    let (p, rho, mu) = (|c: usize| s.p[c], |c: usize| s.rho_mix[c], |c: usize| s.mu_cell[c]);
+    // côtés verticaux : ρ u² + p − τxx, à la face u (i, j)
+    let side_x = |i: usize| -> f64 {
+        (j1..j2)
+            .map(|j| {
+                let (a, b) = (cell(i - 1, j), cell(i, j));
+                let txx = 2.0 * avg(&mu, a, b) * (u(i + 1, j) - u(i - 1, j)) / (2.0 * dx);
+                (avg(&rho, a, b) * u(i, j) * u(i, j) + avg(&p, a, b) - txx) * dx
+            })
+            .sum()
+    };
+    // côtés horizontaux : ρ u v − τxy, à la face v (i, j)
+    let side_y = |j: usize| -> f64 {
+        (i1..i2)
+            .map(|i| {
+                let (a, b) = (cell(i, j - 1), cell(i, j));
+                let (ub, ua) = (0.5 * (u(i, j - 1) + u(i + 1, j - 1)), 0.5 * (u(i, j) + u(i + 1, j)));
+                let txy = avg(&mu, a, b) * ((ua - ub) / dx + (v(i + 1, j) - v(i - 1, j)) / (2.0 * dx));
+                (avg(&rho, a, b) * 0.5 * (ua + ub) * v(i, j) - txy) * dx
+            })
+            .sum()
+    };
+    side_x(i1) - side_x(i2) + side_y(j1) - side_y(j2)
+}
+
+/// Traînée d'un cylindre de 1 cm dans un écoulement uniforme d'air à Re = 20 (domaine de 30 diamètres de long, `h` de haut, le
+/// cylindre au milieu, à 8 diamètres de l'entrée), à `n` mailles par diamètre : en escalier adhérent, ou lisse (frontière
+/// immergée) ; (force directe, bilan d'une boîte de 8 × 6 diamètres), en C_D
+fn cylinder_drag_in(n: usize, smooth: bool, h: usize) -> (f64, f64) {
+    let dx = 0.01 / n as f64;
+    let yc = 0.005 * h as f64;
+    let r = 0.005;
+    let text = format!(
+        "départ scénario \"cuve vide\" grille {} x {} maille {dx} m
 gravité (0, 0)
 remplir partout avec \"air\" à 20 °C
 bord haut mur
 bord bas mur
 bord gauche entrée (0.03, 0) m/s à 20 °C \"air\"
 bord droite ouvert
-solide disque (0.08, 0.075) rayon 0.005 \"acier\" adhérent
+solide disque (0.08, {yc}) rayon {r} \"acier\" {}
 simuler 6 s
-";
-    let mut r = run(text, None);
-    let s = &mut r.sim;
-    let cells: Vec<usize> = (0..s.nx * s.ny).filter(|&c| s.is_solid(c)).collect();
+",
+        30 * n,
+        h * n,
+        if smooth { "lisse" } else { "adhérent" }
+    );
+    let mut ru = Runner::new(proto(&text), Path::new("."), None, Some(false)).unwrap();
+    run_to_end(&mut ru);
+    let s = &ru.sim;
     let q = 0.5 * s.rho_mix[s.idx(10, 10)] * 0.03 * 0.03 * 0.01;
-    let mu = s.mu_cell[s.idx(10, 10)];
-    let total = super::mp_experiment::solid_force(s, &cells)[0] / q;
-    // frottement des seules parois droites (sans les coins)
-    let (mut walls, mut corners) = (0.0, 0.0);
-    for j in 1..s.ny {
-        for i in 1..s.nx {
-            if let Some((side, _)) = s.wall_node(i, j) {
-                let t = s.wall_node_txy(i, j, &s.mu_cell, &s.u, &s.v, None).unwrap_or(0.0);
-                match side {
-                    super::mp_force::WallSide::Floor => walls += t * s.dx,
-                    super::mp_force::WallSide::Ceiling => walls -= t * s.dx,
-                    _ => {}
-                }
-            } else if let Some(t) = s.corner_node_txy(i, j, &s.mu_cell, &s.u, &s.v, None) {
-                let cs = [s.idx(i - 1, j - 1), s.idx(i, j - 1), s.idx(i - 1, j), s.idx(i, j)];
-                let fl = cs.map(|c| !s.is_solid(c));
-                if fl[2] && fl[3] {
-                    corners += t * s.dx;
-                }
-                if fl[0] && fl[1] {
-                    corners -= t * s.dx;
-                }
-            }
+    // force directe : contraintes sur les mailles solides de la zone du cylindre, plus le forçage d'un solide lisse
+    let cells: Vec<usize> = (0..s.nx * s.ny).filter(|&c| s.is_solid(c)).collect();
+    let direct = super::mp_experiment::solid_force(s, &cells)[0] / q;
+    let jc = h * n / 2;
+    (direct, box_drag(s, 5 * n, 13 * n, jc - 3 * n, jc + 3 * n) / q)
+}
+
+/// Traînée d'un cylindre lisse (frontière immergée) et du même en escalier adhérent, à Re = 20, face à Dennis & Chang (1970,
+/// 2.05 en milieu libre). Diagnostic (une demi-heure) : `cargo test --release smooth_cylinder_drag -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn smooth_cylinder_drag_diag() {
+    for (n, h) in [(10, 15), (20, 15), (10, 40)] {
+        let (a, b) = (cylinder_drag_in(n, false, h), cylinder_drag_in(n, true, h));
+        eprintln!(
+            "{n} mailles par diamètre, domaine de {h} diamètres de haut : escalier adhérent C_D = {:.3} (boîte {:.3}), lisse C_D = {:.3} (boîte {:.3})",
+            a.0, a.1, b.0, b.1
+        );
+    }
+}
+
+#[test]
+fn smooth_solids_keep_their_exact_shape_and_lose_it_when_erased() {
+    use super::mp_ib::SmoothShape;
+    let p = proto("départ scénario \"cuve vide\"\nsolide disque (0.2, 0.1) rayon 0.05 \"acier\" lisse\nsolide rect (0, 0) (0.1, 0.012) \"acier\" lisse mobile (0.1, 0) m/s\n");
+    let acts: Vec<&Action> = p.steps.iter().filter_map(|(s, _)| if let Step::Do(a) = s { Some(a) } else { None }).collect();
+    assert!(matches!(acts[0], Action::Solid { smooth: true, surface: None, .. }), "{:?}", acts[0]);
+    assert!(matches!(acts[1], Action::Solid { smooth: true, surface: Some(_), .. }), "{:?}", acts[1]);
+    let e = errors_in("départ scénario \"cuve vide\"\nsolide partout \"acier\" lisse\n", Path::new("."));
+    let e = e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n");
+    assert!(e.contains("disque ou un rectangle"), "{e}");
+    // disque de 5 cm de rayon sur des mailles de 1 cm, et tambour qui tourne : les mailles solides sont celles qu'il couvre
+    // entièrement, sa forme et la vitesse de sa surface sont gardées
+    let mut r = run(
+        "départ scénario \"cuve vide\" grille 40 x 20 maille 1 cm\nsolide disque (0.2, 0.1) rayon 0.05 \"acier\" lisse rotation 60 tr/min\nsimuler 1 ms\n",
+        None,
+    );
+    let log = r.log.join("\n");
+    assert!(log.contains("solide « acier » disque (0.2, 0.1) rayon 0.05, lisse, surface qui tourne à 60 tr/min"), "{log}");
+    let s = &r.sim;
+    assert_eq!(s.smooth_solids.len(), 1);
+    assert_eq!(s.smooth_solids[0].shape, SmoothShape::Disc { c: [0.2, 0.1], r: 0.05 });
+    let w = s.smooth_solids[0].wall_vel(0.2, 0.15);
+    assert!((w[0] + std::f64::consts::TAU * 0.05).abs() < 1e-12 && w[1].abs() < 1e-12, "{w:?}");
+    for j in 0..20 {
+        for i in 0..40 {
+            let (x, y) = s.center(i, j);
+            let inside = [(-0.005, -0.005), (0.005, -0.005), (-0.005, 0.005), (0.005, 0.005)].iter().all(|&(a, b)| (x + a - 0.2).hypot(y + b - 0.1) <= 0.05 + 1e-12);
+            assert_eq!(s.is_solid(s.idx(i, j)), inside, "maille ({i}, {j})");
         }
     }
-    for c in 0..s.nx * s.ny {
-        s.solid_surface[c] = None;
+    // enregistré avec la scène (forme et surface ; la force du dernier pas ne l'est pas)
+    let json = super::mp_view::scene_to_json(s).unwrap();
+    let mut t = run("départ scénario \"cuve vide\" grille 40 x 20 maille 1 cm
+simuler 1 ms
+", None).sim;
+    super::mp_view::scene_from_json(&mut t, &json).unwrap();
+    assert_eq!(t.smooth_solids.len(), 1);
+    assert_eq!((t.smooth_solids[0].shape, t.smooth_solids[0].omega), (s.smooth_solids[0].shape, s.smooth_solids[0].omega));
+    // une maille effacée dans sa forme la lui retire (ses autres mailles restent solides)
+    let s = &mut r.sim;
+    let c = s.idx(20, 10);
+    s.clear_cell(c);
+    assert!(s.smooth_solids.is_empty() && s.is_solid(s.idx(19, 10)));
+}
+
+/// canal fermé d'air de 10.25 mm sous un couvercle qui glisse à 5 cm/s (le bord haut du domaine), au-dessus d'une paroi
+/// rectangulaire immobile qui coupe ses mailles en leur milieu (y = 1.25 mm, mailles de 0.5 mm) : plus grand écart au profil exact
+/// U (3η² − 2η) de la VRAIE paroi, en U
+fn channel_over_a_cut_wall(smooth: bool) -> f64 {
+    let opt = if smooth { "lisse" } else { "adhérent" };
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 50 x 23 maille 0.5 mm
+gravité (0, 0)
+remplir partout avec \"air\" à 20 °C
+bord haut mur mobile (0.05, 0) m/s
+solide rect (0, 0) (0.025, 0.00125) \"acier\" {opt}
+simuler 6 s
+"
+    );
+    let r = run(&text, None);
+    let u = u_column(&r.sim, 25);
+    // rangées dont le centre est dans le canal (1.75 à 11.25 mm)
+    (3..23)
+        .map(|j| {
+            let eta = ((j as f64 + 0.5) * 0.0005 - 0.00125) / 0.01025;
+            (u[j] - 0.05 * (3.0 * eta * eta - 2.0 * eta)).abs() / 0.05
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn a_wall_that_cuts_through_cells_keeps_its_true_place_when_smooth() {
+    // en mailles, une paroi est au bord d'une maille : à 1.25 mm, elle est à 1.5 mm (la maille dont le centre est sur le bord est
+    // solide) ; lisse, elle est à sa place. Mesuré : 1.85 % de U lisse, 4.6 % en mailles (le reste, lisse : la rangée coupée porte le
+    // débit de toute la hauteur de sa maille)
+    let (smooth, stairs) = (channel_over_a_cut_wall(true), channel_over_a_cut_wall(false));
+    eprintln!("canal au-dessus d'une paroi qui coupe les mailles : écart au profil exact {smooth:.4} U lisse, {stairs:.4} U en mailles");
+    assert!(smooth < 0.025, "lisse : écart {smooth} U");
+    assert!(stairs > 2.0 * smooth, "en mailles : écart {stairs} U, lisse {smooth} U");
+}
+
+/// cylindre de 1 cm à 10 mailles par diamètre dans de l'air à Re = 20, domaine de 20 × 10 diamètres : (C_D mesuré par
+/// `force x sur`, C_D du bilan de quantité de mouvement d'une boîte de 8 × 6 diamètres)
+fn small_cylinder_drag(smooth: bool) -> (f64, f64) {
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 200 x 100 maille 1 mm
+gravité (0, 0)
+remplir partout avec \"air\" à 20 °C
+bord haut mur
+bord bas mur
+bord gauche entrée (0.03, 0) m/s à 20 °C \"air\"
+bord droite ouvert
+solide disque (0.06, 0.05) rayon 0.005 \"acier\" {}
+mesurer toutes les 1 s : force x sur disque (0.06, 0.05) rayon 0.006 comme \"Fx\"
+simuler 5 s
+",
+        if smooth { "lisse" } else { "adhérent" }
+    );
+    let r = run(&text, None);
+    let s = &r.sim;
+    let q = 0.5 * s.rho_mix[s.idx(5, 5)] * 0.03 * 0.03 * 0.01;
+    (r.rows.last().unwrap()[column(&r, "Fx (N/m)")] / q, box_drag(s, 30, 110, 20, 80) / q)
+}
+
+#[test]
+fn the_force_on_a_solid_is_the_drag_its_wake_shows() {
+    // la force mesurée sur l'obstacle (pression, contraintes visqueuses normale et tangentielle sur ses mailles, forçage d'un bord
+    // lisse) est celle que donne le bilan de quantité de mouvement d'une boîte qui l'entoure : à 5 % près, en mailles comme lisse
+    // (au bout de 5 s, l'écoulement n'est pas tout à fait établi ; à 6 s dans un domaine de 15 diamètres : 1 %)
+    for smooth in [false, true] {
+        let (direct, bx) = small_cylinder_drag(smooth);
+        eprintln!("cylindre {} : C_D = {direct:.3}, bilan de la boîte {bx:.3}", if smooth { "lisse" } else { "en mailles" });
+        assert!((direct / bx - 1.0).abs() < 0.05, "force {direct} contre bilan {bx}");
+        assert!(direct > 2.0 && direct < 2.8, "C_D {direct}");
     }
-    let pressure = super::mp_experiment::solid_force(s, &cells)[0] / q;
-    let re = 0.03 * 0.01 * s.rho_mix[s.idx(10, 10)] / mu;
-    eprintln!("Re = {re:.1} : C_D = {total:.3} = pression {pressure:.3} + frottement {:.3} (parois droites {:.3}, coins {:.3})", total - pressure, walls / q, corners / q);
 }

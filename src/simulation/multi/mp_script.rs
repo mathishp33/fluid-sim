@@ -1319,9 +1319,9 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         "solide" => {
             let zone = p.zone()?;
             let material = p.string("le matériau solide")?;
-            let (mut thermal, mut temp, mut surface) = (ThermalSpec::Passive, None, None);
+            let (mut thermal, mut temp, mut surface, mut smooth) = (ThermalSpec::Passive, None, None, false);
             while !p.done() {
-                let w = p.word("une option (isotherme, chauffant, adhérent, mobile, rotation, à)")?;
+                let w = p.word("une option (isotherme, chauffant, adhérent, mobile, rotation, lisse, à)")?;
                 match w.as_str() {
                     "isotherme" => {
                         p.eat_w("a");
@@ -1331,6 +1331,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     "a" => temp = Some(p.quantity(Dim::Temp, "la température")?),
                     // surface adhérente : immobile, qui glisse (tapis), qui tourne (tambour, autour du centre de la zone par défaut)
                     "adherent" | "adherente" => surface = Some(SurfaceSpec::Fixed),
+                    // bord lisse (forme exacte d'un disque ou d'un rectangle, frontière immergée), adhérent
+                    "lisse" => smooth = true,
                     "mobile" => surface = Some(SurfaceSpec::Moving(p.vector(Dim::Speed, "la vitesse de la surface")?)),
                     "rotation" => {
                         let v = p.number("la vitesse de rotation")?;
@@ -1347,12 +1349,15 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     o => {
                         return p.err(format!(
                             "option « {o} » inconnue après « solide » : isotherme <T>, chauffant <W/m³>, adhérent, mobile (vx, vy), rotation <ω> \
-                             [autour de (x, y)], à <T>"
+                             [autour de (x, y)], lisse, à <T>"
                         ))
                     }
                 }
             }
-            push(proto, Action::Solid { zone, material, thermal, temp, surface }, ln);
+            if smooth && !matches!(zone, Zone::Disque { .. } | Zone::Rect { .. }) {
+                return p.err("un solide « lisse » est un disque ou un rectangle (sa forme exacte)");
+            }
+            push(proto, Action::Solid { zone, material, thermal, temp, surface, smooth }, ln);
         }
         "effacer" => {
             let zone = p.zone()?;

@@ -100,8 +100,14 @@ détail dans les documents de conception et l'historique git.
 - Solides : surfaces adhérentes et mobiles `solide … adhérent | mobile (vx, vy) | rotation ω [autour de (x, y)]` (non-glissement
   le long des parois en mailles et à leurs coins saillants, viscosité explicite et implicite, CPU et GPU ; frottement compté par
   `force x | y sur <zone>`) : Poiseuille entre deux rangées solides (0.4 %, frottement de paroi à 0.4 %), tapis (0.7 %) ; allée de
-  Kármán derrière un cylindre en mailles à Re = 100 (Strouhal 0.174 pour 0.164), exemple `experiences/karman.exp` ; option des
-  outils « Solide » des deux fenêtres.
+  Kármán derrière un cylindre en mailles à Re = 100 (Strouhal 0.175 pour 0.164) ; option des outils « Solide » des deux fenêtres.
+- Solides lisses (bords coupés) `solide <disque | rect> … lisse` : le solide garde sa forme exacte et non l'escalier de ses mailles
+  — frontière immergée par forçage direct (Fadlun et al. 2000, `mp_ib.rs`) : non-glissement à la vraie paroi, à la vitesse de sa
+  surface (immobile, qui glisse, qui tourne). Une paroi qui coupe ses mailles en leur milieu reste à sa place (canal : 1.85 % de U,
+  4.6 % en escalier) ; allée de Kármán à Re = 100 au bon rythme (Strouhal 0.168 pour 0.164, portance ± 0.33), exemple
+  `experiences/karman.exp` ; enregistré avec la scène (état version 24) ; CPU seulement (le GPU passe la main au CPU). La mesure
+  `force x | y sur <zone>` compte la contrainte visqueuse normale (elle manquait : BUGFIXES.md) et la force du forçage ; elle suit
+  le bilan de quantité de mouvement d'une boîte qui entoure l'obstacle à 1–3 % près.
 
 ## Expériences et interface
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir

@@ -501,6 +501,8 @@ impl MultiphaseSim {
             ua.iter_mut().zip(eu).for_each(|(x, e)| *x -= *e);
             va.iter_mut().zip(ev).for_each(|(x, e)| *x -= *e);
         }
+        // solides lisses (bords coupés, frontière immergée, mp_ib.rs) : leur vraie paroi imposée à la vitesse prédite
+        self.apply_smooth_forcing(dt, &mut us, &mut vs);
         self.last_pressure_iters = self.solve_pressure(dt, &us, &vs, &ua, &va, &err0);
         self.probe("pression");
         lap(&mut prof, P_PRESSURE);

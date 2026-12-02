@@ -138,8 +138,10 @@ impl MultiphaseSim {
         }
     }
 
-    /// Supprime solide, effet spécial et comportement thermique de la cellule (elle redevient du fluide ambiant).
+    /// Supprime solide, effet spécial et comportement thermique de la cellule (elle redevient du fluide ambiant) ; un solide lisse
+    /// qui couvre son centre perd sa forme (ses autres mailles restent des mailles solides ordinaires).
     pub fn clear_cell(&mut self, c: usize) {
+        self.drop_smooth_solids_at(c);
         if self.is_solid(c) {
             self.solid[c] = -1;
             let t = self.t_ambient;

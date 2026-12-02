@@ -36,6 +36,7 @@ pub mod mp_experiment;
 pub mod mp_script;
 pub mod mp_compose;
 pub mod mp_fields;
+pub mod mp_ib;
 #[cfg(test)]
 mod mp_experiment_tests;
 pub mod mp_materials;

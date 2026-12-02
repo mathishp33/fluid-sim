@@ -134,10 +134,14 @@ EXPERIENCES.md (protocoles).
   du tout ou rien des règles `quand` — bain-marie, couveuse, débit régulé.
 - [M] Clapet anti-retour en mailles : faces qui ne laissent passer l'écoulement que dans un sens (le clapet sur pivot existe, mais
   c'est un corps : CPU seulement, et cher). Dans la projection : fermer les faces où le flux s'inverserait, puis résoudre à nouveau.
-- [M] Obstacles courbes en mailles (bord en escalier) : un cylindre de mailles adhérentes traîne 7 % de moins que la référence à
-  Re = 20 (frottement 0.47 au lieu de ≈ 0.8, le fluide piégé dans les marches ; pression 1.44 au lieu de ≈ 1.2), sans converger en
-  raffinant (1.86 à 20 mailles par diamètre : l'escalier garde sa forme). Un bord coupé (fraction de solide par maille, comme les
-  corps) donnerait la traînée juste.
+- [M] Solides lisses (`solide … lisse`, bords coupés par frontière immergée, mp_ib.rs) — à compléter :
+  - sur le GPU : aujourd'hui, une scène qui en a un passe au CPU ;
+  - un tapis ou un tambour lisse : la rangée de faces coupée par la paroi porte sa vitesse sur toute la hauteur de sa maille (canal
+    sous un tapis lisse : 4.75 % de U, 8.55 % en escalier ; paroi immobile : 1.85 %) — tenir compte de la part ouverte de chaque
+    face coupée (bord coupé au sens des volumes finis) ;
+  - la chaleur passe encore par l'escalier : les mailles coupées restent fluides (fluide « mort », au repos, dans la forme), la
+    conduction et l'échange avec le solide se font sur ses mailles entières ;
+  - d'autres formes (polygone, forme d'un corps), et un solide lisse qui se déplace (aujourd'hui, seule sa surface glisse ou tourne).
 - [M] Ventilateur à courbe Δp(Q) : saut de pression imposé à travers la zone, qui baisse quand le débit monte (Δp = Δp₀ (1 −
   Q/Q_max)), au lieu du débit fixé de la pompe : le débit s'ajuste aux pertes du circuit.
 - [M] Membrane sélective : faces ouvertes à une seule phase — évent qui laisse passer le gaz et retient le liquide, filtre qui

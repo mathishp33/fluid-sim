@@ -161,6 +161,9 @@ pub fn gpu_unsupported_reason(sim: &MultiphaseSim) -> Option<String> {
     if sim.has_bodies() {
         return Some(format!("{} corps rigide(s) : les solides mobiles se calculent sur le CPU pour l'instant (docs/SOLID.md)", sim.bodies.len()));
     }
+    if !sim.smooth_solids.is_empty() {
+        return Some(format!("{} solide(s) lisse(s) : leurs bords coupés se calculent sur le CPU pour l'instant", sim.smooth_solids.len()));
+    }
     None
 }
 

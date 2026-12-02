@@ -212,6 +212,9 @@ pub struct MultiphaseSim {
     /// tourne), à laquelle le fluide qui la longe est entraîné (non-glissement, viscosité) ; None : glissement libre. Lue pour les
     /// seules cellules solides (voir `wall_node`)
     pub solid_surface: Vec<Option<[f64; 2]>>,
+    /// solides LISSES (bords coupés, mp_ib.rs) : leur forme exacte, imposée à l'écoulement par une frontière immergée ; leurs mailles
+    /// entièrement couvertes sont des mailles solides ordinaires
+    pub smooth_solids: Vec<super::mp_ib::SmoothSolid>,
     /// entrée de bord par côté (gauche, droite, bas, haut) ; n'agit que si le bord est fermé (`Bc::Wall`)
     pub inlet: [Option<MpInlet>; 4],
     /// paroi ADHÉRENTE par côté (gauche, droite, bas, haut) : vitesse tangentielle de la paroi (m/s ; vx en bas et en haut, vy à
@@ -427,6 +430,7 @@ impl MultiphaseSim {
             special: vec![None; n],
             thermal: vec![MpThermal::Passive; n],
             solid_surface: vec![None; n],
+            smooth_solids: vec![],
             inlet: [None; 4],
             no_slip: [None; 4],
             energy_input: 0.0,

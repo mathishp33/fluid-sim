@@ -728,6 +728,7 @@ pub fn apply_tool_with(sim: &mut MultiphaseSim, tool: MpTool, cells: &[(usize, u
                 if sim.is_solid(c) {
                     sim.thermal[c] = MpThermal::Passive;
                     sim.solid_surface[c] = None;
+                    sim.drop_smooth_solids_at(c);
                     let t = sim.t_ambient;
                     sim.solid[c] = -1;
                     sim.fill_ambient(c, t);
@@ -1313,10 +1314,13 @@ pub struct SceneFile {
     /// surfaces adhérentes des solides (vitesse, m/s) ; absentes des scènes enregistrées avant leur ajout
     #[serde(default)]
     pub surfaces: Vec<(usize, [f64; 2])>,
+    /// solides lisses (forme exacte, vitesse de surface) ; de même
+    #[serde(default)]
+    pub smooth: Vec<super::mp_ib::SmoothSolid>,
 }
 
 pub fn scene_to_json(sim: &MultiphaseSim) -> Result<String, String> {
-    let mut f = SceneFile { version: 1, nx: sim.nx, ny: sim.ny, solids: vec![], thermal: vec![], effects: vec![], surfaces: vec![] };
+    let mut f = SceneFile { version: 1, nx: sim.nx, ny: sim.ny, solids: vec![], thermal: vec![], effects: vec![], surfaces: vec![], smooth: sim.smooth_solids.clone() };
     for c in 0..sim.nx * sim.ny {
         if sim.is_solid(c) {
             f.solids.push((c, sim.reg.solids[sim.solid[c] as usize].name.clone()));
@@ -1375,6 +1379,7 @@ pub fn scene_from_json(sim: &mut MultiphaseSim, json: &str) -> Result<Vec<String
             sim.solid_surface[*c] = Some(*v);
         }
     }
+    sim.smooth_solids = f.smooth.clone();
     for (c, e) in &f.effects {
         if *c >= n {
             continue;

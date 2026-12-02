@@ -3,7 +3,7 @@
 Ce que vaut le simulateur, chiffres à l'appui : chaque ligne compare une grandeur calculée à une valeur de référence (solution
 exacte, corrélation, expérience publiée, bilan). Les chiffres viennent des essais de `cargo test --release` (solveur multiphasique
 CPU f64, sauf mention), dont le nom est donné quand il aide à les refaire ; le détail est dans MULTIPHASE.md, GRANULAIRE.md et
-SOLID.md. Mis à jour le 2026-11-27.
+SOLID.md. Mis à jour le 2026-12-02.
 
 Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'arrondi près ; un pourcentage = écart relatif à la référence ;
 « sous-résolu » = résultat connu pour dépendre de la maille (voir la colonne « Conditions »).
@@ -31,15 +31,18 @@ Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'ar
 | Profil de Poiseuille entre deux parois adhérentes | 1.496 U au milieu, tout le profil à 0.4 % de U | 6 U η (1 − η) : 1.5 U au milieu | 0.4 % de U | air entré à U = 5 cm/s, Re = 33, 20 mailles dans la hauteur, à 3.5 cm de l'entrée |
 | Cavité entraînée à Re = 100 : extrema des vitesses sur les axes | u_min −0.2102 U, v_max +0.1758 U, v_min −0.2477 U | solutions fines −0.2140, +0.1796, −0.2538 (Ghia, Ghia et Shin 1982 : −0.2109, +0.1753, −0.2453) | 1.8 à 2.4 % | 40 × 40 mailles, CPU et GPU au même chiffre ; 80 × 80 : −0.2130, +0.1787, −0.2520 (0.5 à 0.7 %, ordre 2) ; `experiences/cavite.exp` |
 
-### Viscosité contre les solides (surfaces adhérentes des mailles solides)
+### Viscosité contre les solides (surfaces adhérentes des mailles solides, solides lisses)
 
 | Grandeur | Simulé | Référence | Écart | Conditions |
 |---|---|---|---|---|
 | Profil de Poiseuille entre deux rangées de mailles solides adhérentes | tout le profil à 0.4 % de U (GPU : 0.5 %) | 6 U η (1 − η) | 0.4 % de U | air, Re = 33, 20 mailles dans la hauteur |
 | Frottement de cet écoulement sur 2 cm de paroi (mesure `force x sur <zone>`) | 1.0813e-5 N/m | 6 μ U / H × 2 cm : 1.0860e-5 N/m | −0.4 % | même calcul |
 | Profil d'un canal fermé sous un tapis (rangée solide qui glisse à U) | U (3η² − 2η) à 0.7 % de U | U (3η² − 2η) | 0.7 % de U | air, 10 mailles dans la hauteur ; de même en viscosité implicite, CPU et GPU |
-| Traînée d'un cylindre de mailles adhérentes (bord en escalier) à Re = 20 | C_D = 1.91 : pression 1.44, frottement 0.47 (10 mailles par diamètre) ; 1.86 à 20 | 2.0–2.05 (Dennis & Chang 1970, Fornberg 1980), dont ≈ 0.8 de frottement | −7 % | l'escalier piège le fluide dans ses marches et présente ses contremarches à l'écoulement ; ne converge pas en raffinant (`solid_cylinder_drag_split_diag`) |
-| Allée de Kármán derrière un cylindre de mailles adhérentes à Re = 100 : nombre de Strouhal | 0.174 ; C_D moyen 1.24, C_L ± 0.21 | 0.164 (Williamson 1989) ; C_D ≈ 1.33, C_L ≈ ± 0.33 | +6 % | 10 mailles par diamètre, canal de 10 diamètres ; `experiences/karman.exp` |
+| Traînée d'un cylindre à Re = 20 (mesure `force x sur <zone>`) | lisse : C_D 2.302 à 10 mailles par diamètre, 2.189 à 20 ; en escalier adhérent : 2.262, 2.247 | 2.05 en milieu libre (Dennis & Chang 1970, Fornberg 1980) ; ≈ 2.09 dans ce canal | lisse +10 %, puis +5 % ; escalier +8 %, presque sans changer en raffinant | domaine de 30 × 15 diamètres, à 5 s ; le confinement compte pour 2 % (40 diamètres de haut au lieu de 15) ; `smooth_cylinder_drag_diag`. Avant la correction de la mesure (contrainte visqueuse normale, BUGFIXES.md) : 1.91 en escalier |
+| Force mesurée sur un obstacle face au bilan de quantité de mouvement d'une boîte qui l'entoure | cylindre à Re = 20 en escalier : 2.256 pour 2.231 ; lisse : à 1–3 % | égalité | 1 à 3 % | 10 et 20 mailles par diamètre ; `the_force_on_a_solid_is_the_drag_its_wake_shows` (au bout de 5 s, à 5 % près) |
+| Profil d'un canal fermé au-dessus d'une paroi qui coupe ses mailles en leur milieu | lisse : à 1.85 % de U ; en escalier : 4.6 % | U (3η² − 2η) entre la VRAIE paroi et le couvercle | 1.85 % de U | air, couvercle qui glisse à U = 5 cm/s, paroi immobile à y = 1.25 mm, mailles de 0.5 mm (en escalier, elle est à 1.5 mm) ; `a_wall_that_cuts_through_cells_keeps_its_true_place_when_smooth` |
+| Même canal, fermé en haut par un tapis lisse (5 cm/s) qui coupe lui aussi ses mailles | lisse : à 4.75 % de U ; en escalier : 8.55 % | U (3η² − 2η) | 4.75 % de U | la rangée coupée sous le tapis porte sa vitesse sur toute la hauteur de sa maille (TODO.md) |
+| Allée de Kármán derrière un cylindre à Re = 100 : nombre de Strouhal | lisse : 0.168 ; C_L ± 0.33, C_D moyen 1.66 ; en escalier adhérent : 0.175 ; ± 0.22, 1.36 | 0.164 (Williamson 1989) ; en milieu libre, C_L ≈ ± 0.33, C_D ≈ 1.33 | lisse +2.4 % ; escalier +6.7 % | 10 mailles par diamètre, canal de 10 diamètres de haut (le confinement relève la traînée) ; `experiences/karman.exp` (lisse) |
 
 ## 2. Chaleur et changements d'état
 

@@ -4,7 +4,8 @@
 - Cœur : `multiphase.rs` (état `MultiphaseSim`), `phases.rs` (matériaux : phases, réactions, registre), `vof.rs` (géométrie PLIC),
   `mp_step.rs` (pas de temps, filet de sécurité), `mp_advect.rs` (transport), `mp_pressure.rs` et `mp_mg.rs` (pression implicite,
   multigrille), `mp_force.rs` (forces), `mp_thermo.rs` (conduction, changements de phase, travail de pression), `mp_groups.rs` (une
-  température par groupe de phases), `mp_species.rs` (diffusion, chimie), `mp_cells.rs` (cellules spéciales), `mp_par.rs` (fils).
+  température par groupe de phases), `mp_species.rs` (diffusion, chimie), `mp_cells.rs` (cellules spéciales), `mp_par.rs` (fils),
+  `mp_ib.rs` (bords lisses des solides : frontière immergée).
 - Grains (GRANULAIRE.md) : `mp_granular.rs`, `mp_friction.rs`, `mp_percolation.rs`. Corps rigides (SOLID.md) : `mp_bodies.rs`,
   `mp_contacts.rs`, `mp_body_heat.rs`.
 - Expériences (EXPERIENCES.md) : `mp_experiment.rs`, `mp_script.rs`, `mp_fields.rs`. Scénarios, pinceaux et rendu sans egui :
@@ -72,7 +73,7 @@ mélanges, réactions, paires de fusion), `experiment_window.rs` (protocoles d'e
 ## Limites connues (honnêtes)
 * CPU : f64, référence. GPU : voir ci-dessus.
 * Parois en glissement libre, sauf les bords déclarés adhérents ou mobiles (`no_slip`, `bord … mur adhérent | mobile`) et les
-  surfaces adhérentes des solides (`solid_surface`, `solide … adhérent | mobile | rotation`) ; pas d'angle de contact ; tension liquide–liquide non modélisée (seulement liquide–gaz).
+  surfaces adhérentes des solides (`solid_surface`, `solide … adhérent | mobile | rotation`), et les solides lisses, adhérents à leur vraie paroi (`smooth_solids`, `solide … lisse`, frontière immergée, CPU seulement) ; pas d'angle de contact ; tension liquide–liquide non modélisée (seulement liquide–gaz).
 * Vapeur et air ne se mélangent pas (pas de pression partielle / évaporation dans l'air humide) : l'ébullition utilise la pression totale.
 * Une seule T et une seule p par cellule (équilibre instantané entre phases d'une cellule mixte). cv(liquide) ≈ cp. Pas de chauffage visqueux. B(T) de Tait constant (c(80 °C) ≈ 1500 m/s au lieu de 1555).
 * p_sat de Clausius–Clapeyron/Kirchhoff : ±4 % par rapport aux tables (20–150 °C).

@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-11-27.
+tâches à venir dans TODO.md. Mis à jour le 2026-12-02.
 
 ## 1. Défauts connus
 
@@ -62,6 +62,15 @@ tâches à venir dans TODO.md. Mis à jour le 2026-11-27.
 - **Suite de tests longue** (~65 min sur la machine de développement) : essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Mesures (2026-12-02)
+- **Force sur un solide en mailles trop faible** (`force x | y sur <zone>`) : un cylindre de mailles adhérentes à Re = 20 traînait
+  C_D = 1.91 (10 mailles par diamètre) quand le bilan de quantité de mouvement d'une boîte qui l'entoure en donnait 2.23 ; on en
+  avait conclu qu'un bord courbe en escalier frotte moins qu'un cercle (le fluide « piégé dans les marches »), et l'allée de Kármán
+  traînait 1.24 → la mesure ne comptait, aux faces contre le solide, que la pression des mailles fluides voisines, et non leur
+  contrainte visqueuse normale (σ = −p + τ : τxx ou τyy, que le schéma applique à la maille par la face fermée contre le solide),
+  15 % de la traînée à Re = 20 → elle est comptée : 2.256 pour un bilan de 2.231. Un cylindre en escalier traîne autant qu'un
+  cylindre lisse (C_D 2.26 et 2.30 à 10 mailles par diamètre, 2.05 en milieu libre ; MESURES.md) ; l'allée de Kármán, 1.36.
 
 ### Interface (2026-11-26)
 - **« Launch Simulation » muet, case « Multiphase solver » décochée** : depuis le 2026-11-19, `app.rs` ne lançait plus que la fenêtre
