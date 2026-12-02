@@ -13,6 +13,12 @@
 //!
 //! Accélérateur : accélération de volume ajoutée aux faces (comme la gravité). Couche éponge : force de volume −σ (u − u_cible) sur
 //! les faces, qui ramène l'écoulement au repos (bord absorbant). Solide thermique : `ThermalCell`.
+//!
+//! Clapet anti-retour : ses faces dans le sens permis sont libres ou fermées (vitesse imposée nulle). Au début d'un pas, une face
+//! fermée s'ouvre quand la pression d'amont l'emporte, une face ouverte se ferme quand une nette contre-pression inverserait
+//! l'écoulement pendant le pas (`check_valve_open`) ; juste après la projection, une face où l'écoulement s'inverse malgré tout est
+//! remise à zéro et fermée (`close_reversed_check_valves`) : le fluide ne repart jamais en arrière. Les mêmes règles sur le CPU et le
+//! GPU (k_check_valves, k_cv_close).
 
 use std::collections::HashMap;
 
@@ -49,10 +55,15 @@ pub enum MpEffect {
     /// réfléchir sur le bord ; le protocole pose une rampe (taux faible à l'entrée de la zone, 1/τ au fond), un saut de taux
     /// réfléchissant lui-même les ondes.
     Sponge { rate: f64, ux: f64, uy: f64 },
+    /// clapet anti-retour : l'écoulement ne traverse la maille que dans le sens (sx, sy) — signes −1, 0 ou 1, (1, 0) vers la droite,
+    /// (0, 1) vers le haut. Ses faces de l'autre direction (sens nul) sont fermées, comme les côtés d'une pompe ; une face dans le
+    /// sens permis s'ouvre quand la pression d'amont dépasse celle d'aval, poids du fluide déduit, de plus de `crack` Pa (seuil
+    /// d'ouverture), et se ferme quand l'écoulement s'y inverse. Son fluide reste et la traverse.
+    CheckValve { sx: i8, sy: i8, crack: f64 },
 }
 
 impl MpEffect {
-    pub const KINDS: [&'static str; 8] = ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge"];
+    pub const KINDS: [&'static str; 9] = ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet"];
     pub fn kind_name(&self) -> &'static str {
         match self {
             MpEffect::Sink { .. } => "Puits",
@@ -63,7 +74,14 @@ impl MpEffect {
             MpEffect::Valve => "Vanne",
             MpEffect::Pump { .. } => "Pompe",
             MpEffect::Sponge { .. } => "Éponge",
+            MpEffect::CheckValve { .. } => "Clapet",
         }
+    }
+    /// clapet anti-retour vers (dx, dy) (signes des composantes ; (0, 0) : aucun) au seuil d'ouverture `crack` (Pa)
+    pub fn check_valve(dir: [f64; 2], crack: f64) -> Option<MpEffect> {
+        let s = |x: f64| if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 };
+        let (sx, sy) = (s(dir[0]), s(dir[1]));
+        (sx != 0 || sy != 0).then_some(MpEffect::CheckValve { sx, sy, crack: crack.max(0.0) })
     }
 }
 
@@ -98,6 +116,9 @@ pub(crate) struct PinInfo {
     /// indice de la destination si cette cellule est la source d'un téléporteur
     pub tp_dest: Option<usize>,
 }
+
+/// Contre-pression relative en deçà de laquelle un clapet ouvert ne se ferme pas d'avance (bruit acoustique ; voir `check_valve_open`)
+pub(crate) const CV_NOISE: f64 = 1e-3;
 
 /// Facteur de rampe depuis les coins (identique à `cpu.rs::offset_factor`).
 pub fn offset_factor(x: usize, size: usize, offset: usize) -> f64 {
@@ -230,20 +251,52 @@ impl MultiphaseSim {
     // ---------------------------------------------------------------- préparation d'un pas
     /// Reconstruit `pin`, `pf_u`, `pf_v` depuis les effets et les entrées de bord. Appelé au début de chaque pas.
     pub(crate) fn prepare_special(&mut self) {
-        let (pin, pf_u, pf_v) = self.special_tables();
+        let (pin, pf_u, pf_v, cv) = self.special_tables_cv();
         self.pin = pin;
         self.pf_u = pf_u;
         self.pf_v = pf_v;
+        self.cv_faces = cv;
     }
 
-    /// (`pin`, `pf_u`, `pf_v`) des effets et entrées de bord courants, sans modifier l'état (aussi utilisé par le solveur GPU).
+    /// Clapets anti-retour, juste après la projection : une face de clapet où la nouvelle vitesse remonte le sens permis est remise à
+    /// zéro et fermée pour la fin du pas — le travail de pression et le transport du pas suivant voient la même vitesse nulle. Ce
+    /// n'est qu'un filet : la pression de la projection, elle, a prévu le reflux (la chambre que le clapet retient s'y détend sans
+    /// rien perdre) ; d'où la fermeture anticipée de `check_valve_open` dès que la contre-pression est nette. Miroir GPU : k_cv_close
+    /// (special.wgsl).
+    pub(crate) fn close_reversed_check_valves(&mut self) {
+        let MultiphaseSim { cv_faces, u, v, pf_u, pf_v, .. } = self;
+        let Some((cu, cv)) = cv_faces else { return };
+        for (f, &d) in cu.iter().enumerate() {
+            if d * u[f] < 0.0 {
+                u[f] = 0.0;
+                pf_u[f] = 0.0;
+            }
+        }
+        for (f, &d) in cv.iter().enumerate() {
+            if d * v[f] < 0.0 {
+                v[f] = 0.0;
+                pf_v[f] = 0.0;
+            }
+        }
+    }
+
+    /// (`pin`, `pf_u`, `pf_v`) des effets et entrées de bord courants, sans modifier l'état.
     pub(crate) fn special_tables(&self) -> (Vec<Option<PinInfo>>, Vec<f64>, Vec<f64>) {
+        let (pin, pf_u, pf_v, _) = self.special_tables_cv();
+        (pin, pf_u, pf_v)
+    }
+
+    /// `special_tables` et les descripteurs des faces de clapets anti-retour (None : aucun clapet) — par face de u et de v, 0 sans
+    /// clapet, σ (1 + seuil) sinon (σ = ±1 le sens permis le long de l'axe, seuil d'ouverture en Pa) ; le solveur GPU les reçoit et
+    /// refait la décision de `check_valve_open` à chaque pas (k_check_valves).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn special_tables_cv(&self) -> (Vec<Option<PinInfo>>, Vec<f64>, Vec<f64>, Option<(Vec<f64>, Vec<f64>)>) {
         let (nx, ny) = (self.nx, self.ny);
         let n = nx * ny;
         let mut pin: Vec<Option<PinInfo>> = vec![None; n];
         let mut fx = FixedFaces { nx, ny, solid: &self.solid, pf_u: vec![f64::NAN; (nx + 1) * ny], pf_v: vec![f64::NAN; nx * (ny + 1)] };
         if !self.has_extras() {
-            return (pin, fx.pf_u, fx.pf_v);
+            return (pin, fx.pf_u, fx.pf_v, None);
         }
         // 1. cellules épinglées + vitesses de leurs faces (téléporteurs : faces fixées une fois TOUTES les cellules épinglées connues)
         let mut tp_groups: Vec<(usize, usize, Vec<(usize, f64)>)> = vec![]; // (dest, rayon, [(source, vitesse)])
@@ -359,7 +412,119 @@ impl MultiphaseSim {
                 }
             }
         }
-        (pin, fx.pf_u, fx.pf_v)
+        // 4. clapets anti-retour, en dernier (seules les faces qu'aucun autre effet n'impose) : ouverts ou fermés selon l'état du
+        // début du pas
+        let cv = self.check_valve_faces(&mut fx.pf_u, &mut fx.pf_v);
+        if let Some((cu, cvv)) = &cv {
+            for (f, &d) in cu.iter().enumerate() {
+                if d != 0.0 && !self.check_valve_open(false, f, d) {
+                    fx.pf_u[f] = 0.0;
+                }
+            }
+            for (f, &d) in cvv.iter().enumerate() {
+                if d != 0.0 && !self.check_valve_open(true, f, d) {
+                    fx.pf_v[f] = 0.0;
+                }
+            }
+        }
+        (pin, fx.pf_u, fx.pf_v, cv)
+    }
+
+    /// Faces des clapets anti-retour (voir `special_tables_cv`) : descripteurs des faces dans le sens permis ; les faces de l'autre
+    /// direction, vers du fluide, sont fermées dans `pf_u` / `pf_v`. Une face déjà imposée par un autre effet est laissée à celui-ci.
+    /// Le seuil d'ouverture n'est porté que par la face de SORTIE de chaque rangée de mailles du clapet (sa voisine en aval n'est pas
+    /// un clapet du même sens) : l'entrée et les faces intérieures (seuil nul) ne font qu'empêcher le reflux, la rangée suit la
+    /// pression d'amont et s'ouvre d'un coup quand l'amont dépasse l'aval du seuil. Un seuil sur chaque face faisait d'un clapet de
+    /// deux mailles d'épaisseur deux clapets en série (ouverture à 13 kPa pour un seuil de 10 kPa).
+    #[allow(clippy::type_complexity)]
+    fn check_valve_faces(&self, pf_u: &mut [f64], pf_v: &mut [f64]) -> Option<(Vec<f64>, Vec<f64>)> {
+        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::CheckValve { .. }))) {
+            return None;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        let (mut cu, mut cv) = (vec![0.0; (nx + 1) * ny], vec![0.0; nx * (ny + 1)]);
+        let fluid = |i: usize, j: usize| !self.is_solid(j * nx + i);
+        for c in 0..nx * ny {
+            let Some(MpEffect::CheckValve { sx, sy, crack }) = self.special[c] else { continue };
+            if self.is_solid(c) {
+                continue;
+            }
+            let (i, j) = (c % nx, c / nx);
+            // descripteur : seuil sur la face de sortie seulement (celle vers l'aval, `downstream`, quand la voisine n'est pas un clapet
+            // du même sens sur cet axe)
+            let d = |s: i8, along_x: bool, downstream: bool, next: Option<usize>| {
+                let same = next.map_or(false, |m| match self.special[m] {
+                    Some(MpEffect::CheckValve { sx: ax, sy: ay, .. }) => {
+                        if along_x {
+                            ax == sx
+                        } else {
+                            ay == sy
+                        }
+                    }
+                    _ => false,
+                });
+                s.signum() as f64 * (1.0 + if downstream && !same { crack.max(0.0) } else { 0.0 })
+            };
+            // faces de u (gauche, droite) puis de v (bas, haut), vers une voisine fluide
+            let fu = [
+                (i > 0 && fluid(i - 1, j), j * (nx + 1) + i, sx < 0, (i > 0).then(|| c - 1)),
+                (i + 1 < nx && fluid(i + 1, j), j * (nx + 1) + i + 1, sx > 0, (i + 1 < nx).then(|| c + 1)),
+            ];
+            for (ok, f, downstream, next) in fu {
+                if ok && pf_u[f].is_nan() {
+                    if sx == 0 {
+                        pf_u[f] = 0.0;
+                    } else {
+                        cu[f] = d(sx, true, downstream, next);
+                    }
+                }
+            }
+            let fv = [
+                (j > 0 && fluid(i, j - 1), j * nx + i, sy < 0, (j > 0).then(|| c - nx)),
+                (j + 1 < ny && fluid(i, j + 1), (j + 1) * nx + i, sy > 0, (j + 1 < ny).then(|| c + nx)),
+            ];
+            for (ok, f, downstream, next) in fv {
+                if ok && pf_v[f].is_nan() {
+                    if sy == 0 {
+                        pf_v[f] = 0.0;
+                    } else {
+                        cv[f] = d(sy, false, downstream, next);
+                    }
+                }
+            }
+        }
+        Some((cu, cv))
+    }
+
+    /// La face de clapet d'indice f (face de v si `vert`, de u sinon), de descripteur d = σ (1 + seuil), est-elle ouverte au début du
+    /// pas ? La poussée vers l'aval est Δ = σ (p_a − p_b + ρ g dx), a la maille de gauche (du bas), b l'autre, ρ la moyenne des deux :
+    /// le poids du fluide déduit, un clapet vertical fermé ne s'ouvre pas sous la seule pression hydrostatique.
+    ///  * Fermée (le fluide ne la traverse pas dans le sens permis) : elle s'ouvre si Δ dépasse le seuil.
+    ///  * Ouverte : elle le reste, sauf si une contre-pression nette, Δ < −10⁻³ p, inverserait l'écoulement pendant le pas,
+    ///    w + dt Δ / (ρ dx) < 0 (w la vitesse vers l'aval, dt celui du pas précédent). Fermée ainsi AVANT la projection, qui sinon
+    ///    prévoyait le reflux : une chambre d'air gonflée à 0.18 bar dont la pompe s'arrête perdait 2.4 % de sa pression sans perdre
+    ///    d'air (détente prévue par la projection, jamais compensée). Le seuil de bruit évite de fermer derrière une pompe, où
+    ///    quelques Pa de bruit acoustique suffisaient à « inverser » un écoulement lent (la projection, implicite, tranche alors).
+    /// Miroir GPU : k_check_valves (special.wgsl).
+    pub(crate) fn check_valve_open(&self, vert: bool, f: usize, d: f64) -> bool {
+        let nx = self.nx;
+        let (vel, a, b, g) = if vert {
+            let (i, j) = (f % nx, f / nx);
+            (self.v[f], (j - 1) * nx + i, j * nx + i, self.gravity[1])
+        } else {
+            let (i, j) = (f % (nx + 1), f / (nx + 1));
+            (self.u[f], j * nx + i - 1, j * nx + i, self.gravity[0])
+        };
+        let s = d.signum();
+        let rho = 0.5 * (self.rho_mix[a] + self.rho_mix[b]);
+        let drive = s * (self.p[a] - self.p[b] + rho * g * self.dx);
+        let w = s * vel;
+        if w > 0.0 {
+            let noise = CV_NOISE * 0.5 * (self.p[a] + self.p[b]).abs();
+            !(drive < -noise && w + self.last_dt * drive / (rho.max(1e-9) * self.dx) < 0.0)
+        } else {
+            drive > d.abs() - 1.0
+        }
     }
 
     /// nombre de faces de la cellule (i, j) donnant sur du fluide intérieur (ni solide, ni bord)

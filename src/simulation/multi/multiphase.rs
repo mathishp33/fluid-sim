@@ -226,6 +226,9 @@ pub struct MultiphaseSim {
     pub(crate) pin: Vec<Option<PinInfo>>,
     pub(crate) pf_u: Vec<f64>,
     pub(crate) pf_v: Vec<f64>,
+    /// descripteurs des faces des clapets anti-retour du pas en cours (voir `special_tables_cv`), refaits au début de chaque pas
+    #[serde(skip)]
+    pub(crate) cv_faces: Option<(Vec<f64>, Vec<f64>)>,
     pub(crate) tp_mix: TpMix,
 
     // ---- réactions chimiques, flammes, rayonnement (voir mp_species.rs)
@@ -437,6 +440,7 @@ impl MultiphaseSim {
             pin: vec![None; n],
             pf_u: vec![f64::NAN; (nx + 1) * ny],
             pf_v: vec![f64::NAN; nx * (ny + 1)],
+            cv_faces: None,
             tp_mix: TpMix::new(),
             ambient_mix: vec![],
             mixtures: vec![],

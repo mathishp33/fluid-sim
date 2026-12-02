@@ -8,7 +8,7 @@
 
 use super::mp_experiment::{
     norm, Action, BodyMotion, BodyQty, BodySpec, BoundarySpec, Calc, Clause, Cmp, CrankQty, CrankSpec, FieldQty, FieldSource, Includes, LetValue, Logic, Measure,
-    MechSpec, PieceSpec, Protocol, Quantity, Reduce, Start, Step, SurfaceSpec, ThermalSpec, Threshold, WheelOn, WheelSpec, Who, Zone,
+    MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold, WheelOn, WheelSpec, Who, Zone,
 };
 use std::path::Path;
 use super::mp_view::T_IGNITION;
@@ -511,6 +511,10 @@ impl<'a> P<'a> {
         v
     }
     fn threshold(&mut self, m: &Measure) -> R<Threshold> {
+        self.threshold_as(m, "le seuil de la condition")
+    }
+    /// seuil (ou consigne, `what`) dans l'unité du relevé `m`
+    fn threshold_as(&mut self, m: &Measure, what: &str) -> R<Threshold> {
         // variable seule, ou formule en t et en variables : calculées à chaque relevé, dans l'unité du relevé
         match self.peek() {
             Some(Tok::S(s) | Tok::Calc(s)) => {
@@ -553,7 +557,7 @@ impl<'a> P<'a> {
                 BodyQty::Temp => Dim::Temp,
             },
         };
-        let v = self.number("le seuil de la condition")?;
+        let v = self.number(what)?;
         let (v, unit) = self.opt_unit(dim, v)?;
         // angle et rotation écrits avec une unité : convertis en radians, à remettre en degrés comme la mesure
         Ok(Threshold::Num(if unit && matches!(dim, Dim::Angle | Dim::AngSpeed) { v.to_degrees() } else { v }))
@@ -955,11 +959,35 @@ fn wheel_names(s: &WheelSpec) -> Vec<(Kind, String)> {
     v
 }
 
-/// commandes qui ne sont pas des actions : leurs valeurs calculées {…} (seuils, durées, tours, « soit ») sont lues par elles-mêmes
-const NOT_ACTIONS: [&str; 19] = [
+/// commandes qui ne sont pas des actions : leurs valeurs calculées {…} (seuils, durées, tours, « soit », consigne et action d'un
+/// régulateur) sont lues par elles-mêmes
+const NOT_ACTIONS: [&str; 20] = [
     "depart", "materiaux", "mesurer", "simuler", "avancer", "attendre", "tant", "repeter", "si", "sinon", "fin", "quand", "soit", "toutes",
-    "chaque", "a", "calcul", "images", "image",
+    "chaque", "a", "calcul", "images", "image", "reguler",
 ];
+
+/// nom d'une variable du protocole (`soit`, la commande d'un régulateur) : lettres, chiffres, « _ », pas un mot du protocole
+fn check_var_name(p: &P, name: &str) -> R<()> {
+    if !name.chars().next().is_some_and(|c| c.is_alphabetic()) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return p.err(format!("« {name} » : un nom de variable est fait de lettres, de chiffres et de « _ », et commence par une lettre"));
+    }
+    if RESERVED.contains(&name) {
+        return p.err(format!("« {name} » est un mot du protocole (relevé, liaison, fonction) : choisissez un autre nom de variable"));
+    }
+    Ok(())
+}
+
+/// indice de la variable `name` dans `proto.vars`, posée si elle est nouvelle (les lignes suivantes peuvent la nommer)
+fn declare_var(p: &mut P, proto: &mut Protocol, name: &str) -> usize {
+    match proto.vars.iter().position(|v| v == name) {
+        Some(k) => k,
+        None => {
+            proto.vars.push(name.to_string());
+            p.vars.push(name.to_string());
+            proto.vars.len() - 1
+        }
+    }
+}
 
 /// Action dont des valeurs sont calculées (`{…}`) : vérifiée ici, ces valeurs posées à 1 ; relue avec les valeurs de l'instant chaque
 /// fois qu'elle est faite
@@ -1097,6 +1125,78 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             let action = timed_action(p, ln, false)?;
             push(proto, Action::Periodic { period: f64::INFINITY, start: Some(t), end: Some(t), action: Box::new(action) }, ln);
         }
+        "reguler" => {
+            // réguler <relevé> à <consigne> par <variable> gain <K> [intégrale <Ti>] [entre <min> et <max>] [départ <u0>]
+            // [toutes les <période>] [jusqu'à <instant>] [: <action>] — régulateur PI, mis à jour à l'heure pile en parallèle du
+            // déroulement (toutes les 10 ms par défaut) : la commande dans la variable, puis l'action (ses valeurs {…} la lisent)
+            let measure = p.measure()?;
+            if measure == Measure::Stats {
+                return p.err("« stats » n'est pas un relevé à réguler : T en (x, y), moyenne T dans <zone>, p en (x, y), masse \"eau\" dans <zone>, débit …");
+            }
+            if !p.eat_w("a") {
+                return p.err(format!("il faut « à <consigne> » après le relevé à réguler{}", p.here()));
+            }
+            let setpoint = p.threshold_as(&measure, "la consigne")?;
+            if !p.eat_w("par") {
+                return p.err(format!("il faut « par <variable> » après la consigne : la variable de la commande (… par u gain 0.5){}", p.here()));
+            }
+            let name = p.word("le nom de la variable de la commande")?;
+            check_var_name(p, &name)?;
+            let var = declare_var(p, proto, &name);
+            let (mut gain, mut ti, mut min, mut max, mut u0, mut period, mut end) = (None, None, f64::NEG_INFINITY, f64::INFINITY, 0.0, 0.01, None);
+            while !p.done() && p.peek() != Some(&Tok::Colon) {
+                let w = p.word("une option du régulateur (gain, intégrale, entre, départ, toutes les, jusqu'à) ou « : <action> »")?;
+                match w.as_str() {
+                    "gain" => {
+                        let k = p.number("le gain (commande par unité d'écart)")?;
+                        if k == 0.0 {
+                            return p.err("le gain du régulateur ne peut pas être nul");
+                        }
+                        gain = Some(k);
+                    }
+                    "integrale" => {
+                        let t = p.quantity(Dim::Time, "le temps d'intégration")?;
+                        if !(t > 0.0) {
+                            return p.err("le temps d'intégration doit être positif");
+                        }
+                        ti = Some(t);
+                    }
+                    "entre" => {
+                        min = p.number("la commande minimale")?;
+                        if !p.eat_w("et") {
+                            return p.err(format!("il faut « entre <min> et <max> »{}", p.here()));
+                        }
+                        max = p.number("la commande maximale")?;
+                        if !(min < max) {
+                            return p.err("bornes de la commande : il faut « entre <min> et <max> » avec min < max");
+                        }
+                    }
+                    "depart" => u0 = p.number("la commande de départ")?,
+                    "toutes" | "chaque" => {
+                        if w == "toutes" && !p.eat_w("les") {
+                            return p.err(format!("il faut « toutes les <période> »{}", p.here()));
+                        }
+                        period = p.quantity(Dim::Time, "la période du régulateur")?;
+                        if !(period > 0.0) {
+                            return p.err("la période du régulateur doit être positive");
+                        }
+                    }
+                    "jusqua" | "jusque" => end = Some(p.quantity(Dim::Time, "l'instant de la dernière mise à jour")?),
+                    o => {
+                        return p.err(format!(
+                            "option « {o} » inconnue après « réguler » : gain <K>, intégrale <Ti>, entre <min> et <max>, départ <u0>, toutes les \
+                             <période>, jusqu'à <instant>, puis « : <action> »"
+                        ))
+                    }
+                }
+            }
+            let Some(gain) = gain else {
+                return p.err("il faut le gain du régulateur : réguler … par u gain <K> (commande par unité d'écart)");
+            };
+            let action = if p.done() { None } else { Some(Box::new(timed_action(p, ln, false)?)) };
+            let spec = RegSpec { measure, setpoint, var, name, gain, ti, min, max, u0, action };
+            push(proto, Action::Periodic { period, start: None, end, action: Box::new(Action::Regulate(Box::new(spec))) }, ln);
+        }
         "calcul" => {
             let w = p.word("« cpu » ou « gpu »")?;
             proto.gpu = Some(match w.as_str() {
@@ -1191,23 +1291,11 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         "soit" => {
             // soit <nom> = <relevé> | <nombre> [unité] | "<formule>" — variable du protocole (0 avant sa première affectation)
             let name = p.word("le nom de la variable")?;
-            if !name.chars().next().is_some_and(|c| c.is_alphabetic()) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                return p.err(format!("« {name} » : un nom de variable est fait de lettres, de chiffres et de « _ », et commence par une lettre"));
-            }
-            if RESERVED.contains(&name.as_str()) {
-                return p.err(format!("« {name} » est un mot du protocole (relevé, liaison, fonction) : choisissez un autre nom de variable"));
-            }
+            check_var_name(p, &name)?;
             if !p.eat(&Tok::Eq) {
                 return p.err(format!("il faut « soit {name} = <valeur> »{}", p.here()));
             }
-            let var = match proto.vars.iter().position(|v| *v == name) {
-                Some(k) => k,
-                None => {
-                    proto.vars.push(name.clone());
-                    p.vars.push(name.clone());
-                    proto.vars.len() - 1
-                }
-            };
+            let var = declare_var(p, proto, &name);
             let value = match p.peek() {
                 Some(Tok::S(f) | Tok::Calc(f)) => {
                     let f = f.clone();
@@ -1823,6 +1911,17 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             push(proto, Action::Heat { zone, temp, duration }, ln);
         }
+        "chauffage" => {
+            // chauffage <zone> [à] <P> W/m3 — puissance des mailles solides de la zone, leur température gardée
+            let zone = p.zone()?;
+            p.eat_w("a");
+            let power = p.quantity(Dim::Power, "la puissance de chauffe (W/m³)")?;
+            if !(power >= 0.0) {
+                return p.err("la puissance de chauffe est positive ou nulle");
+            }
+            p.end()?;
+            push(proto, Action::HeatPower { zone, power }, ln);
+        }
         "accelerer" => {
             let zone = p.zone()?;
             p.eat_w("de");
@@ -1864,6 +1963,50 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             let v = p.vector(Dim::Speed, "la vitesse de la pompe")?;
             p.end()?;
             push(proto, Action::Pump { zone, v }, ln);
+        }
+        "clapet" => {
+            // clapet <zone> vers la droite | la gauche | le haut | le bas | (dx, dy) [seuil Δp] — clapet anti-retour ;
+            // clapet <zone> retiré
+            let zone = p.zone()?;
+            let dir = if p.eat_w("retire") {
+                [0.0, 0.0]
+            } else {
+                if !p.eat_w("vers") {
+                    return p.err(format!(
+                        "après la zone du clapet : « vers » et le sens permis (la droite, la gauche, le haut, le bas ou (dx, dy)), ou « retiré »{}",
+                        p.here()
+                    ));
+                }
+                if p.peek() == Some(&Tok::LP) {
+                    let d = p.vector(Dim::Plain, "le sens permis")?;
+                    if d == [0.0, 0.0] {
+                        return p.err("le sens d'un clapet ne peut pas être nul (« clapet <zone> retiré » le retire)");
+                    }
+                    d
+                } else {
+                    let _ = p.eat_w("la") || p.eat_w("le");
+                    match p.word("le sens permis (la droite, la gauche, le haut, le bas ou (dx, dy))")?.as_str() {
+                        "droite" => [1.0, 0.0],
+                        "gauche" => [-1.0, 0.0],
+                        "haut" => [0.0, 1.0],
+                        "bas" => [0.0, -1.0],
+                        o => return p.err(format!("sens « {o} » : vers la droite, la gauche, le haut, le bas ou (dx, dy)")),
+                    }
+                }
+            };
+            let mut crack = 0.0;
+            while !p.done() {
+                match p.word("une option (seuil)")?.as_str() {
+                    "seuil" => {
+                        crack = p.quantity(Dim::Pressure, "le seuil d'ouverture (différence de pression)")?;
+                        if !(crack >= 0.0) {
+                            return p.err("le seuil d'ouverture d'un clapet est une différence de pression positive ou nulle");
+                        }
+                    }
+                    o => return p.err(format!("option « {o} » inconnue après « clapet » : seuil <Δp>")),
+                }
+            }
+            push(proto, Action::CheckValve { zone, dir, crack }, ln);
         }
         "eponge" => {
             // éponge <zone> [temps τ] [vers (vx, vy)] [uniforme] : couche éponge (bord absorbant), taux 1/τ au fond (τ : 0.1 s par défaut)
@@ -2112,8 +2255,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         o => {
             return p.err(format!(
                 "commande « {o} » inconnue (départ, mesurer, simuler, remplir, température, solide, corps, effacer, chauffer, accélérer, vitesse, \
-                 allumer, puits, émetteur, grille, vanne, pompe, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, marque, pause, \
-                 calcul, matériaux, balayage, toutes les, à, quand, attendre, tant que … fin, répéter n fois … fin, si … sinon … fin, soit, \
+                 allumer, puits, émetteur, grille, vanne, pompe, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, marque, pause, \
+                 calcul, matériaux, balayage, toutes les, à, quand, réguler, chauffage, attendre, tant que … fin, répéter n fois … fin, si … sinon … fin, soit, \
                  vilebrequin, mécanisme, roue, pièce, zone \"nom\" = …, inclure, paramètre)"
             ))
         }

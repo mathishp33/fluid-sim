@@ -77,11 +77,12 @@ enum CellKind {
     Grille,
     Valve,
     Pump,
+    CheckValve,
     Sponge,
 }
 
 impl CellKind {
-    const ALL: [CellKind; 9] = [
+    const ALL: [CellKind; 10] = [
         CellKind::Wall,
         CellKind::Sink,
         CellKind::Emitter,
@@ -90,6 +91,7 @@ impl CellKind {
         CellKind::Grille,
         CellKind::Valve,
         CellKind::Pump,
+        CellKind::CheckValve,
         CellKind::Sponge,
     ];
     fn name(self) -> &'static str {
@@ -102,6 +104,7 @@ impl CellKind {
             CellKind::Grille => "Grille (arrête les grains)",
             CellKind::Valve => "Vanne fermée (fluide gardé)",
             CellKind::Pump => "Pompe / compresseur",
+            CellKind::CheckValve => "Clapet anti-retour",
             CellKind::Sponge => "Éponge (bord absorbant)",
         }
     }
@@ -170,6 +173,9 @@ pub struct MultiphaseWindow {
     /// pompe : vitesse imposée sur ses faces (m/s)
     pump_vx: f64,
     pump_vy: f64,
+    /// clapet anti-retour : sens permis (0 droite, 1 gauche, 2 haut, 3 bas), seuil d'ouverture (Pa)
+    cv_dir: usize,
+    cv_crack: f64,
     /// éponge : taux d'amortissement (1/s)
     sponge_rate: f64,
     tp_dest: Option<usize>,
@@ -263,6 +269,8 @@ impl MultiphaseWindow {
             acc_ay: 0.0,
             pump_vx: 0.5,
             pump_vy: 0.0,
+            cv_dir: 0,
+            cv_crack: 0.0,
             sponge_rate: 10.0,
             tp_dest: None,
             tp_speed: 0.5,
@@ -959,6 +967,16 @@ impl MultiphaseWindow {
                 ui.add(egui::Slider::new(&mut self.pump_vy, -5.0..=5.0).text("Vitesse Y (m/s)"));
                 ui.weak("Impose cette vitesse sur les faces de la maille vers ses voisines fluides (X sur les faces verticales, Y sur les horizontales) : débit volumique fixé, que le fluide traverse ; en aval fermé, la pression monte (compresseur).");
             }
+            CellKind::CheckValve => {
+                ui.horizontal(|ui| {
+                    ui.label("Sens permis");
+                    for (k, s) in ["→", "←", "↑", "↓"].iter().enumerate() {
+                        ui.selectable_value(&mut self.cv_dir, k, *s);
+                    }
+                });
+                ui.add(egui::Slider::new(&mut self.cv_crack, 0.0..=1e5).logarithmic(true).text("Seuil d'ouverture (Pa)"));
+                ui.weak("Ne laisse passer l'écoulement que dans ce sens : s'ouvre quand la pression d'amont dépasse celle d'aval du seuil (poids du fluide déduit), se referme quand l'écoulement s'inverse ; ses côtés sont fermés. Son fluide reste et la traverse.");
+            }
         }
     }
 
@@ -1248,6 +1266,10 @@ impl MultiphaseWindow {
             CellKind::Teleporter => self.tp_dest.map(|d| (MpTool::Effect(MpEffect::Teleporter { dest: d, speed: self.tp_speed, radius: self.tp_radius }), MpThermal::Passive)),
             CellKind::Valve => Some((MpTool::Effect(MpEffect::Valve), MpThermal::Passive)),
             CellKind::Pump => Some((MpTool::Effect(MpEffect::Pump { vx: self.pump_vx, vy: self.pump_vy }), MpThermal::Passive)),
+            CellKind::CheckValve => {
+                let d = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]][self.cv_dir.min(3)];
+                MpEffect::check_valve(d, self.cv_crack).map(|e| (MpTool::Effect(e), MpThermal::Passive))
+            }
             CellKind::Sponge => Some((MpTool::Effect(MpEffect::Sponge { rate: self.sponge_rate, ux: 0.0, uy: 0.0 }), MpThermal::Passive)),
         }
     }
@@ -1552,7 +1574,7 @@ mod tests {
 
         // chaque type de cellule posable
         w.paused = true;
-        for kind in [CellKind::Sink, CellKind::Emitter, CellKind::Accelerator, CellKind::Valve, CellKind::Pump, CellKind::Sponge, CellKind::Wall] {
+        for kind in [CellKind::Sink, CellKind::Emitter, CellKind::Accelerator, CellKind::Valve, CellKind::Pump, CellKind::CheckValve, CellKind::Sponge, CellKind::Wall] {
             w.cell_kind = kind;
             if kind == CellKind::Wall {
                 w.thermal_mode = ThermalMode::Heater;
@@ -1562,6 +1584,9 @@ mod tests {
                 CellKind::Wall => assert!(w.sim.solid.iter().any(|&s| s >= 0), "solide non posé"),
                 CellKind::Valve => assert!(w.sim.special.iter().any(|s| *s == Some(MpEffect::Valve)), "vanne non posée"),
                 CellKind::Pump => assert!(w.sim.special.iter().any(|s| *s == Some(MpEffect::Pump { vx: 0.5, vy: 0.0 })), "pompe non posée"),
+                CellKind::CheckValve => {
+                    assert!(w.sim.special.iter().any(|s| *s == Some(MpEffect::CheckValve { sx: 1, sy: 0, crack: 0.0 })), "clapet non posé")
+                }
                 CellKind::Sponge => assert!(w.sim.special.iter().any(|s| *s == Some(MpEffect::Sponge { rate: 10.0, ux: 0.0, uy: 0.0 })), "éponge non posée"),
                 _ => assert!(w.sim.special_count() > 0, "{} non posé", kind.name()),
             }

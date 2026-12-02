@@ -648,6 +648,13 @@ pub enum Action {
     Valve { zone: Zone, open: f64 },
     /// pompe (compresseur) : vitesse `v` imposée sur les faces des mailles fluides de la zone
     Pump { zone: Zone, v: [f64; 2] },
+    /// clapet anti-retour sur les mailles fluides de la zone : l'écoulement n'y passe que vers `dir` (signes de ses composantes) ; il
+    /// s'ouvre quand la pression d'amont dépasse celle d'aval de `crack` Pa, se referme quand l'écoulement s'inverse ; `dir` = (0, 0)
+    /// le retire
+    CheckValve { zone: Zone, dir: [f64; 2], crack: f64 },
+    /// puissance de chauffe des mailles solides de la zone (W/m³) : elles deviennent des solides chauffants, leur température gardée
+    /// (l'actionneur d'un régulateur : `réguler … : chauffage <zone> {u} W/m3`)
+    HeatPower { zone: Zone, power: f64 },
     /// couche éponge (bord absorbant) sur les mailles fluides de la zone : la vitesse y est ramenée vers `target` au taux 1/`tau` au
     /// fond de la zone, en rampe depuis son entrée (voir `sponge_rates`) ou partout (`uniform`)
     Sponge { zone: Zone, tau: f64, target: [f64; 2], uniform: bool },
@@ -669,6 +676,8 @@ pub enum Action {
     Periodic { period: f64, start: Option<f64>, end: Option<f64>, action: Box<Action> },
     /// variable du protocole (indice dans `Protocol::vars`) : `soit n = <valeur>`
     Let { var: usize, value: LetValue },
+    /// régulateur PI : une mise à jour (relevé, commande, action) ; la ligne « réguler … » la répète (dans un `Periodic`)
+    Regulate(Box<RegSpec>),
     /// vilebrequin, bielle, piston (et cylindre)
     Crank(CrankSpec),
     /// mécanisme (arbre) sans pièce : `mécanisme "X" …`
@@ -702,6 +711,7 @@ impl Action {
                     | Action::When { .. }
                     | Action::Let { .. }
                     | Action::Deferred { .. }
+                    | Action::Regulate(_)
             ),
         }
     }
@@ -721,10 +731,15 @@ impl Action {
             | Action::Grille { zone, .. }
             | Action::Valve { zone, .. }
             | Action::Pump { zone, .. }
+            | Action::CheckValve { zone, .. }
+            | Action::HeatPower { zone, .. }
             | Action::Sponge { zone, .. }
             | Action::Teleporter { zone, .. }
             | Action::Field { zone, .. } => Some(zone),
             Action::Periodic { action, .. } | Action::When { action, .. } => action.zone(),
+            Action::Regulate(r) => r.action.as_ref().and_then(|a| a.zone()),
+            // (l'action lue avec ses valeurs calculées à 1 : sa zone, sauf si elle en dépend)
+            Action::Deferred { check, .. } => check.zone(),
             _ => None,
         }
     }
@@ -878,6 +893,29 @@ impl Calc {
     pub fn eval(&self, vals: &[f64]) -> f64 {
         self.f.eval_vars(vals)
     }
+}
+
+/// Régulateur PI (`réguler …`). À chaque mise à jour, l'écart e = consigne − relevé donne la commande
+/// u = départ + gain (e + ∫e dt / intégrale), bornée à [min, max] et rangée dans la variable `var`, puis l'action est faite (ses
+/// valeurs {…} lues avec la nouvelle commande). L'intégrale n'accumule rien quand la commande bute déjà sur une borne et que l'écart
+/// l'y pousse encore (intégration conditionnelle) : pas d'emballement au sortir d'une saturation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegSpec {
+    pub measure: Measure,
+    /// consigne, dans l'unité du relevé (nombre, variable ou formule)
+    pub setpoint: Threshold,
+    /// variable de la commande (indice dans `Protocol::vars`) et son nom
+    pub var: usize,
+    pub name: String,
+    /// gain proportionnel, en commande par unité d'écart (négatif : la commande baisse quand le relevé est sous la consigne)
+    pub gain: f64,
+    /// temps d'intégration (s) ; None : proportionnel seul
+    pub ti: Option<f64>,
+    pub min: f64,
+    pub max: f64,
+    /// commande à écart et intégrale nuls
+    pub u0: f64,
+    pub action: Option<Box<Action>>,
 }
 
 /// seuil d'une comparaison : un nombre (dans l'unité du relevé), ou une valeur calculée à chaque relevé (variable, formule)
@@ -1214,17 +1252,28 @@ pub fn check_names(proto: &Protocol, sim: &MultiphaseSim) -> Vec<(usize, String)
             errs.push((line, e));
         }
     };
+    let measure = |m: &Measure, line: usize, errs: &mut Vec<(usize, String)>| match m {
+        Measure::Probe { q: Quantity::Fraction(f), .. } | Measure::Mass { fluid: f, .. } | Measure::Flux { fluid: Some(f), .. } => fluid(f, line, true, errs),
+        _ => {}
+    };
     for (m, line) in &proto.measures {
-        match m {
-            Measure::Probe { q: Quantity::Fraction(f), .. } => fluid(f, *line, true, &mut errs),
-            Measure::Mass { fluid: f, .. } | Measure::Flux { fluid: Some(f), .. } => fluid(f, *line, true, &mut errs),
-            _ => {}
-        }
+        measure(m, *line, &mut errs);
     }
     for (s, line) in &proto.steps {
         let Step::Do(a) = s else { continue };
         let a = match a {
             Action::Periodic { action, .. } | Action::When { action, .. } => action.as_ref(),
+            _ => a,
+        };
+        // régulateur : son relevé, puis son action
+        let a = match a {
+            Action::Regulate(r) => {
+                measure(&r.measure, *line, &mut errs);
+                match &r.action {
+                    Some(a) => a.as_ref(),
+                    None => continue,
+                }
+            }
             _ => a,
         };
         let a = if let Action::Deferred { check, .. } = a { check.as_ref() } else { a };
@@ -1495,6 +1544,21 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             sim.refresh();
             Ok(n)
         }
+        Action::CheckValve { zone, dir, crack } => {
+            // mailles fluides sans autre effet ; un clapet déjà posé est remplacé, le sens (0, 0) le retire
+            let eff = MpEffect::check_valve(*dir, *crack);
+            let mut n = 0;
+            for (i, j) in cells(sim, zone) {
+                let c = sim.idx(i, j);
+                if sim.is_solid(c) || !matches!(sim.special[c], None | Some(MpEffect::CheckValve { .. })) {
+                    continue;
+                }
+                sim.special[c] = eff;
+                n += 1;
+            }
+            sim.refresh();
+            Ok(n)
+        }
         Action::Sponge { zone, tau, target, uniform } => {
             // mailles fluides sans autre effet ; une éponge déjà posée est remplacée
             let cs: Vec<usize> = cells(sim, zone)
@@ -1581,6 +1645,17 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             sim.dt_max = *d;
             Ok(0)
         }
+        Action::HeatPower { zone, power } => {
+            // mailles solides de la zone : solides chauffants, leur température gardée (pas de nouveau solide posé)
+            let cs: Vec<usize> = idx_cells(sim, zone).into_iter().filter(|&c| sim.is_solid(c)).collect();
+            if cs.is_empty() {
+                return Err(format!("chauffage : aucune maille solide dans {} (il chauffe les solides posés par « solide … »)", zone.label()));
+            }
+            for &c in &cs {
+                sim.set_thermal_cell(c, MpThermal::Heater(*power));
+            }
+            Ok(cs.len())
+        }
         Action::Heat { .. }
         | Action::Accelerate { .. }
         | Action::SaveState(_)
@@ -1589,7 +1664,8 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
         | Action::Pause
         | Action::When { .. }
         | Action::Let { .. }
-        | Action::Deferred { .. } => Ok(0),
+        | Action::Deferred { .. }
+        | Action::Regulate(_) => Ok(0),
         // (conditions initiales : sa première fois ; le déroulement la répète)
         Action::Periodic { action, .. } => apply_action(sim, action, base),
     }
@@ -2282,6 +2358,16 @@ struct WhenRule {
     skipped: usize,
 }
 
+/// régulateur PI en cours (`RegSpec`) : sa sonde (nom et unité du relevé), l'intégrale de l'écart, l'instant de la mise à jour
+/// précédente
+struct RegState {
+    probe: Probe,
+    name: String,
+    unit: String,
+    integral: f64,
+    last: Option<f64>,
+}
+
 struct Timed {
     cells: Vec<usize>,
     /// température cible (chauffage) ou accélération (ax, ay)
@@ -2311,6 +2397,8 @@ pub struct Runner {
     periodic: Vec<Periodic>,
     /// règles « quand … : … »
     when: Vec<WhenRule>,
+    /// régulateurs PI en cours, par ligne
+    regs: std::collections::HashMap<usize, RegState>,
     /// journal muet (répétitions au-delà de la troisième)
     quiet: bool,
     probes: Vec<Probe>,
@@ -2386,6 +2474,7 @@ impl Runner {
             timed: vec![],
             periodic: vec![],
             when: vec![],
+            regs: Default::default(),
             quiet: false,
             probes: vec![],
             stats: false,
@@ -2426,6 +2515,22 @@ impl Runner {
     fn watch_flux_lines(&mut self) -> Result<(), String> {
         let mut lines = vec![];
         for (m, _) in &self.proto.measures {
+            if let Measure::Flux { a, b, .. } = m {
+                lines.push((*a, *b));
+            }
+        }
+        // relevés des régulateurs et des « soit … = <relevé> » (aussi dans une action répétée ou une règle)
+        for (s, _) in &self.proto.steps {
+            let a = match s {
+                Step::Do(Action::Periodic { action, .. } | Action::When { action, .. }) => action.as_ref(),
+                Step::Do(a) => a,
+                _ => continue,
+            };
+            let m = match a {
+                Action::Regulate(r) => &r.measure,
+                Action::Let { value: LetValue::Measure(m), .. } => m,
+                _ => continue,
+            };
             if let Measure::Flux { a, b, .. } = m {
                 lines.push((*a, *b));
             }
@@ -3253,6 +3358,65 @@ impl Runner {
         Ok((edited, heat))
     }
 
+    /// Mise à jour du régulateur PI de la ligne `line` (`RegSpec`) : relevé, écart à la consigne, commande rangée dans sa variable,
+    /// puis son action. Sa sonde est construite à la première mise à jour et gardée (un débit se relève entre deux mises à jour).
+    fn regulate(&mut self, r: &RegSpec, line: usize) -> Result<(bool, bool), ()> {
+        if !self.regs.contains_key(&line) {
+            match self.make_probe(&r.measure) {
+                Ok(Some((probe, name, unit))) => {
+                    self.regs.insert(line, RegState { probe, name, unit, integral: 0.0, last: None });
+                }
+                Ok(None) => {
+                    self.fail(format!("ligne {line} : « stats » n'est pas un relevé à réguler"));
+                    return Err(());
+                }
+                Err(e) => {
+                    self.fail(format!("ligne {line} : {e}"));
+                    return Err(());
+                }
+            }
+        }
+        self.sync_host();
+        let vals = self.var_values();
+        let now = self.sim.time;
+        let (y, c, u) = {
+            let st = self.regs.get_mut(&line).expect("régulateur posé");
+            let y = st.probe.value(&self.sim, &vals);
+            let c = r.setpoint.get(&vals);
+            if !(y.is_finite() && c.is_finite()) {
+                (y, c, f64::NAN)
+            } else {
+                let e = c - y;
+                let dt = st.last.map_or(0.0, |t0| (now - t0).max(0.0));
+                st.last = Some(now);
+                let law = |i: f64| r.u0 + r.gain * (e + r.ti.map_or(0.0, |ti| i / ti));
+                // intégration conditionnelle : rien n'est accumulé quand la commande bute déjà sur une borne (sans ce pas
+                // d'intégrale) et que l'écart l'y pousse encore. (Refuser le pas qui la ferait buter la laissait juste au-dessus de la
+                // borne, l'intégrale figée : un chauffage qui ne s'éteignait jamais.)
+                let u = law(st.integral);
+                if r.ti.is_some() && !((u >= r.max && r.gain * e > 0.0) || (u <= r.min && r.gain * e < 0.0)) {
+                    st.integral += e * dt;
+                }
+                (y, c, law(st.integral).clamp(r.min, r.max))
+            }
+        };
+        let st = &self.regs[&line];
+        let with_unit = |x: f64| if st.unit.is_empty() { fmt_num(x) } else { format!("{} {}", fmt_num(x), st.unit) };
+        let text = format!("réguler {} — {} = {} pour {}", r.name, st.name, with_unit(y), with_unit(c));
+        if u.is_nan() {
+            self.fail(format!("ligne {line} : {text} : il faut des nombres"));
+            return Err(());
+        }
+        if let Some(x) = self.vars.get_mut(r.var) {
+            *x = u;
+        }
+        self.note(format!("ligne {line} : {text} : {} = {}", r.name, fmt_num(u)));
+        match &r.action {
+            Some(a) => self.do_action(a, line),
+            None => Ok((false, false)),
+        }
+    }
+
     /// Exécute une action à l'instant présent : (état modifié, chauffages changés) ; Err : l'expérience a échoué. `Pause` met
     /// l'expérience en pause ; une action répétée est enregistrée (et faite tout de suite si elle est due).
     fn do_action(&mut self, a: &Action, line: usize) -> Result<(bool, bool), ()> {
@@ -3294,6 +3458,11 @@ impl Runner {
                 }
                 Action::When { clauses, logic, action } => {
                     let (e, h) = self.arm_rule(line, clauses, logic, Some(action), None)?;
+                    edited |= e;
+                    heat |= h;
+                }
+                Action::Regulate(r) => {
+                    let (e, h) = self.regulate(r, line)?;
                     edited |= e;
                     heat |= h;
                 }
@@ -3756,6 +3925,9 @@ impl Runner {
             let p = &self.periodic[k];
             let msg = if p.period.is_infinite() {
                 format!("ligne {} : à {} s — {}", p.line, fmt_num(p.end), if p.count > 0 { "faite" } else { "instant pas atteint" })
+            } else if let Action::Regulate(r) = &p.action {
+                let u = self.vars.get(r.var).copied().unwrap_or(f64::NAN);
+                format!("ligne {} : réguler {} — {} mises à jour, dernière commande {} = {}", p.line, r.name, p.count, r.name, fmt_num(u))
             } else {
                 format!("ligne {} : toutes les {} s — {} fois", p.line, fmt_num(p.period), p.count)
             };
@@ -3950,6 +4122,21 @@ fn describe(a: &Action) -> String {
             LetValue::Calc(c) => format!("variable = « {} »", c.text),
             LetValue::Measure(_) => "variable = un relevé".into(),
         },
+        Action::Regulate(r) => {
+            let mut opts = vec![format!("gain {}", fmt_num(r.gain))];
+            if let Some(ti) = r.ti {
+                opts.push(format!("intégrale {} s", fmt_num(ti)));
+            }
+            if r.min > f64::NEG_INFINITY || r.max < f64::INFINITY {
+                opts.push(format!("entre {} et {}", fmt_num(r.min), fmt_num(r.max)));
+            }
+            if r.u0 != 0.0 {
+                opts.push(format!("départ {}", fmt_num(r.u0)));
+            }
+            let act = r.action.as_ref().map_or(String::new(), |a| format!(" : {}", describe(a)));
+            format!("réguler {} ({}){act}", r.name, opts.join(", "))
+        }
+        Action::HeatPower { zone, power } => format!("chauffage {} à {} W/m³", zone.label(), fmt_num(*power)),
         Action::When { clauses, action, .. } => {
             let n = clauses.len();
             let what = if n == 1 { "une comparaison".to_string() } else { format!("{n} comparaisons") };
@@ -3961,6 +4148,22 @@ fn describe(a: &Action) -> String {
         Action::Emitter { zone, fluid, .. } => format!("émetteur de « {fluid} » {}", zone.label()),
         Action::Grille { zone, .. } => format!("grille {}", zone.label()),
         Action::Pump { zone, v } => format!("pompe {} à {} m/s", zone.label(), fmt_point(*v)),
+        Action::CheckValve { zone, dir, crack } => match MpEffect::check_valve(*dir, *crack) {
+            None => format!("clapet {} retiré", zone.label()),
+            Some(_) => {
+                use std::cmp::Ordering;
+                let [x, y] = *dir;
+                let to = match (x.partial_cmp(&0.0), y.partial_cmp(&0.0)) {
+                    (Some(Ordering::Greater), Some(Ordering::Equal)) => "la droite".to_string(),
+                    (Some(Ordering::Less), Some(Ordering::Equal)) => "la gauche".to_string(),
+                    (Some(Ordering::Equal), Some(Ordering::Greater)) => "le haut".to_string(),
+                    (Some(Ordering::Equal), Some(Ordering::Less)) => "le bas".to_string(),
+                    _ => fmt_point(*dir),
+                };
+                let seuil = if *crack > 0.0 { format!(", seuil {} Pa", fmt_num(*crack)) } else { String::new() };
+                format!("clapet {} vers {to}{seuil}", zone.label())
+            }
+        },
         Action::Sponge { zone, tau, target, uniform } => format!(
             "éponge {} temps {} s{}{}",
             zone.label(),

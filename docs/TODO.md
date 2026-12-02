@@ -123,14 +123,14 @@ EXPERIENCES.md (protocoles).
 
 ### Cellules spéciales
 - [M] Existent : puits, émetteur, accélérateur, téléporteur, grille, vanne à guillotine (fermée, ouverte, ouverture en fraction ou
-  en %), pompe / compresseur, couche éponge ; toutes posables par protocole et au pinceau dans la fenêtre d'expérience (vanne,
-  pompe et éponge aussi dans la fenêtre multiphasique). Une porte sur charnière se fait avec un corps libre sur pivot (clapet,
-  SOLID.md) ; une soupape de sécurité ou un thermostat tout ou rien, avec deux règles `quand` aux seuils écartés
-  (`experiences/soupape.exp`). À ajouter :
-- [M] Régulateur proportionnel (PI) : puissance de chauffe ou ouverture de vanne qui suit l'écart d'une sonde à sa consigne, au lieu
-  du tout ou rien des règles `quand` — bain-marie, couveuse, débit régulé.
-- [M] Clapet anti-retour en mailles : faces qui ne laissent passer l'écoulement que dans un sens (le clapet sur pivot existe, mais
-  c'est un corps : CPU seulement, et cher). Dans la projection : fermer les faces où le flux s'inverserait, puis résoudre à nouveau.
+  en %), pompe / compresseur, clapet anti-retour, couche éponge ; toutes posables par protocole et au pinceau dans la fenêtre
+  d'expérience (vanne, pompe, clapet et éponge aussi dans la fenêtre multiphasique). Une porte sur charnière se fait avec un corps
+  libre sur pivot (`experiences/clapet.exp`, SOLID.md) ; une soupape de sécurité ou un thermostat tout ou rien, avec deux règles
+  `quand` aux seuils écartés (`experiences/soupape.exp`) ; une grandeur tenue à sa consigne, avec un régulateur PI (`réguler`,
+  `experiences/pression_reglee.exp`). À ajouter :
+- [M] Régulateur : un exemple thermique (bain-marie, couveuse) qui tourne vite — chauffer 6 cm d'eau de 20 K par une plaque prend
+  deux minutes simulées (108 s de calcul en 36 × 26) et la plaque monte à 370 °C, l'échange paroi–eau se faisant par conduction
+  sur une demi-maille.
 - [M] Solides lisses (`solide … lisse`, bords coupés par frontière immergée, mp_ib.rs) — à compléter :
   - sur le GPU : aujourd'hui, une scène qui en a un passe au CPU ;
   - un tapis ou un tambour lisse : la rangée de faces coupée par la paroi porte sa vitesse sur toute la hauteur de sa maille (canal

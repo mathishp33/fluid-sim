@@ -1,0 +1,21 @@
+# Composant : compresseur réglé (expérience « pression_reglee.exp ») — une pompe percée dans une paroi verticale, dont un régulateur
+# PI règle la vitesse pour tenir la pression relevée en CAPTEUR à CONSIGNE : la pompe souffle d'autant plus que la pression manque
+# (proportionnel) et depuis plus longtemps (intégrale), et aspire quand elle dépasse, au plus DEBIT dans un sens ou dans l'autre.
+# Au lieu du tout ou rien d'une soupape (deux règles « quand »), la pression se tient à la consigne, sans battre.
+#   inclure "composants/compresseur_regle.exp" avec LUMIERE = rect (0.05, 0.1) (0.06, 0.12), CAPTEUR = (0.15, 0.1), CONSIGNE = 110 kPa
+#
+# LUMIERE est une zone, CAPTEUR un point (x, y) ; SENS = 1 souffle vers +x (paroi à gauche de la cuve), -1 vers -x. La commande
+# (m/s) est la variable NOM, à relever (« mesurer : commande ») ; GAIN en (m/s)/Pa, INTEGRALE le temps d'intégration. Sans
+# l'intégrale (proportionnel seul), il resterait l'écart qui fait souffler la pompe.
+
+paramètre LUMIERE = rect (0.05, 0.1) (0.06, 0.12)
+paramètre CAPTEUR = (0.15, 0.1)
+paramètre CONSIGNE = 110 kPa
+paramètre DEBIT = 1 m/s
+paramètre GAIN = 2e-4
+paramètre INTEGRALE = 0.2 s
+paramètre SENS = 1
+paramètre NOM = commande
+
+effacer $LUMIERE
+réguler p en $CAPTEUR à $CONSIGNE par $NOM gain $GAIN intégrale $INTEGRALE entre $(-DEBIT) et $(DEBIT) : pompe $LUMIERE ({$SENS * $NOM}, 0) m/s

@@ -697,6 +697,374 @@ simuler 0.4 s
 }
 
 #[test]
+fn a_check_valve_reads_its_direction_and_threshold() {
+    use super::mp_cells::MpEffect;
+    let p = proto(
+        "départ scénario \"cuve vide\"
+clapet rect (0.1, 0) (0.11, 0.3) vers la droite
+clapet rect (0.1, 0) (0.11, 0.3) vers le haut seuil 2 kPa
+clapet rect (0.1, 0) (0.11, 0.3) vers (1, -1)
+clapet rect (0.1, 0) (0.11, 0.3) retiré
+",
+    );
+    let acts: Vec<(&[f64; 2], f64)> =
+        p.steps.iter().filter_map(|(s, _)| if let Step::Do(Action::CheckValve { dir, crack, .. }) = s { Some((dir, *crack)) } else { None }).collect();
+    assert_eq!(acts, [(&[1.0, 0.0], 0.0), (&[0.0, 1.0], 2000.0), (&[1.0, -1.0], 0.0), (&[0.0, 0.0], 0.0)]);
+    assert_eq!(MpEffect::check_valve([1.0, -1.0], 0.0), Some(MpEffect::CheckValve { sx: 1, sy: -1, crack: 0.0 }));
+    assert_eq!(MpEffect::check_valve([0.0, 0.0], 5.0), None);
+    for (bad, what) in [
+        ("clapet partout", "« vers »"),
+        ("clapet partout vers devant", "sens"),
+        ("clapet partout vers (0, 0)", "nul"),
+        ("clapet partout vers la droite seuil -3 Pa", "positive"),
+        ("clapet partout vers la droite ouvert", "option"),
+    ] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].line == 2 && e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+    // posé : mailles fluides seulement, un clapet remplacé par le suivant, retiré ; la scène l'enregistre
+    let text = "départ scénario \"cuve vide\" grille 20 x 10 maille 1 cm
+solide rect (0.1, 0) (0.11, 0.03) \"acier\"
+clapet rect (0.1, 0) (0.11, 0.1) vers la gauche
+clapet rect (0.1, 0.05) (0.11, 0.1) vers le bas seuil 300 Pa
+";
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(false)).unwrap();
+    run_to_end(&mut r);
+    let log = r.log.join("\n");
+    assert!(log.contains("clapet rect (0.1, 0) (0.11, 0.1) vers la gauche — 7 mailles"), "{log}");
+    assert!(log.contains("clapet rect (0.1, 0.05) (0.11, 0.1) vers le bas, seuil 300 Pa — 5 mailles"), "{log}");
+    let s = &r.sim;
+    assert_eq!(s.special[s.idx(10, 4)], Some(MpEffect::CheckValve { sx: -1, sy: 0, crack: 0.0 }));
+    assert_eq!(s.special[s.idx(10, 7)], Some(MpEffect::CheckValve { sx: 0, sy: -1, crack: 300.0 }));
+    assert!(s.special[s.idx(10, 1)].is_none());
+    let json = super::mp_view::scene_to_json(s).unwrap();
+    let mut t = initial_state(&proto("départ scénario \"cuve vide\" grille 20 x 10 maille 1 cm\n"), Path::new(".")).unwrap().0;
+    super::mp_view::scene_from_json(&mut t, &json).unwrap();
+    assert_eq!(t.special, s.special);
+}
+
+#[test]
+fn a_check_valve_lets_water_through_one_way_only() {
+    // rupture de barrage, haut ouvert, clapet sur toute la hauteur à x = 15 cm : l'eau passe à droite et n'en revient jamais —
+    // le ballottement la pompe d'un côté (sans clapet, les niveaux s'égalisent : 62 % de l'eau à droite)
+    let text = |dir: &str, t: &str| {
+        format!(
+            "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm
+bord haut ouvert
+clapet rect (0.15, 0) (0.16, 0.3) vers {dir}
+mesurer toutes les 20 ms : masse \"eau\" dans rect (0.16, 0) (0.4, 0.3), masse \"eau\" dans rect (0, 0) (0.15, 0.3)
+simuler {t}
+"
+        )
+    };
+    let run = |dir: &str, t: &str, gpu: bool| -> Runner {
+        let mut r = Runner::new(proto(&text(dir, t)), Path::new("."), None, Some(gpu)).unwrap();
+        assert!(r.gpu.is_some() == gpu, "{}", r.log.join("\n"));
+        run_to_end(&mut r);
+        r
+    };
+    let check = |r: &Runner, what: &str| -> f64 {
+        let mut prev = 0.0f64;
+        for row in &r.rows {
+            assert!(row[2] >= prev - 1e-4, "{what} : l'eau repasse le clapet à t = {} ({} puis {} kg/m)", row[0], prev, row[2]);
+            prev = prev.max(row[2]);
+        }
+        let last = r.rows.last().unwrap();
+        let (right, left) = (last[2] / 0.24, last[3] / 0.15);
+        eprintln!("{what} : {:.3} kg/m passés ({:.0} %), hauteurs {:.1} mm à droite, {:.1} mm à gauche", last[2], 100.0 * last[2] / (last[2] + last[3]), right, left);
+        assert!(last[2] > 0.75 * (last[2] + last[3]) && right > 2.0 * left, "{what} : {} kg/m à droite, {} à gauche", last[2], last[3]);
+        last[2]
+    };
+    let cpu = check(&run("la droite", "2 s", false), "CPU");
+    // dans l'autre sens, rien ne passe
+    let back = run("la gauche", "0.5 s", false);
+    assert!(back.rows.iter().all(|row| row[2] == 0.0), "clapet vers la gauche : {:?}", back.rows.last());
+    let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+    if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
+        return;
+    }
+    let gpu = check(&run("la droite", "2 s", true), "GPU");
+    assert!((gpu / cpu - 1.0).abs() < 0.02, "GPU {gpu} / CPU {cpu}");
+}
+
+#[test]
+fn a_check_valve_holds_a_pumped_chamber_when_the_pump_stops() {
+    // boîte d'air fermée coupée par un mur, sauf un passage de 2 cm : une pompe y souffle vers la droite à 0.5 m/s, suivie d'un
+    // clapet ; la pompe s'arrête à 50 ms. Le clapet garde la surpression de droite (sans clapet, elle retombe à 0 en quelques ms) ;
+    // fermé avant la projection, il la garde entière — fermé après, la chambre se détendait de 2.4 % sans perdre d'air.
+    let text = |valve: &str| {
+        format!(
+            "départ scénario \"cuve vide\" grille 20 x 10 maille 1 cm
+bord haut mur
+solide rect (0.09, 0) (0.11, 0.1) \"acier\"
+effacer rect (0.09, 0.04) (0.11, 0.06)
+pompe rect (0.09, 0.04) (0.1, 0.06) (0.5, 0)
+{valve}
+à 0.05 s : pompe rect (0.09, 0.04) (0.1, 0.06) (0, 0)
+mesurer toutes les 5 ms : moyenne p dans rect (0, 0) (0.09, 0.1), moyenne p dans rect (0.11, 0) (0.2, 0.1), masse \"air\" dans rect (0.11, 0) (0.2, 0.1)
+simuler 0.15 s
+"
+        )
+    };
+    let valve = "clapet rect (0.1, 0.04) (0.11, 0.06) vers la droite";
+    let run = |v: &str, gpu: bool| -> Runner {
+        let mut r = Runner::new(proto(&text(v)), Path::new("."), None, Some(gpu)).unwrap();
+        assert!(r.gpu.is_some() == gpu, "{}", r.log.join("\n"));
+        run_to_end(&mut r);
+        r
+    };
+    let check = |r: &Runner, what: &str| -> f64 {
+        let at = |t: f64| r.rows.iter().filter(|row| row[0] <= t + 1e-9).last().unwrap();
+        let (stop, last) = (at(0.05), r.rows.last().unwrap());
+        let (dp0, dp1) = (stop[3] - stop[2], last[3] - last[2]);
+        eprintln!("{what} : Δp {dp0:.0} Pa à l'arrêt de la pompe, {dp1:.0} Pa à {:.2} s ; air à droite {:.6} puis {:.6} kg/m", last[0], stop[4], last[4]);
+        assert!(dp0 > 1e4, "{what} : la pompe ne comprime pas ({dp0} Pa)");
+        assert!(dp1 > 0.97 * dp0 && last[4] >= 0.999 * stop[4], "{what} : le clapet ne tient pas ({dp0} → {dp1} Pa)");
+        dp1
+    };
+    let cpu = check(&run(valve, false), "CPU");
+    let open = run("", false);
+    let dp_open = open.rows.last().unwrap()[3] - open.rows.last().unwrap()[2];
+    assert!(dp_open.abs() < 0.01 * cpu, "sans clapet, la surpression reste : {dp_open} Pa");
+    let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+    if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
+        return;
+    }
+    // (le GPU pompe 7 % de moins que le CPU, avec ou sans clapet)
+    let gpu = check(&run(valve, true), "GPU");
+    assert!((gpu / cpu - 1.0).abs() < 0.2, "Δp tenu : GPU {gpu} / CPU {cpu}");
+}
+
+#[test]
+fn a_check_valve_opens_only_above_its_threshold() {
+    // l'air de gauche, chauffé à volume constant, monte en pression ; un clapet de seuil 50 kPa ne s'ouvre jamais (34 kPa au plus),
+    // un clapet de 10 kPa s'ouvre dès que l'écart l'atteint, laisse passer, puis se referme quand l'écoulement s'inverse
+    let text = |seuil: &str| {
+        format!(
+            "départ scénario \"cuve vide\" grille 20 x 10 maille 1 cm
+bord haut mur
+solide rect (0.09, 0) (0.11, 0.1) \"acier\"
+effacer rect (0.09, 0.04) (0.11, 0.06)
+clapet rect (0.09, 0.04) (0.11, 0.06) vers la droite seuil {seuil}
+chauffer rect (0, 0) (0.09, 0.1) à 400 K
+mesurer toutes les 5 ms : moyenne p dans rect (0, 0) (0.09, 0.1), moyenne p dans rect (0.11, 0) (0.2, 0.1), masse \"air\" dans rect (0.11, 0) (0.2, 0.1)
+simuler 0.3 s
+"
+        )
+    };
+    let run = |seuil: &str, gpu: bool| -> Runner {
+        let mut r = Runner::new(proto(&text(seuil)), Path::new("."), None, Some(gpu)).unwrap();
+        assert!(r.gpu.is_some() == gpu, "{}", r.log.join("\n"));
+        run_to_end(&mut r);
+        r
+    };
+    let shut = run("50 kPa", false);
+    let last = shut.rows.last().unwrap();
+    let m0 = shut.rows[0][4];
+    let drift = shut.rows.iter().map(|row| (row[4] / m0 - 1.0).abs()).fold(0.0, f64::max);
+    assert!(drift < 1e-9 && last[2] - last[3] > 2.5e4, "seuil 50 kPa : masse à droite ±{drift:e}, {last:?}");
+    // ouvert ni trop tôt (le chauffage met 0.09 s à creuser 10 kPa d'écart) ni au-delà du seuil ; écart de pression qui ne dépasse
+    // jamais le seuil de plus de 15 % (le GPU relève moins souvent : ses lots de pas)
+    let opens = |r: &Runner, what: &str| -> f64 {
+        let m0 = r.rows[0][4];
+        let first = r.rows.iter().position(|row| row[4] > m0 * 1.001).unwrap_or_else(|| panic!("{what} : le clapet ne s'ouvre pas"));
+        let t_open = r.rows[first][0];
+        let dp_before = r.rows[..first].iter().map(|row| row[2] - row[3]).fold(0.0, f64::max);
+        let dp_max = r.rows.iter().map(|row| row[2] - row[3]).fold(0.0, f64::max);
+        let m1 = r.rows.last().unwrap()[4];
+        eprintln!(
+            "{what} : ouvert vers t = {t_open:.3} s (écart relevé avant : {dp_before:.0} Pa), écart au plus {dp_max:.0} Pa ; air passé {:.2} %",
+            100.0 * (m1 / m0 - 1.0)
+        );
+        assert!((0.06..0.13).contains(&t_open) && dp_max < 1.15e4 && m1 > 1.03 * m0, "{what} : t = {t_open}, écart {dp_max} Pa, masse {m0} → {m1}");
+        dp_before
+    };
+    // (relevés à chaque pas sur le CPU : l'écart juste avant l'ouverture)
+    let before = opens(&run("10 kPa", false), "CPU");
+    assert!(before > 9e3, "CPU : ouvert dès {before} Pa d'écart");
+    let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+    if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
+        return;
+    }
+    opens(&run("10 kPa", true), "GPU");
+}
+
+/// plaque d'acier chauffée (une rangée de 10 mailles) entre deux plaques isothermes à 20 °C, régulée par « réguler … à {reg} »
+fn hot_plate(reg: &str, before: &str, run: &str) -> String {
+    format!(
+        "départ scénario \"cuve vide\" grille 12 x 6 maille 1 cm
+solide rect (0.01, 0.01) (0.11, 0.02) \"acier\" isotherme 293.15 K
+solide rect (0.01, 0.03) (0.11, 0.04) \"acier\" isotherme 293.15 K
+solide rect (0.01, 0.02) (0.11, 0.03) \"acier\"
+{before}réguler moyenne T dans rect (0.01, 0.02) (0.11, 0.03) à {reg} : chauffage rect (0.01, 0.02) (0.11, 0.03) {{u}} W/m3
+mesurer toutes les 0.1 s : moyenne T dans rect (0.01, 0.02) (0.11, 0.03), u
+simuler {run}
+"
+    )
+}
+
+#[test]
+fn a_pi_regulator_reads_its_options() {
+    use super::mp_experiment::{RegSpec, Threshold};
+    let p = proto(
+        "départ scénario \"cuve vide\"
+réguler T en (0.1, 0.1) à 37 °C par u gain 2e4 intégrale 30 s entre 0 et 1e6 départ 5 toutes les 0.1 s jusqu'à 60 s : chauffage rect (0, 0) (0.1, 0.01) {u} W/m3
+réguler p en (0.1, 0.1) à 1.1 bar par q gain -1e-4
+mesurer toutes les 10 ms : u, q
+chauffage rect (0, 0) (0.1, 0.01) à 2 kW/m3
+",
+    );
+    let regs: Vec<(f64, Option<f64>, &RegSpec)> = p
+        .steps
+        .iter()
+        .filter_map(|(s, _)| match s {
+            Step::Do(Action::Periodic { period, end, action, .. }) => match action.as_ref() {
+                Action::Regulate(r) => Some((*period, *end, r.as_ref())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(regs.len(), 2);
+    let (period, end, r) = regs[0];
+    assert!((period - 0.1).abs() < 1e-12 && end == Some(60.0), "{period} {end:?}");
+    assert!(r.name == "u" && r.gain == 2e4 && r.ti == Some(30.0) && r.min == 0.0 && r.max == 1e6 && r.u0 == 5.0, "{r:?}");
+    assert!(matches!(r.setpoint, Threshold::Num(c) if (c - 310.15).abs() < 1e-9), "{r:?}");
+    assert!(matches!(r.action.as_deref(), Some(Action::Deferred { .. })), "{r:?}");
+    // par défaut : toutes les 10 ms, sans fin, proportionnel seul, commande libre, sans action
+    let (period, end, r) = regs[1];
+    assert!((period - 0.01).abs() < 1e-12 && end.is_none(), "{period} {end:?}");
+    assert!(r.name == "q" && r.gain == -1e-4 && r.ti.is_none() && r.min == f64::NEG_INFINITY && r.max == f64::INFINITY && r.u0 == 0.0 && r.action.is_none(), "{r:?}");
+    assert!(matches!(r.setpoint, Threshold::Num(c) if (c - 1.1e5).abs() < 1e-6), "{r:?}");
+    assert_eq!(p.vars, ["u", "q"]);
+    assert_eq!(p.measures.len(), 2);
+    assert!(p.steps.iter().any(|(s, _)| matches!(s, Step::Do(Action::HeatPower { power, .. }) if *power == 2000.0)));
+    for (bad, what) in [
+        ("réguler T en (0.1, 0.1) par u gain 1", "« à <consigne> »"),
+        ("réguler T en (0.1, 0.1) à 300 K gain 1", "« par <variable> »"),
+        ("réguler T en (0.1, 0.1) à 300 K par u", "il faut le gain"),
+        ("réguler T en (0.1, 0.1) à 300 K par u gain 0", "nul"),
+        ("réguler T en (0.1, 0.1) à 300 K par u gain 1 intégrale 0 s", "positif"),
+        ("réguler T en (0.1, 0.1) à 300 K par u gain 1 entre 1 et 0", "min < max"),
+        ("réguler T en (0.1, 0.1) à 300 K par u gain 1 toutes les 0 s", "positive"),
+        ("réguler T en (0.1, 0.1) à 300 K par u gain 1 dérivée 2 s", "option « derivee » inconnue"),
+        ("réguler T en (0.1, 0.1) à 300 K par max gain 1", "mot du protocole"),
+        ("réguler stats à 300 K par u gain 1", "stats"),
+        ("réguler T en (0.1, 0.1) à 300 Pa par u gain 1", "unité"),
+        ("réguler T en (0.1, 0.1) à 300 K par u gain 1 : simuler 1 s", "une seule action"),
+        ("chauffage rect (0, 0) (0.1, 0.01) à -5 W/m3", "positive ou nulle"),
+        ("chauffage rect (0, 0) (0.1, 0.01) 5 K", "unité"),
+    ] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].line == 2 && e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+    // déroulé : la ligne posée, la commande relevée comme une variable, plus de mise à jour après « jusqu'à »
+    let mut r = Runner::new(proto(&hot_plate("313.15 K par u gain 1e7 intégrale 1 s entre 0 et 1e8 toutes les 50 ms jusqu'à 0.5 s", "", "1 s")), Path::new("."), None, Some(false)).unwrap();
+    run_to_end(&mut r);
+    let log = r.log.join("\n");
+    assert!(log.contains("ligne 5 : toutes les 0.05 s jusqu'à 0.5 s : réguler u (gain 1e7, intégrale 1 s, entre 0 et 1e8) : action aux valeurs calculées"), "{log}");
+    assert!(log.contains("ligne 5 : réguler u — moyenne T rect (0.01, 0.02) (0.11, 0.03) = 293.15 K pour 313.15 K : u = 1e8"), "{log}");
+    assert!(log.contains("ligne 5 : chauffage rect (0.01, 0.02) (0.11, 0.03) à 1e8 W/m³ — 10 mailles"), "{log}");
+    assert!(log.contains("ligne 5 : réguler u — 11 mises à jour, dernière commande u = "), "{log}");
+    let u_end = r.rows.last().unwrap()[3];
+    assert!(r.rows.iter().filter(|row| row[0] > 0.5 + 1e-9).all(|row| row[3] == u_end) && u_end > 0.0 && u_end < 1e8, "{:?}", r.rows);
+    // le chauffage règle la puissance des solides, sans toucher leur température ; sans solide dans la zone, l'expérience échoue
+    let s = &r.sim;
+    assert_eq!(s.thermal[s.idx(5, 2)], super::mp_cells::MpThermal::Heater(u_end));
+    let mut r = Runner::new(proto("départ scénario \"cuve vide\" grille 12 x 6 maille 1 cm\nchauffage rect (0, 0) (0.03, 0.03) 1e5 W/m3\n"), Path::new("."), None, Some(false)).unwrap();
+    let e = loop {
+        match r.advance(Duration::from_secs(60)).clone() {
+            RunState::Failed(e) => break e,
+            RunState::Finished => panic!("{}", r.log.join("\n")),
+            _ => {}
+        }
+    };
+    assert!(e.contains("aucune maille solide"), "{e}");
+}
+
+#[test]
+fn a_pi_regulator_holds_a_hot_plate_at_its_setpoint() {
+    // il faut une puissance pour tenir la plaque 20 K au-dessus des plaques froides (la conduction, 2 k ΔT / dx²) : le PI la trouve
+    // et tient la consigne ; le proportionnel seul garde l'écart qui donne cette puissance (u = K e)
+    let run = |reg: &str| -> Runner {
+        let mut r = Runner::new(proto(&hot_plate(reg, "", "6 s")), Path::new("."), None, Some(false)).unwrap();
+        run_to_end(&mut r);
+        r
+    };
+    let pi = run("313.15 K par u gain 1e7 intégrale 1 s entre 0 et 1e8");
+    let p = run("313.15 K par u gain 1e7 entre 0 et 1e8");
+    for r in [&pi, &p] {
+        assert!(r.rows[0][3] == 1e8 && r.rows.iter().all(|row| (0.0..=1e8).contains(&row[3])), "{:?}", r.rows);
+    }
+    let (t_pi, u_pi) = (pi.rows.last().unwrap()[2], pi.rows.last().unwrap()[3]);
+    let (t_p, u_p) = (p.rows.last().unwrap()[2], p.rows.last().unwrap()[3]);
+    let s = &pi.sim;
+    let k = s.reg.solids.iter().find(|m| m.name == "acier").unwrap().conductivity;
+    let need = 2.0 * k * 20.0 / (s.dx * s.dx);
+    eprintln!("PI : {t_pi:.4} K, {u_pi:.4e} W/m³ (conduction : {need:.4e}) ; P : {t_p:.4} K, {u_p:.4e} W/m³");
+    assert!((t_pi - 313.15).abs() < 0.05, "PI : {t_pi} K");
+    assert!((u_pi / need - 1.0).abs() < 0.15, "PI : {u_pi} W/m³ pour {need}");
+    let e_p = 313.15 - t_p;
+    // (u de la dernière mise à jour, 10 ms avant le dernier relevé)
+    assert!(e_p > 0.5 && e_p < 3.0 && (u_p / (1e7 * e_p) - 1.0).abs() < 1e-6, "P : écart {e_p} K, {u_p} W/m³");
+    // la même installation : la puissance par kelvin au-dessus des plaques froides, relevée par le PI, explique l'écart du P
+    let per_k = u_pi / (t_pi - 293.15);
+    assert!((u_p / (per_k * (t_p - 293.15)) - 1.0).abs() < 0.01, "P : {u_p} W/m³, attendu {}", per_k * (t_p - 293.15));
+}
+
+#[test]
+fn a_pi_regulator_leaves_saturation_at_once() {
+    // consigne hors d'atteinte pendant 3 s (330 K : 1e7 W/m³ au plus n'en donnent qu'une dizaine de K), puis 297 K, sous la plaque
+    // (299 K) : l'intégrale n'a rien accumulé pendant la saturation, le chauffage se coupe dès la mise à jour suivante (3 s d'un écart
+    // de 30 K l'auraient tenu au maximum près d'une minute) et la plaque redescend à la nouvelle consigne
+    let text = hot_plate("c par u gain 1e7 intégrale 1 s entre 0 et 1e7", "soit c = 330\n", "3 s\nsoit c = 297\nsimuler 5 s");
+    let mut r = Runner::new(proto(&text), Path::new("."), None, Some(false)).unwrap();
+    run_to_end(&mut r);
+    let at = |t: f64| r.rows.iter().find(|row| (row[0] - t).abs() < 1e-9).unwrap_or_else(|| panic!("pas de relevé à {t} s"));
+    let (before, after, end) = (at(2.9), at(3.1), r.rows.last().unwrap());
+    eprintln!("avant : {before:?} ; après : {after:?} ; fin : {end:?}");
+    assert!(before[3] == 1e7 && before[2] < 310.0, "saturé : {before:?}");
+    assert!(after[3] == 0.0, "commande gardée après le changement de consigne : {after:?}");
+    assert!((end[2] - 297.0).abs() < 0.2 && end[3] > 0.0 && end[3] < 1e7, "{end:?}");
+}
+
+#[test]
+fn a_pi_regulator_holds_a_tank_pressure_with_a_pump() {
+    // cuve d'air fermée, une pompe réversible dans sa paroi (de −1 à 1 m/s) : le PI la gonfle à 110 kPa et l'y tient (toutes les
+    // 10 ms, la période par défaut) ; le GPU, relu et réécrit à chaque mise à jour, suit le CPU
+    let text = "départ scénario \"Cuve vide\" grille 30 x 24 maille 1 cm
+bord haut ouvert
+pas max 2 ms
+solide rect (0.05, 0.02) (0.25, 0.2) \"acier\"
+effacer rect (0.06, 0.03) (0.24, 0.19)
+effacer rect (0.05, 0.1) (0.06, 0.12)
+réguler moyenne p dans rect (0.06, 0.03) (0.24, 0.19) à 110 kPa par u gain 2e-4 intégrale 0.2 s entre -1 et 1 : pompe rect (0.05, 0.1) (0.06, 0.12) ({u}, 0) m/s
+mesurer toutes les 20 ms : moyenne p dans rect (0.06, 0.03) (0.24, 0.19), u
+simuler 0.5 s
+";
+    let run = |gpu: bool| -> Runner {
+        let mut r = Runner::new(proto(text), Path::new("."), None, Some(gpu)).unwrap();
+        assert!(r.gpu.is_some() == gpu, "{}", r.log.join("\n"));
+        run_to_end(&mut r);
+        r
+    };
+    let cpu = run(false);
+    let p_max = cpu.rows.iter().map(|row| row[2]).fold(0.0, f64::max);
+    let last = cpu.rows.last().unwrap().clone();
+    eprintln!("CPU : au plus {p_max:.0} Pa, {:.0} Pa à 0.5 s, commande {:.4} m/s", last[2], last[3]);
+    assert!(cpu.rows[0][3] == 1.0 && cpu.rows.iter().all(|row| (-1.0..=1.0).contains(&row[3])), "{:?}", cpu.rows);
+    assert!(p_max > 110e3 && p_max < 111e3 && (last[2] - 110e3).abs() < 400.0 && last[3].abs() < 0.02, "au plus {p_max} Pa, fin {last:?}");
+    let probe = initial_state(&proto(text), Path::new(".")).unwrap().0;
+    if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
+        return;
+    }
+    let gpu = run(true);
+    let g = gpu.rows.last().unwrap();
+    eprintln!("GPU : {:.0} Pa à 0.5 s, commande {:.4} m/s", g[2], g[3]);
+    assert!((g[2] - last[2]).abs() < 50.0 && (g[3] - last[3]).abs() < 5e-3, "GPU {g:?} / CPU {last:?}");
+}
+
+#[test]
 fn a_dated_action_happens_once_on_time() {
     let p = proto("départ scénario \"cuve vide\"\nà 0.05 s : marque \"x\"\nà 20 ms : remplir rect (0, 0) (0.1, 0.02) avec \"eau\"\n");
     let acts: Vec<&Action> = p.steps.iter().filter_map(|(s, _)| if let Step::Do(a) = s { Some(a) } else { None }).collect();

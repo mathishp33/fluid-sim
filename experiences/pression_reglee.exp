@@ -1,0 +1,22 @@
+# Pression réglée : la cuve de « soupape.exp », gonflée par un compresseur que règle un régulateur PI (composant
+# « composants/compresseur_regle.exp ») : la pression monte à 110 kPa et s'y tient, la pompe presque arrêtée. À 0.5 s, un
+# consommateur (un puits de 2 × 2 cm) se met à puiser de l'air dans la cuve : la pression fléchit de 1.5 kPa, le régulateur fait
+# souffler la pompe et la ramène à la consigne en une demi-seconde. L'intégrale trouve le débit qui compense le consommateur
+# (0.43 m/s), sans écart restant.
+#   fluid-sim experience experiences/pression_reglee.exp
+
+départ scénario "Cuve vide" grille 30 x 24 maille 1 cm
+bord haut ouvert
+pas max 2 ms
+
+# cuve d'acier aux parois de 1 cm, le compresseur réglé dans la paroi gauche
+solide rect (0.05, 0.02) (0.25, 0.2) "acier"
+effacer rect (0.06, 0.03) (0.24, 0.19)
+inclure "composants/compresseur_regle.exp" avec LUMIERE = rect (0.05, 0.1) (0.06, 0.12), CAPTEUR = (0.15, 0.1), CONSIGNE = 110 kPa
+
+# le consommateur
+à 0.5 s : puits rect (0.2, 0.05) (0.22, 0.07) 0.1 m/s
+
+mesurer toutes les 5 ms : p en (0.15, 0.1) comme "pression dans la cuve", commande comme "vitesse de la pompe"
+
+simuler 1.5 s

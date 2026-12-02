@@ -5,6 +5,68 @@
 //   pfu_on / pfu, pfv_on / pfv : faces à vitesse imposée.
 // Mélanges absorbés (persistants) : O_tpmix + s·(np + 2) = [valide, T, α_0 … α_np−1] ; paires (source, case) dans T_TP.
 
+// Clapets anti-retour (miroir de check_valve_open, mp_cells.rs) : au début du pas, chaque face de clapet (descripteur d = σ (1 + seuil)
+// dans cvu / cvv, 0 ailleurs) est libre ou fermée (vitesse imposée nulle). Fermée, elle s'ouvre si la poussée vers l'aval Δ (poids du
+// fluide déduit) dépasse le seuil ; ouverte, elle le reste sauf si Δ < −10⁻³ p et w + dt Δ / (ρ dx) < 0 (D[D_DT] : le pas
+// précédent, k_dt_final ne l'a pas encore remplacé). pa, pb : pressions relatives (p − p0).
+fn cv_open(d: f32, w: f32, pa: f32, pb: f32, rho_a: f32, rho_b: f32, g: f32) -> bool {
+    let s = sign(d);
+    let rho = 0.5 * (rho_a + rho_b);
+    let drive = s * (pa - pb + rho * g * P.dx);
+    if (s * w > 0.0) {
+        let noise = CV_NOISE * abs(0.5 * (pa + pb) + P.p0);
+        return !(drive < -noise && s * w + D[D_DT] * drive / (max(rho, 1e-9) * P.dx) < 0.0);
+    }
+    return drive > abs(d) - 1.0;
+}
+const CV_NOISE: f32 = 1e-3;
+
+// Juste après la projection (miroir de close_reversed_check_valves) : une face de clapet où la nouvelle vitesse remonte le sens permis
+// est remise à zéro et fermée pour la fin du pas (le travail de pression voit la vitesse que le transport du pas suivant verra).
+@compute @workgroup_size(64)
+fn k_cv_close(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu() && S[O_cvu + f] * S[O_U + f] < 0.0) {
+        S[O_U + f] = 0.0;
+        S[O_pfu_on + f] = 1.0;
+        S[O_pfu + f] = 0.0;
+    }
+    if (f < nfv() && S[O_cvv + f] * S[O_V + f] < 0.0) {
+        S[O_V + f] = 0.0;
+        S[O_pfv_on + f] = 1.0;
+        S[O_pfv + f] = 0.0;
+    }
+}
+
+@compute @workgroup_size(64)
+fn k_check_valves(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu()) {
+        let d = S[O_cvu + f];
+        if (d != 0.0) {
+            let i = f % (P.nx + 1u);
+            let j = f / (P.nx + 1u);
+            let b = j * P.nx + i;
+            let a = b - 1u;
+            let open = cv_open(d, S[O_U + f], S[O_prel + a], S[O_prel + b], S[O_rho_mix + a], S[O_rho_mix + b], P.gx);
+            S[O_pfu_on + f] = select(1.0, 0.0, open);
+            S[O_pfu + f] = 0.0;
+        }
+    }
+    if (f < nfv()) {
+        let d = S[O_cvv + f];
+        if (d != 0.0) {
+            let i = f % P.nx;
+            let j = f / P.nx;
+            let b = j * P.nx + i;
+            let a = b - P.nx;
+            let open = cv_open(d, S[O_V + f], S[O_prel + a], S[O_prel + b], S[O_rho_mix + a], S[O_rho_mix + b], P.gy);
+            S[O_pfv_on + f] = select(1.0, 0.0, open);
+            S[O_pfv + f] = 0.0;
+        }
+    }
+}
+
 @compute @workgroup_size(64)
 fn k_apply_pf(@builtin(global_invocation_id) g: vec3<u32>) {
     let f = g.x;

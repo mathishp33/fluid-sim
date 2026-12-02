@@ -271,6 +271,8 @@ pub struct MultiphaseGpu {
     pub adapter_name: String,
     // état statique (recalculé à chaque envoi)
     has_extras: bool,
+    /// clapets anti-retour (`k_check_valves`)
+    has_cv: bool,
     /// accélérateurs ou couches éponges (`k_accel`)
     has_accel: bool,
     has_thermal: bool,
@@ -338,6 +340,9 @@ impl MultiphaseGpu {
         sl.add("pfu", nfu);
         sl.add("pfv_on", nfv);
         sl.add("pfv", nfv);
+        // clapets anti-retour : descripteur des faces (0 sans clapet, σ (1 + seuil) sinon ; voir special_tables_cv)
+        sl.add("cvu", nfu);
+        sl.add("cvv", nfv);
         // (éponges : σ, σ ux, σ uy de la maille ; surfaces adhérentes des solides : 1, vitesse x, y)
         for name in ["acc_on", "acc_x", "acc_y", "sp_r", "sp_x", "sp_y", "ss_on", "ss_x", "ss_y", "th_kind", "th_val", "heat_t", "ovl"] {
             sl.add(name, n);
@@ -663,6 +668,7 @@ impl MultiphaseGpu {
             software,
             adapter_name,
             has_extras: false,
+            has_cv: false,
             has_accel: false,
             has_thermal: false,
             ntp: 0,
@@ -911,7 +917,7 @@ impl MultiphaseGpu {
             }
         }
         // ---------------- cellules spéciales (comme prepare_special)
-        let (pin, pf_u, pf_v) = sim.special_tables();
+        let (pin, pf_u, pf_v, cv) = sim.special_tables_cv();
         // groupes de téléporteurs (miroir de special_tables / absorb_teleporters) : un groupe par destination, clé = `dest`
         let mut dests: Vec<usize> = vec![];
         let mut pairs: Vec<(usize, usize)> = vec![];
@@ -1018,6 +1024,7 @@ impl MultiphaseGpu {
                 Some(MpEffect::Valve) => ovl[c] = col(0xd0, 0x80, 0x30) + 1,
                 Some(MpEffect::Pump { .. }) => ovl[c] = col(0xff, 0xc0, 0x00) + 1,
                 Some(MpEffect::Sponge { .. }) => ovl[c] = col(0x30, 0xa0, 0x90) + 1,
+                Some(MpEffect::CheckValve { .. }) => ovl[c] = col(0xa0, 0x60, 0xe0) + 1,
                 Some(MpEffect::Teleporter { dest, radius, .. }) => {
                     ovl[c] = col(0, 0, 0xff) + 1;
                     if dest < n {
@@ -1044,6 +1051,16 @@ impl MultiphaseGpu {
             if !pf_v[f].is_nan() {
                 s[o_pfvo + f] = 1.0;
                 s[o_pfv + f] = pf_v[f] as f32;
+            }
+        }
+        self.has_cv = cv.is_some();
+        if let Some((cu, cvv)) = &cv {
+            let (o_cvu, o_cvv) = (o("cvu"), o("cvv"));
+            for (f, d) in cu.iter().enumerate() {
+                s[o_cvu + f] = *d as f32;
+            }
+            for (f, d) in cvv.iter().enumerate() {
+                s[o_cvv + f] = *d as f32;
             }
         }
         // persistant
@@ -1509,6 +1526,10 @@ impl MultiphaseGpu {
         let extras = self.has_extras;
         v.push(cell("k_refresh"));
         if extras {
+            // clapets anti-retour : ouverts ou fermés selon l'état du début du pas (miroir de check_valve_open), avant d'imposer
+            if self.has_cv {
+                v.push(face("k_check_valves"));
+            }
             v.push(face("k_apply_pf"));
             v.push(cell("k_pin_reset"));
             v.push(cell("k_refresh"));
@@ -1774,6 +1795,10 @@ impl MultiphaseGpu {
         v.push(face("k_face_final"));
         if perc {
             v.push(face("k_dc_final"));
+        }
+        // clapets anti-retour : fermés là où la projection inverse l'écoulement, avant le travail de pression
+        if self.has_cv {
+            v.push(face("k_cv_close"));
         }
         v.push(cell("k_pressure_work"));
         v.push(cell("k_fill_cav"));

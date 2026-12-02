@@ -108,6 +108,18 @@ détail dans les documents de conception et l'historique git.
   `experiences/karman.exp` ; enregistré avec la scène (état version 24) ; CPU seulement (le GPU passe la main au CPU). La mesure
   `force x | y sur <zone>` compte la contrainte visqueuse normale (elle manquait : BUGFIXES.md) et la force du forçage ; elle suit
   le bilan de quantité de mouvement d'une boîte qui entoure l'obstacle à 1–3 % près.
+- Cellules spéciales : clapet anti-retour `clapet <zone> vers <sens> [seuil Δp]` (faces ouvertes dans un seul sens ; ouverture au
+  seuil, poids du fluide déduit ; fermeture anticipée quand une contre-pression inverserait l'écoulement, filet après la
+  projection) : rien ne repasse (ballottement d'une rupture de barrage pompé à 87 % d'un côté), une chambre gonflée à 18 kPa
+  garde sa pression quand la pompe s'arrête (sans clapet, elle retombe à 0 en quelques ms), un clapet de 10 kPa s'ouvre vers
+  10.8 kPa ; CPU et GPU, enregistré avec la scène et l'état (version 25), au pinceau dans les deux fenêtres.
+- Protocoles : régulateur PI `réguler <relevé> à <consigne> par u gain K [intégrale Tᵢ] [entre a et b] [départ u₀] [toutes les T]
+  [jusqu'à t1] [: <action>]` (commande u = u₀ + K (e + ∫e dt / Tᵢ) bornée, intégration conditionnelle contre l'emballement,
+  consigne variable) et actionneur `chauffage <zone> P W/m³` (puissance des solides chauffants, température gardée) : plaque
+  chauffante tenue à 0.002 K de sa consigne avec la puissance que demande la conduction (à 0.02 % près ; le proportionnel seul
+  garde 1.65 K d'écart), chauffage coupé à la mise à jour qui suit une consigne abaissée après 3 s de saturation ; pression d'une
+  cuve tenue par une pompe réversible, CPU et GPU d'accord à quelques Pa près, exemple `experiences/pression_reglee.exp` (composant
+  `compresseur_regle.exp` : la pompe compense un consommateur sans écart restant).
 
 ## Expériences et interface
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir

@@ -504,6 +504,8 @@ impl MultiphaseSim {
         // solides lisses (bords coupés, frontière immergée, mp_ib.rs) : leur vraie paroi imposée à la vitesse prédite
         self.apply_smooth_forcing(dt, &mut us, &mut vs);
         self.last_pressure_iters = self.solve_pressure(dt, &us, &vs, &ua, &va, &err0);
+        // clapets anti-retour : fermés là où la projection inverse l'écoulement, avant le travail de pression
+        self.close_reversed_check_valves();
         self.probe("pression");
         lap(&mut prof, P_PRESSURE);
         // 7. travail de pression et état final

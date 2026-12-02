@@ -46,13 +46,14 @@ enum CiTool {
     Grille,
     Valve,
     Pump,
+    CheckValve,
     Accelerator,
     Teleporter,
     Sponge,
 }
 
 impl CiTool {
-    const ALL: [CiTool; 14] = [
+    const ALL: [CiTool; 15] = [
         CiTool::Fill,
         CiTool::Solid,
         CiTool::Body,
@@ -64,6 +65,7 @@ impl CiTool {
         CiTool::Grille,
         CiTool::Valve,
         CiTool::Pump,
+        CiTool::CheckValve,
         CiTool::Accelerator,
         CiTool::Teleporter,
         CiTool::Sponge,
@@ -81,6 +83,7 @@ impl CiTool {
             CiTool::Grille => "Grille (arrête les grains)",
             CiTool::Valve => "Vanne (ouverture réglable)",
             CiTool::Pump => "Pompe / compresseur (débit imposé)",
+            CiTool::CheckValve => "Clapet anti-retour (un seul sens)",
             CiTool::Accelerator => "Accélérateur (force de volume)",
             CiTool::Teleporter => "Téléporteur (aspire ici, rejette ailleurs)",
             CiTool::Sponge => "Éponge (bord absorbant : vagues et ondes amorties)",
@@ -188,6 +191,9 @@ CONDITIONS INITIALES ET ACTIONS (instantanées)
   puits <zone> [0.2 m/s]   émetteur <zone> \"eau\" (0, 1) m/s [à T]   grille <zone> [trous 1 cm] [ouverte 0.6]
   vanne <zone> fermée | ouverte [0.4 | 40 %]   (vanne à guillotine : la part ouverte depuis la gauche ou le bas du plus grand côté)
   pompe <zone> (0.5, 0) m/s   (débit volumique fixé à travers la zone ; en aval fermé, compresseur ; (0, 0) la retire)
+  clapet <zone> vers la droite|la gauche|le haut|le bas|(dx, dy) [seuil 500 Pa]   (anti-retour : ne laisse passer que dans ce sens ;
+        s'ouvre quand l'amont dépasse l'aval du seuil, se referme quand l'écoulement s'inverse ; côtés fermés) · clapet <zone> retiré
+  chauffage <zone> 2e5 W/m³   (puissance des mailles solides de la zone, leur température gardée : l'actionneur d'un régulateur)
   éponge <zone> [temps 0.1 s] [vers (vx, vy) m/s] [uniforme]   (bord absorbant : la vitesse ramenée au repos, en rampe jusqu'à 1/τ au fond)
   téléporteur <zone> vers (x, y) [0.5 m/s] [rayon 2 cm]   (aspire dans la zone, rejette le même débit autour de (x, y))
   bord gauche|droite|bas|haut  mur | ouvert [p] | entrée (vx, vy) [à T] [\"fluide\"] | sortie (vx, vy)   (vitesse vers l'extérieur)
@@ -213,6 +219,9 @@ TEMPS, MESURES, SORTIES
   toutes les 0.5 s [à partir de 1 s] [jusqu'à 3 s] : chauffer rect (0, 0) (0.1, 0.02) à 600 K pendant 0.1 s   (action répétée, à l'heure pile)
   à 1.2 s : <action>   (action datée, une fois ; un geste fait pendant une expérience s'inscrit ainsi)
   quand p en (0.15, 0.1) > 104 kPa [et | ou …] : <action>   (règle : faite chaque fois que la condition devient vraie ; aussi « pause »)
+  réguler p en (0.15, 0.1) à 110 kPa par u gain 2e-4 [intégrale 0.2 s] [entre -1 et 1] [départ 0] [toutes les 10 ms] [jusqu'à 5 s]
+        [: pompe rect (0.05, 0.1) (0.06, 0.12) ({u}, 0) m/s]   (régulateur PI : u = départ + gain (écart + ∫ écart dt / intégrale),
+        écart = consigne − relevé, borné ; puis l'action, qui lit u ; consigne : nombre, variable ou formule ; « mesurer : u »)
   mesurer toutes les 10 ms : stats, T en (x, y), moyenne|max|min|somme <grandeur> dans <zone>, masse \"eau\" [dans <zone>] [comme \"nom\"]
      grandeurs : T, p, vx, vy, vitesse, rho, fraction \"fluide\", chaleur ; temps (temps simulé, pour les conditions)
      corps 1 x|y|angle|vx|vy|rotation|fx|fy|couple|température   (position, vitesse, force du fluide, température du 1er corps posé)
@@ -287,6 +296,9 @@ pub struct ExperimentWindow {
     /// vanne : part ouverte (0 fermée, 1 ouverte) ; pompe : vitesse imposée (m/s) ; accélérateur (m/s²)
     valve_open: f64,
     pump_v: [f64; 2],
+    /// clapet anti-retour : sens permis (0 droite, 1 gauche, 2 haut, 3 bas), seuil d'ouverture (Pa)
+    cv_dir: usize,
+    cv_crack: f64,
     acc_a: [f64; 2],
     /// éponge : temps d'amortissement au fond de la zone (s)
     sponge_tau: f64,
@@ -388,6 +400,8 @@ impl ExperimentWindow {
             grille_open: 0.6,
             valve_open: 0.0,
             pump_v: [0.5, 0.0],
+            cv_dir: 0,
+            cv_crack: 0.0,
             acc_a: [0.0, 20.0],
             sponge_tau: 0.1,
             tp_dest: None,
@@ -772,6 +786,8 @@ impl ExperimentWindow {
                     ("vitesse", "vitesse rect (0, 0) (0.1, 0.05) (1, 0) m/s"),
                     ("bord", "bord haut ouvert"),
                     ("éponge", "éponge rect (0.8, 0) (1, 0.3) temps 0.1 s"),
+                    ("clapet", "clapet rect (0.1, 0) (0.11, 0.1) vers la droite seuil 500 Pa"),
+                    ("réguler", "réguler p en (0.15, 0.1) à 110 kPa par u gain 2e-4 intégrale 0.2 s entre -1 et 1 : pompe rect (0.05, 0.1) (0.06, 0.12) ({u}, 0) m/s"),
                     ("sauver état", "sauver état \"etat\""),
                     ("sauver image", "sauver image \"image\" température"),
                     ("images", "images toutes les 50 ms phases"),
@@ -976,6 +992,16 @@ impl ExperimentWindow {
                 ui.add(egui::Slider::new(&mut self.pump_v[1], -5.0..=5.0).text("Vitesse y (m/s)"));
                 ui.weak("Débit volumique imposé à travers la zone, fermée sur ses côtés ; en aval fermé, la pression monte (compresseur). (0, 0) retire la pompe.");
             }
+            CiTool::CheckValve => {
+                ui.horizontal(|ui| {
+                    ui.label("Sens permis");
+                    for (k, s) in ["→", "←", "↑", "↓"].iter().enumerate() {
+                        ui.selectable_value(&mut self.cv_dir, k, *s);
+                    }
+                });
+                ui.add(egui::Slider::new(&mut self.cv_crack, 0.0..=1e5).logarithmic(true).text("Seuil d'ouverture (Pa)"));
+                ui.weak("Ne laisse passer l'écoulement que dans ce sens : s'ouvre quand l'amont dépasse l'aval du seuil, se referme quand l'écoulement s'inverse ; côtés fermés. « Effacer » le retire.");
+            }
             CiTool::Sponge => {
                 ui.add(egui::Slider::new(&mut self.sponge_tau, 0.001..=10.0).logarithmic(true).text("Temps d'amortissement au fond (s)"));
                 ui.weak("Ramène l'écoulement au repos : les vagues et les ondes de pression qui y entrent s'y amortissent au lieu de se réfléchir sur le bord. Le taux monte en rampe depuis l'entrée de la zone jusqu'à 1/τ au fond ; un fluide au repos ne la sent pas. Pour des vagues : τ d'un cinquième de leur période environ, une zone d'au moins une longueur d'onde.");
@@ -1160,6 +1186,17 @@ impl ExperimentWindow {
                 o => format!("vanne {z} ouverte {} %", fmt_num(o)),
             },
             CiTool::Pump => format!("pompe {z} {} m/s", fmt_point(Self::rounded(self.pump_v))),
+            CiTool::CheckValve => {
+                let to = ["la droite", "la gauche", "le haut", "le bas"][self.cv_dir.min(3)];
+                // (trois chiffres significatifs)
+                let seuil = if self.cv_crack > 0.0 {
+                    let m = 10f64.powf(self.cv_crack.log10().floor() - 2.0);
+                    format!(" seuil {} Pa", fmt_num((self.cv_crack / m).round() * m))
+                } else {
+                    String::new()
+                };
+                format!("clapet {z} vers {to}{seuil}")
+            }
             CiTool::Accelerator => format!("accélérer {z} de {} m/s²", fmt_point(Self::rounded(self.acc_a))),
             CiTool::Sponge => {
                 // (trois chiffres significatifs)
@@ -1635,7 +1672,11 @@ impl ExperimentWindow {
         for (s, _) in &p.steps {
             if let Step::Do(a) = s {
                 if let Some(z) = a.zone() {
-                    let col = if matches!(a, Action::Heat { .. } | Action::Accelerate { .. }) { Color32::from_rgb(255, 160, 40) } else { Color32::from_gray(220) };
+                    let col = if matches!(a, Action::Heat { .. } | Action::Accelerate { .. } | Action::HeatPower { .. }) {
+                        Color32::from_rgb(255, 160, 40)
+                    } else {
+                        Color32::from_gray(220)
+                    };
                     self.draw_zone(painter, rect, z, col);
                 }
                 // destination d'un téléporteur
@@ -1648,7 +1689,15 @@ impl ExperimentWindow {
                 }
             }
         }
-        for (m, _) in &p.measures {
+        // relevés : ceux des mesures, et les capteurs des régulateurs
+        let regs = p.steps.iter().filter_map(|(s, _)| match s {
+            Step::Do(Action::Periodic { action, .. }) => match action.as_ref() {
+                Action::Regulate(r) => Some(&r.measure),
+                _ => None,
+            },
+            _ => None,
+        });
+        for m in p.measures.iter().map(|(m, _)| m).chain(regs) {
             match m {
                 Measure::Probe { zone, .. } | Measure::Mass { zone, .. } | Measure::SolidForce { zone, .. } => {
                     self.draw_zone(painter, rect, zone, Color32::from_rgb(60, 220, 230))
@@ -1852,6 +1901,11 @@ mod tests {
         w.pump_v = [0.5, 0.0];
         paint(&mut w, CiTool::Pump, (22, 2), (23, 3));
         assert!(w.text.contains("pompe rect (0.22, 0.02) (0.24, 0.04) (0.5, 0) m/s"), "{}", w.text);
+        (w.cv_dir, w.cv_crack) = (2, 1234.5);
+        paint(&mut w, CiTool::CheckValve, (34, 8), (35, 9));
+        assert!(w.text.contains("clapet rect (0.34, 0.08) (0.36, 0.1) vers le haut seuil 1230 Pa"), "{}", w.text);
+        let s = w.preview.as_ref().unwrap();
+        assert_eq!(s.special[s.idx(35, 9)], Some(MpEffect::CheckValve { sx: 0, sy: 1, crack: 1230.0 }));
         w.acc_a = [0.0, 20.0];
         paint(&mut w, CiTool::Accelerator, (26, 2), (27, 3));
         assert!(w.text.contains("accélérer rect (0.26, 0.02) (0.28, 0.04) de (0, 20) m/s²"), "{}", w.text);
@@ -1873,8 +1927,8 @@ mod tests {
         assert!(matches!(s.special[s.idx(34, 2)], Some(MpEffect::Sponge { rate, .. }) if (rate - 10.0).abs() < 1e-12), "{:?}", s.special[s.idx(34, 2)]);
         assert!(w.errors.is_empty(), "{:?}\n{}", w.errors, w.text);
         assert_eq!(
-            [count(&w, "Puits"), count(&w, "Émetteur"), count(&w, "Grille"), count(&w, "Vanne"), count(&w, "Pompe"), count(&w, "Éponge")],
-            [4, 4, 4, 2, 4, 4]
+            [count(&w, "Puits"), count(&w, "Émetteur"), count(&w, "Grille"), count(&w, "Vanne"), count(&w, "Pompe"), count(&w, "Éponge"), count(&w, "Clapet")],
+            [4, 4, 4, 2, 4, 4, 4]
         );
         let s = w.preview.as_ref().unwrap();
         let dst = s.idx(30, 20);
