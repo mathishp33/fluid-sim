@@ -10,9 +10,6 @@ EXPERIENCES.md (protocoles).
 
 ## 1. Prioritaire
 
-### Organisation et interface
-- [M] Protocole : pouvoir régler la précision des pixels
-
 ### Bords du domaine
 - [M] Plus de types de bords : périodiques, sortie convective. Existent : bord ouvert à pression imposée (hydrostatique de
   l'ambiant, colonne compressible : le vent parasite des côtés ouverts est corrigé, 7.6e-8 m/s après 5 s au lieu de 4 mm/s), entrées
