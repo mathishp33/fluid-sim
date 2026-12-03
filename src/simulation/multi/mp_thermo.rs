@@ -275,7 +275,8 @@ impl MultiphaseSim {
     }
 
     /// Capacité calorifique qui fournit la chaleur latente d'un changement de phase du liquide `liq` dans c : celle du liquide plus
-    /// χ × celle des autres groupes (χ = `thermal_coupling`).
+    /// χ × celle des autres groupes (χ = `thermal_coupling`). Celle du liquide d'avant le transfert : `transfer_nosync` ne fait porter
+    /// la part du liquide qu'au liquide qui reste (voir `partial_pressure_equilibrium`).
     fn latent_cap(&self, c: usize, liq: usize, t: f64, dt: f64) -> f64 {
         let gl = self.group_of[liq];
         let cl = self.group_cap_at(gl, c, t);
@@ -286,16 +287,23 @@ impl MultiphaseSim {
     /// Groupe tenu hors du partage de la chaleur latente : vapeur verrouillée sur son liquide (λ fini) — elle est maintenue à la
     /// température de l'interface par l'échange (G = ∞), elle n'absorbe pas la chaleur latente (sinon une bulle de vapeur est
     /// refroidie de quelques K à chaque pas d'ébullition, et la boîte fermée perd 14 % de l'énergie latente mise en jeu).
+    /// Groupe granulaire aussi (λ fini) : les grains n'échangent avec les fluides que par leur surface (`exchange_grains`, ~1 s pour
+    /// des grains de poudre), pas par le nœud commun, qu'`exchange_heat` leur épargne de même. À la part χ·C_g de la chaleur
+    /// latente, chaque évaporation d'eau leur prenait autant qu'au gaz, que les fumées voisines réchauffaient aussitôt, eux non :
+    /// poudre à 60 K dans des fumées à 2000 K (tas de poudre posé sur un bas ouvert), puis sous 50 K, pas refusé à tout dt.
     fn latent_excluded(&self, g: usize, c: usize) -> bool {
-        self.phase_heat_exchange.is_finite() && self.vapor_locked(g, c)
+        self.phase_heat_exchange.is_finite() && (self.vapor_locked(g, c) || self.group_is_granular(g))
     }
 
     /// Transfert de masse liquide → vapeur de dm (kg/m³ de cellule, dm<0 : condensation). L'énergie totale est inchangée. La vapeur
     /// formée l'est à `t_vap` (interface), la vapeur qui se condense apporte son énergie à la température de son groupe ; la chaleur
-    /// latente est partagée entre le liquide et les autres groupes EXACTEMENT comme dans `latent_cap` (liquide C_l, autres χ·C_g) :
-    /// c'est avec cette capacité que dm a été estimé (équilibre, ancrage à T_sat). La faire porter au seul liquide quand χ ~ 1 (trace
+    /// latente est partagée entre le liquide et les autres groupes comme dans `latent_cap` (liquide C_l, autres χ·C_g), mais C_l est
+    /// celle du liquide qui RESTE (évaporation : sans la masse qui part ; condensation : avec celle qui arrive) : tous les groupes
+    /// qui y participent changent de température d'autant (de χ fois autant). La faire porter au seul liquide quand χ ~ 1 (trace
     /// de liquide fortement couplée au gaz) dépassait l'équilibre : trace d'eau à 560 K après condensation, ou sous 50 K après
-    /// évaporation (pas refusé, retours arrière en cascade).
+    /// évaporation (pas refusé, retours arrière en cascade). Et à la capacité d'avant le transfert, le reste d'un liquide presque
+    /// tout évaporé descendait d'autant de fois plus bas que les autres qu'il avait perdu de masse (97 % d'une eau évaporée dans
+    /// l'air d'un tas de poudre posé sur un bas ouvert : les autres refroidis de 10 K, le reste d'eau à −35 K, pas refusé à tout dt).
     /// `transfer` sans le recalcul des températures de la cellule (fait ensuite par l'appelant, `sync_cells`)
     fn transfer_nosync(&mut self, c: usize, liq: usize, vap: usize, dm: f64, t_vap: f64, chi: f64) {
         let (gl, gv) = (self.group_of[liq], self.group_of[vap]);
@@ -310,7 +318,7 @@ impl MultiphaseSim {
                     caps[g] = chi * self.group_cap_at(g, c, self.tg[g][c]);
                 }
             }
-            caps[gl] = self.group_cap_at(gl, c, tl);
+            caps[gl] = (self.group_cap_at(gl, c, tl) - dm * self.reg.phases[liq].c_e_at(tl)).max(0.0);
             ctot = caps[..ng].iter().sum();
         }
         // volume créé / détruit, à p et aux températures de la masse déplacée (vapeur formée à t_vap, condensée à T_v ; brouillard :
@@ -877,12 +885,14 @@ impl MultiphaseSim {
     fn partial_pressure_equilibrium(&self, c: usize, pc: &super::phases::PhaseChange, n_o: f64, ml: f64, mv: f64, al: f64, dt: f64) -> Option<f64> {
         let (t, p) = (self.phase_temp(pc.liquid, c), self.p[c]);
         let (pl, pv) = (&self.reg.phases[pc.liquid], &self.reg.phases[pc.vapor]);
-        // la chaleur latente vient du liquide et des groupes qui lui sont couplés ; sans liquide (brouillard) : de la cellule entière
+        // la chaleur latente vient du liquide et des groupes qui lui sont couplés ; sans liquide (brouillard) : de la cellule entière.
+        // Liquide : celui qui reste après le transfert (`transfer_nosync`), C − dm·c_l
         let cap = if ml > 1e-12 { self.latent_cap(c, pc.liquid, t, dt) } else { self.heat_capacity(c) }.max(1e-30);
+        let cl = if ml > 1e-12 { pl.c_e_at(t) } else { 0.0 };
         let lat_u = (pv.e_int(t) - pl.e_int(t)).max(1.0);
         let mvm = pv.molar_mass;
         let f = |dm: f64| {
-            let tn = (t - lat_u * dm / cap).max(150.0);
+            let tn = (t - lat_u * dm / (cap - dm * cl).max(1e-30)).max(150.0);
             let nv = ((mv + dm) / mvm).max(0.0);
             nv / (nv + n_o) * p - pc.p_sat(tn)
         };

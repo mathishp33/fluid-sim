@@ -221,6 +221,72 @@ fn water_evaporates_into_dry_air_until_the_partial_pressure_is_saturated() {
 }
 
 #[test]
+fn the_last_drops_of_an_evaporating_liquid_cool_no_more_than_the_air_around_them() {
+    // une maille d'air sec où ne reste qu'un peu d'eau, presque toute évaporée en un pas par l'équilibre de Dalton. La chaleur latente
+    // est prise au liquide et à l'air au prorata de leurs capacités ; la part du liquide, prise à sa capacité d'AVANT le transfert, ne
+    // restait portée que par le liquide qui reste, d'autant de fois plus froid que l'air qu'il avait perdu de masse (97 % évaporés
+    // sous un tas de poudre posé sur un bas ouvert : les autres groupes refroidis de 10 K, le reste d'eau de 330 K, à −35 K ; pas
+    // refusé à tout dt, divergence). Liquide et air refroidis d'autant, énergie conservée
+    let lib = MaterialLibrary::default().with_combustion();
+    let b = lib.build().unwrap();
+    let mut s = MultiphaseSim::new(4, 4, 5e-3, b.registry, b.ambient);
+    s.ambient_mix = b.ambient_mix.clone();
+    s.radiation = false;
+    s.gravity = [0.0, 0.0];
+    let (eau, n2) = (idx(&s.reg, "eau"), idx(&s.reg, N2));
+    s.paint_phase(|_, _| None);
+    let c = s.idx(1, 1);
+    // un peu plus d'eau que l'air sec n'en peut tenir en vapeur une fois refroidi par l'évaporation
+    s.alpha[eau][c] = 0.0066 / 998.0;
+    s.finalize_init(|_, _| 293.15);
+    let ml = s.mass[eau][c];
+    let (gl, ga) = (s.group_of[eau], s.group_of[n2]);
+    assert!(gl != ga);
+    let (tl0, ta0, e0) = (s.tg[gl][c], s.tg[ga][c], s.total_internal_energy());
+    let dt = 1e-4;
+    let chi = s.thermal_coupling(c, dt);
+    s.phase_change_step(dt);
+    let (left, tl, ta) = (s.mass[eau][c] / ml, s.tg[gl][c], s.tg[ga][c]);
+    eprintln!("eau restante {:.1} % ; χ {chi:.4} ; air {ta0:.1} → {ta:.1} K, eau {tl0:.1} → {tl:.1} K", 100.0 * left);
+    assert!(left > 0.0 && left < 0.2, "pas le régime visé : {left}");
+    assert!(ta0 - ta > 1.0, "air non refroidi : {ta0} → {ta}");
+    assert!((tl0 - tl) < (ta0 - ta) / chi + 0.5, "le reste d'eau refroidi de {} K, l'air de {} K", tl0 - tl, ta0 - ta);
+    let e1 = s.total_internal_energy();
+    assert!((e1 - e0).abs() < 1e-9 * e0.abs(), "énergie {e0} → {e1}");
+}
+
+#[test]
+fn grains_beside_evaporating_water_give_it_no_latent_heat() {
+    // poudre noire et eau dans une maille d'air sec : l'eau s'évapore (Dalton), la chaleur latente est prise au liquide et au gaz.
+    // Les grains n'échangent qu'avec la surface de leurs grains (`exchange_grains`, ~1 s) : ils en prenaient leur part χ·C_g sans la
+    // regagner à temps (poudre refroidie de 22 K à chaque évaporation, jusqu'à 60 K dans des fumées à 2000 K sous un tas de poudre
+    // posé sur un bas ouvert, puis pas refusé à tout dt). Grains à leur température, énergie conservée
+    use super::mp_materials::POUDRE;
+    let lib = MaterialLibrary::default().with_gunpowder();
+    let b = lib.build().unwrap();
+    let mut s = MultiphaseSim::new(4, 4, 5e-3, b.registry, b.ambient);
+    s.ambient_mix = b.ambient_mix.clone();
+    s.radiation = false;
+    s.gravity = [0.0, 0.0];
+    let (eau, poudre, n2) = (idx(&s.reg, "eau"), idx(&s.reg, POUDRE), idx(&s.reg, N2));
+    s.paint_phase(|_, _| None);
+    let c = s.idx(1, 1);
+    s.alpha[eau][c] = 0.02 / 998.0;
+    s.alpha[poudre][c] = 0.01;
+    s.finalize_init(|_, _| 293.15);
+    let (gl, gs, ga) = (s.group_of[eau], s.group_of[poudre], s.group_of[n2]);
+    assert!(gl != gs && gs != ga && gl != ga && s.group_is_granular(gs));
+    let (ml, ts0, ta0, e0) = (s.mass[eau][c], s.tg[gs][c], s.tg[ga][c], s.total_internal_energy());
+    s.phase_change_step(1e-4);
+    let (ts, ta) = (s.tg[gs][c], s.tg[ga][c]);
+    eprintln!("eau évaporée {:.1} % ; air {ta0:.1} → {ta:.1} K, poudre {ts0:.1} → {ts:.1} K", 100.0 * (1.0 - s.mass[eau][c] / ml));
+    assert!(ta0 - ta > 1.0, "pas d'évaporation : air {ta0} → {ta}");
+    assert!((ts - ts0).abs() < 1e-9, "poudre {ts0} → {ts}");
+    let e1 = s.total_internal_energy();
+    assert!((e1 - e0).abs() < 1e-9 * e0.abs(), "énergie {e0} → {e1}");
+}
+
+#[test]
 fn species_diffusion_moves_no_net_mass_and_hydrogen_diffuses_fastest() {
     let lib = MaterialLibrary::default().with_combustion();
     let b = lib.build().unwrap();
@@ -775,6 +841,34 @@ fn a_gunpowder_heap_deflagrates_into_white_smoke() {
     assert!((kept(&s) / all0 - 1.0).abs() < 1e-9, "masse : {all0} → {}", kept(&s));
 }
 
+#[test]
+fn a_gunpowder_heap_on_an_open_bottom_has_no_runaway_jet() {
+    // le tas de poudre de la fenêtre multiphasique quand l'écran de départ ouvre le bas (« Outlet ») : 16 × 16 mailles de 1 cm, le
+    // tas posé sur le bord ouvert. Le gaz qui sort du pied du tas par le bas accélérait sans fin (la face d'un bord ouvert n'avait
+    // pas de convection) : 1000 m/s en 18 pas, puis pas effondré et divergence au 29e. Bernoulli à la sortie : moins de 500 m/s. Sans
+    // sol, le souffle chasse le tas par le bas avant qu'il ait brûlé (plus de 90 % de la poudre) ; masse conservée, sorties comprises
+    use super::mp_materials::POUDRE;
+    use super::mp_tests::P_ATM;
+    let mut s = build_scenario_with(&MaterialLibrary::default(), MpScenario::Gunpowder, 16, 16, 0.01, 9.81).unwrap();
+    s.bc[2] = Bc::Open { p: P_ATM };
+    let w = idx(&s.reg, POUDRE);
+    let np = s.reg.phases.len();
+    let kept = |s: &MultiphaseSim| (0..np).map(|q| s.total_mass(q) - s.boundary_flux[q]).sum::<f64>();
+    let (m0, all0) = (s.total_mass(w), kept(&s));
+    let mut vmax = 0.0f64;
+    while s.time < 0.02 && !s.diverged {
+        s.step();
+        vmax = vmax.max(s.max_speed());
+    }
+    let (left, out) = (s.total_mass(w) / m0, -s.boundary_flux[w] / m0);
+    eprintln!("tas de poudre sur un bas ouvert : {} pas, {} refaits, t {:.4} s ; vitesse max {vmax:.0} m/s ; poudre restante {:.2} %, sortie par les bords {:.1} %, brûlée {:.1} %",
+        s.step_count, s.rollbacks, s.time, 100.0 * left, 100.0 * out, 100.0 * (1.0 - left - out));
+    assert!(!s.diverged && s.state_is_sane(), "divergé au pas {}", s.step_count);
+    assert!(vmax < 700.0, "jet qui s'emballe : {vmax} m/s");
+    assert!((kept(&s) / all0 - 1.0).abs() < 1e-9, "masse : {all0} → {}", kept(&s));
+    assert!(left < 0.02, "tas resté en place : {left}");
+}
+
 /// Lit tassé de 4 × 6 mailles de 1 cm, sans gravité ni chimie, dans l'azote : braises de charbon de bois (1450 K) dans les 3 rangées du
 /// bas et bois (293 K) au-dessus ; ou (`mixed`) braises et bois mêlés à parts égales dans toutes les mailles, gaz et bois à 293 K
 pub(crate) fn ember_bed(mixed: bool) -> MultiphaseSim {
@@ -1093,7 +1187,8 @@ fn gunpowder_vessel_diag() {
     }
 }
 
-/// diagnostic : tas de poudre noire (MP_POWDER_NX mailles de large, défaut 80, domaine 0.8 m × 0.6 m ; MP_POWDER_T s, défaut 0.3 ;
+/// diagnostic : tas de poudre noire (MP_POWDER_NX mailles de large, défaut 80, domaine 0.8 m × 0.6 m ; MP_POWDER_NY mailles de haut,
+/// défaut les 3/4 de la largeur, et MP_POWDER_DX m, défaut 0.8 m / MP_POWDER_NX, pour une autre grille ; MP_POWDER_T s, défaut 0.3 ;
 /// une ligne toutes les MP_POWDER_DT s, défaut 0.01)
 #[test]
 #[ignore]
@@ -1101,8 +1196,9 @@ fn gunpowder_heap_diag() {
     use super::mp_materials::{FUMEE, POUDRE};
     let env = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
     let nx = env("MP_POWDER_NX", 80.0) as usize;
-    let ny = nx * 3 / 4;
-    let mut s = build_scenario_with(&MaterialLibrary::default(), MpScenario::Gunpowder, nx, ny, 0.8 / nx as f64, 9.81).unwrap();
+    let ny = env("MP_POWDER_NY", (nx * 3 / 4) as f64) as usize;
+    let dx = env("MP_POWDER_DX", 0.8 / nx as f64);
+    let mut s = build_scenario_with(&MaterialLibrary::default(), MpScenario::Gunpowder, nx, ny, dx, 9.81).unwrap();
     let (w, f, n2) = (idx(&s.reg, POUDRE), idx(&s.reg, FUMEE), idx(&s.reg, N2));
     let (gw, gg) = (s.group_of[w], s.group_of[n2]);
     let m0 = s.total_mass(w);

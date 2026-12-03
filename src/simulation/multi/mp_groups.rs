@@ -361,9 +361,12 @@ impl MultiphaseSim {
                 if ck[g] <= 0.0 || this.group_mass(g, c) <= 0.0 {
                     continue;
                 }
+                // a_g au-delà de 1e300 (trace : C plafonnée à 1e-300 J/K pour une masse dénormale, G ~ 1e13 W/K) : T_g = T_i à
+                // l'arrondi près, mais (T + a T_i)/(1 + a) déborde : ∞/∞ = NaN, que l'échange avec les grains propageait à toute la
+                // maille (pas refaits en série sous un tas de poudre qui se vide par un bas ouvert). Miroir de `k_exchange` (GPU)
                 let tn = if lam.is_finite() && gk[g].is_finite() {
                     let ag = dt * gk[g] / ck[g];
-                    (tk[g] + ag * ti) / (1.0 + ag)
+                    if ag <= 1e300 { (tk[g] + ag * ti) / (1.0 + ag) } else { ti }
                 } else {
                     ti
                 };
@@ -375,5 +378,40 @@ impl MultiphaseSim {
             }
         }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::multiphase::MultiphaseSim;
+    use super::super::phases::{Phase, Registry};
+
+    #[test]
+    fn a_denormal_trace_group_takes_the_interface_temperature_without_nan() {
+        // maille d'air où l'huile n'est plus qu'une trace (1e-304 kg/m³ ; le transport laisse sous un tas de poudre qui se vide par
+        // un bas ouvert des traces d'eau de 3e-321 kg/m³) : sa capacité est plafonnée à 1e-300 J/K et a = dt G/C dépasse 1e300 ;
+        // l'échange en tirait ∞/∞ = NaN. La trace prend la température de l'interface, l'air n'en est pas changé
+        let mut r = Registry::new();
+        let air = r.add_phase(Phase::air());
+        let huile = r.add_phase(Phase::oil());
+        let mut s = MultiphaseSim::new(4, 4, 0.01, r, air);
+        s.gravity = [0.0, 0.0];
+        s.surface_tension = false;
+        let c = s.idx(1, 1);
+        s.alpha[air][c] = 0.5;
+        s.alpha[huile][c] = 0.5;
+        s.finalize_init(|_, _| 300.0);
+        let (ga, go) = (s.group_of[air], s.group_of[huile]);
+        s.mass[huile][c] = 1e-304;
+        s.refresh();
+        s.set_group_temperature(c, go, 600.0);
+        let dt = 1.0;
+        let a = dt * s.exchange_conductance(go, c) / s.group_cap_at(go, c, s.tg[go][c]).max(1e-300);
+        assert!(s.group_mass(go, c) > 0.0 && !(a <= 1e300), "pas le régime visé : masse {:e}, a = {a:e}", s.group_mass(go, c));
+        let ta = s.tg[ga][c];
+        s.exchange_heat(dt);
+        let (ta1, to1) = (s.tg[ga][c], s.tg[go][c]);
+        assert!(ta1.is_finite() && to1.is_finite() && s.eg[go][c].is_finite(), "air {ta1}, trace {to1}");
+        assert!((ta1 - ta).abs() < 1e-9 && (to1 - ta).abs() < 1e-6, "air {ta} → {ta1}, trace {to1}");
     }
 }

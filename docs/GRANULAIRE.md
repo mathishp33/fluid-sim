@@ -46,6 +46,8 @@ Opérateur séparé après l'advection (comme la diffusion des espèces), explic
 Groupe propre, échange avec les autres groupes de la cellule par la surface des grains (au lieu de l'interface plane actuelle) :
 aire volumique A = 6 α_s / d, h = Nu·k_f/d avec Nu = 2 (Ranz–Marshall, petit Reynolds) → G = 12 α_s k_f / d² (W/(m³·K)).
 Fine poudre : équilibre quasi immédiat avec le gaz ; gros grains : retard thermique réel. Conduction entre cellules comme aujourd'hui.
+La chaleur latente d'un liquide qui s'évapore ou se condense dans la cellule ne leur est pas prise directement (λ fini) : ils la
+ressentent par cet échange, comme le reste (une poudre refroidie à chaque évaporation d'eau voisine tombait sous 50 K).
 
 ## 5. Friction et tas (étape 3, faite : `mp_friction.rs`, `mp_gpu/friction.wgsl`)
 

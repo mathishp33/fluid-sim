@@ -160,6 +160,14 @@ impl MultiphaseSim {
         // compense — de l'air au repos sous un bord ouvert y « entrait » à g dt). Avec la pression statique, un filet entrant plus
         // vite recevait plus d'énergie que ses voisins et s'emballait (moulin sous un puits fort : 1000 m/s à une face du bord haut)
         let inflow = |pb: f64, rho: f64, v_in: f64| pb - 0.5 * rho * v_in.max(0.0) * v_in.max(0.0);
+        // À une face où il SORT, c'est la convection qui manquait : l'advection de la quantité de mouvement ne touche pas les faces du
+        // bord, que la seule pression accélérait ; tant que la maille voisine restait au-dessus de la pression du dehors (gaz produit
+        // sur place), la vitesse de sortie croissait sans fin (tas de poudre noire posé sur un bas ouvert : 1000 m/s en 18 pas, puis
+        // divergence). Bernoulli depuis le centre de la maille : la pression statique de la face y gagne ½ ρ (w² − w_c²), w et w_c
+        // les vitesses de sortie prédites de la face et du centre de la maille (moyenne de ses deux faces ; les prédites sont fixes
+        // pendant la résolution, et la pesanteur du pas, la même aux deux faces, s'y compense), seulement quand w > w_c (jet qui
+        // accélère vers le bord : sortie régulière inchangée)
+        let outflow = |pb: f64, rho: f64, w: f64, wc: f64| pb + 0.5 * rho * (w.max(0.0).powi(2) - wc.max(0.0).powi(2)).max(0.0);
         let rho_open: [f64; 4] = std::array::from_fn(|s| match self.bc[s] {
             Bc::Open { p } => self.ambient_density(p),
             Bc::Wall => 0.0,
@@ -185,6 +193,7 @@ impl MultiphaseSim {
                     (None, Some(b)) => match (self.bc[0], self.is_solid(b)) {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[0], drho_open[0], 0.0, (j as f64 + 0.5) * dx), rho_open[0], self.u[f]);
+                            let pb = outflow(pb, self.rho_mix[b], -us[f], -0.5 * (us[f] + us[f + 1]));
                             bf(ou(i, j), us[f] - dt / self.rho_mix[b] * (p[b] - pb) / (0.5 * dx), self.u_body_vel(f))
                         }
                         _ => 0.0,
@@ -192,6 +201,7 @@ impl MultiphaseSim {
                     (Some(a), None) => match (self.bc[1], self.is_solid(a)) {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[1], drho_open[1], lx, (j as f64 + 0.5) * dx), rho_open[1], -self.u[f]);
+                            let pb = outflow(pb, self.rho_mix[a], us[f], 0.5 * (us[f] + us[f - 1]));
                             bf(ou(i, j), us[f] - dt / self.rho_mix[a] * (pb - p[a]) / (0.5 * dx), self.u_body_vel(f))
                         }
                         _ => 0.0,
@@ -218,6 +228,7 @@ impl MultiphaseSim {
                     (None, Some(b)) => match (self.bc[2], self.is_solid(b)) {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[2], drho_open[2], (i as f64 + 0.5) * dx, 0.0), rho_open[2], self.v[f]);
+                            let pb = outflow(pb, self.rho_mix[b], -vs[f], -0.5 * (vs[f] + vs[f + nx]));
                             bf(ov(i, j), vs[f] - dt / self.rho_mix[b] * (p[b] - pb) / (0.5 * dx), self.v_body_vel(f))
                         }
                         _ => 0.0,
@@ -225,6 +236,7 @@ impl MultiphaseSim {
                     (Some(a), None) => match (self.bc[3], self.is_solid(a)) {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[3], drho_open[3], (i as f64 + 0.5) * dx, ly), rho_open[3], -self.v[f]);
+                            let pb = outflow(pb, self.rho_mix[a], vs[f], 0.5 * (vs[f] + vs[f - nx]));
                             bf(ov(i, j), vs[f] - dt / self.rho_mix[a] * (pb - p[a]) / (0.5 * dx), self.v_body_vel(f))
                         }
                         _ => 0.0,

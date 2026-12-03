@@ -66,6 +66,31 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 
 ## 2. Défauts corrigés
 
+### Tas de poudre sur un bas ouvert : bords ouverts et changements d'état (2026-12-03)
+- **Tas de poudre noire qui diverge dès le lancement dans la fenêtre multiphasique**, pas dans la fenêtre d'expérience : l'écran de
+  départ y ouvrait le bas (« Outlet »), et le gaz qui sortait par ce bord au pied du tas accélérait sans fin — 1000 m/s en 18 pas,
+  puis pas effondré (1e-12 s) et divergence au 29e, à toute taille de grille (16 × 16 mailles pour 100 × 100 pixels en précision 10,
+  comme 100 × 100), avec les matériaux de l'utilisateur comme avec ceux par défaut → l'advection de la quantité de mouvement ne
+  touche pas les faces du bord : la seule pression accélérait celle où le fluide sort, tant que la maille voisine restait au-dessus
+  de la pression du dehors (gaz produit sur place) → à une face où il SORT plus vite que le centre de la maille, sa pression
+  statique gagne ½ ρ (w² − w_c²) (Bernoulli depuis le centre ; vitesses prédites, fixes pendant la résolution ; CPU et GPU). Sortie
+  sous 500 m/s ; sans sol, le souffle chasse 92 % du tas par le bas avant qu'il brûle
+  (`a_gunpowder_heap_on_an_open_bottom_has_no_runaway_jet`).
+- **Pas refaits en série** (100 × 100 à bas ouvert, dès 7 ms : 291 sur 1400 pas) → une trace d'eau de masse dénormale (3e-321 kg/m³)
+  a, dans l'échange entre groupes, une capacité plafonnée à 1e-300 J/K : a = dt G/C débordait, (T + a T_i)/(1 + a) = ∞/∞ = NaN, que
+  l'échange avec les grains propageait à la maille puis à la projection → T_g = T_i au-delà de a = 1e300 (le GPU écrivait déjà
+  T + (T_i − T) a/(1 + a)) (`a_denormal_trace_group_takes_the_interface_temperature_without_nan`).
+- **Pas refusé à tout dt** (100 × 100 à bas ouvert, 11 ms : eau liquide à −35 K) → la chaleur latente d'une évaporation se partage
+  entre le liquide et les groupes qui lui sont couplés au prorata de leurs capacités, mais celle du liquide, prise d'avant le
+  transfert, n'était portée que par le liquide qui reste : 97 % d'une eau évaporée d'un coup (Dalton), les autres groupes refroidis
+  de 10 K, le reste d'eau de 330 K → capacité du liquide qui reste (C_l − dm c_l), dans le partage comme dans l'équilibre de
+  Dalton ; CPU et GPU (`the_last_drops_of_an_evaporating_liquid_cool_no_more_than_the_air_around_them`).
+- **Pas refusé à tout dt** (100 × 100 à bas ouvert, 18 ms : poudre à 39 K dans des fumées à 2000 K) → les grains prenaient leur part
+  χ C_g de la chaleur latente de l'eau qui s'évaporait à côté d'eux, comme le gaz, mais ne la regagnaient que par leur surface
+  (`exchange_grains`, ~1 s) : 22 K de moins à chaque évaporation → les groupes granulaires restent hors du partage (λ fini), comme
+  `exchange_heat` les laisse déjà ; CPU et GPU (`grains_beside_evaporating_water_give_it_no_latent_heat`). Le 100 × 100 à bas ouvert
+  tient désormais 1400 pas (62 ms) sans pas refait. Le bas fermé non plus (1400 pas, 20 ms).
+
 ### Corps et mécanismes : moteur 4 temps (2026-12-03)
 - **« Divergence » sans que le pas baisse** (`vrai_moteur_4_temps.exp`, 0.09 s) → le transport avait vidé de sa trace une maille
   entièrement couverte ; sa masse volumique nulle donnait un pas nul à la borne de viscosité près des corps, nul aussi à dt/1024 →

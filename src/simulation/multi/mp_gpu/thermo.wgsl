@@ -259,34 +259,35 @@ fn pp_equilibrium(c: u32, q: u32, n_o: f32, ml: f32, mv: f32, al: f32, dt: f32) 
     let liq = u32(pcq(q, 0u)); let vap = u32(pcq(q, 1u));
     let t = ptemp(liq, c); let p = S[O_prel + c] + P.p0;
     var cap = heat_cap(c);
-    if (ml > 1e-12) { cap = latent_cap(c, liq, t, dt); }
+    var cl = 0.0;   // liquide : celui qui reste après le transfert (do_transfer), C − dm·c_l (miroir de partial_pressure_equilibrium)
+    if (ml > 1e-12) { cap = latent_cap(c, liq, t, dt); cl = cet_k(liq, t); }
     cap = max(cap, 1e-30);
     let lat_u = max(eabs_k(vap, t) - eabs_k(liq, t), 1.0);
     let mvm = molar_k(vap);
-    let f0 = pp_f(q, 0.0, t, lat_u, cap, mv, mvm, n_o, p);
+    let f0 = pp_f(q, 0.0, t, lat_u, cap, cl, mv, mvm, n_o, p);
     var lo = 0.0; var hi = 0.0;
     if (f0 < 0.0 && ml > 1e-12 && al > 1e-6) { lo = 0.0; hi = ml; }
     else if (f0 > 0.0 && mv > 1e-12 && (al > 1e-6 || f0 > 0.05 * psat_q(q, t))) { lo = -mv; hi = 0.0; }
     else { return 0.0; }
-    if (pp_f(q, lo, t, lat_u, cap, mv, mvm, n_o, p) >= 0.0) { return lo; }
-    if (pp_f(q, hi, t, lat_u, cap, mv, mvm, n_o, p) <= 0.0) { return hi; }
+    if (pp_f(q, lo, t, lat_u, cap, cl, mv, mvm, n_o, p) >= 0.0) { return lo; }
+    if (pp_f(q, hi, t, lat_u, cap, cl, mv, mvm, n_o, p) <= 0.0) { return hi; }
     var a = lo; var b = hi;
     for (var it = 0; it < 40; it++) {
         let m = 0.5 * (a + b);
-        if (pp_f(q, m, t, lat_u, cap, mv, mvm, n_o, p) < 0.0) { a = m; } else { b = m; }
+        if (pp_f(q, m, t, lat_u, cap, cl, mv, mvm, n_o, p) < 0.0) { a = m; } else { b = m; }
     }
     return 0.5 * (a + b);
 }
-fn pp_f(q: u32, dm: f32, t: f32, lat_u: f32, cap: f32, mv: f32, mvm: f32, n_o: f32, p: f32) -> f32 {
-    let tn = max(t - lat_u * dm / cap, 150.0);
+fn pp_f(q: u32, dm: f32, t: f32, lat_u: f32, cap: f32, cl: f32, mv: f32, mvm: f32, n_o: f32, p: f32) -> f32 {
+    let tn = max(t - lat_u * dm / max(cap - dm * cl, 1e-30), 150.0);
     let nv = max((mv + dm) / mvm, 0.0);
     return nv / (nv + n_o) * p - psat_q(q, tn);
 }
 // transfert liquide → vapeur dm (< 0 : condensation) ; entre groupes, le LIQUIDE fournit / reçoit la chaleur latente (miroir de
 // MultiphaseSim::transfer). En énergies relatives : Δε_l = −dm (e_x − h0_l), Δε_v = dm (e_x − h0_v), e_x = énergie absolue massique
 // de la masse déplacée (vapeur formée à t_vap ; vapeur qui se condense à T_v ; brouillard : liquide à T_v)
-// chaleur latente partagée comme dans latent_cap : liquide C_l, autres groupes χ·C_g (miroir de transfer). Le partage est appliqué
-// AVANT le déplacement des masses (capacités d'avant le transfert), sans tableau privé (appelé dans des branches divergentes)
+// chaleur latente partagée comme dans latent_cap : liquide C_l, autres groupes χ·C_g (miroir de transfer), C_l celle du liquide qui
+// RESTE (C_l − dm·c_l). Le partage est appliqué AVANT le déplacement des masses, sans tableau privé (branches divergentes)
 fn do_transfer(c: u32, q: u32, dm: f32, t_vap: f32, chi: f32) {
     let n = ncell();
     let liq = u32(pcq(q, 0u)); let vap = u32(pcq(q, 1u));
@@ -306,7 +307,7 @@ fn do_transfer(c: u32, q: u32, dm: f32, t_vap: f32, chi: f32) {
         else { let r = erel_k(vap, tv); exl = r + pcq(q, 7u); exv = r; }
         // part latente prise au (> 0) / donnée au (< 0) liquide au-delà de son énergie sensible
         let lat = select(dm * (exl - erel_k(liq, tl)), 0.0, fog || chi <= 0.0);
-        var ctot = group_cap_at(gl, c, tl);
+        var ctot = max(group_cap_at(gl, c, tl) - dm * cet_k(liq, tl), 0.0);
         for (var g = 0u; g < P.ng; g++) {
             ctot += select(0.0, chi * group_cap_at(g, c, tgrp(g, c)), g != gl && group_mass(g, c) > 0.0 && !latent_excluded(g, c));
         }
@@ -343,8 +344,10 @@ fn latent_cap(c: u32, liq: u32, t: f32, dt: f32) -> f32 {
     for (var g = 0u; g < P.ng; g++) { oth += select(0.0, group_cap_at(g, c, tgrp(g, c)), g != gl && !latent_excluded(g, c)); }
     return cl + thermal_coupling(c, dt) * oth;
 }
-// vapeur verrouillée sur son liquide (λ fini) : hors du partage de la chaleur latente (miroir de latent_excluded)
-fn latent_excluded(g: u32, c: u32) -> bool { return !lam_inf() && has(F_PC) && vapor_locked(g, c); }
+// vapeur verrouillée sur son liquide, ou grains (λ fini) : hors du partage de la chaleur latente (miroir de latent_excluded)
+fn latent_excluded(g: u32, c: u32) -> bool {
+    return !lam_inf() && ((has(F_PC) && vapor_locked(g, c)) || (has(F_GRAN) && gdisp(g)));
+}
 @compute @workgroup_size(64)
 fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
     let c = g.x; let n = ncell();
