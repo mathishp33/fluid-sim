@@ -68,7 +68,7 @@ un compresseur réglé, une chauffe par paliers — sont des **composants** (`ex
 |---|---|
 | `départ scénario "nom" [grille NX x NY] [maille DX] [gravité G]` | un scénario préréglé ; par défaut grille 80 x 60, maille 1 cm, gravité 9.81 m/s² |
 | `départ état "fichier.mps"` | un état complet enregistré : fenêtre multiphasique (« Sauver l'état complet »), ou `sauver état` d'une expérience |
-| `matériaux "fichier.json"` | une bibliothèque de matériaux exportée par l'éditeur (sinon les matériaux par défaut) |
+| `matériaux "fichier.json"` | une bibliothèque de matériaux exportée par l'éditeur (sinon les matériaux par défaut) ; celles des scénarios et des essais sont dans `experiences/matériaux` (`matériaux "matériaux/poudre_noire.json"`), réécrites par `cargo test --release export_material_presets -- --ignored` |
 | `calcul gpu` ou `calcul cpu` | le calcul demandé (la fenêtre et `--gpu` / `--cpu` peuvent l'imposer) |
 
 Les fichiers sont lus par rapport au dossier du protocole.

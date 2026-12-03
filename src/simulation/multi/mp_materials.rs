@@ -960,11 +960,83 @@ impl MaterialLibrary {
         }
         l
     }
+
+    /// Bibliothèques des scénarios et des essais, par nom de fichier : celle par défaut, chaque préréglage ajouté à celle-ci, et
+    /// « tout » (tous les préréglages réunis, glace ordinaire). Les scénarios ajoutent eux-mêmes leur préréglage à la bibliothèque
+    /// de l'utilisateur : « Feu de bois » → feu_de_bois, « Feu de charbon » → feu_de_charbon, « Tas de poudre noire » →
+    /// poudre_noire, flammes et explosions → combustion, sédimentation et colonne de sable → sable, lit fluidisé →
+    /// sable_grossier, glace qui fond → glace, eau surfondue → eau_surfondue ; cire et lave servent aux essais de fusion.
+    /// `export_material_presets` les écrit en JSON (à lire dans un protocole : `matériaux "…json"`).
+    pub fn presets() -> Vec<(&'static str, MaterialLibrary)> {
+        let d = MaterialLibrary::default();
+        let all = d.with_granular().with_coarse_sand().with_ice().with_wax().with_lava().with_wood().with_coal().with_gunpowder();
+        vec![
+            ("defaut", d.clone()),
+            ("sable", d.with_granular()),
+            ("sable_grossier", d.with_coarse_sand()),
+            ("combustion", d.with_combustion()),
+            ("feu_de_bois", d.with_wood()),
+            ("feu_de_charbon", d.with_coal()),
+            ("poudre_noire", d.with_gunpowder()),
+            ("glace", d.with_ice()),
+            ("eau_surfondue", d.with_supercooled_water()),
+            ("cire", d.with_wax()),
+            ("lave", d.with_lava()),
+            ("tout", all),
+        ]
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Premier écart entre deux arbres JSON (chemin et valeurs), les nombres à 1e-12 près (l'analyseur de serde_json ne relit pas
+    /// tous les flottants au dernier chiffre près)
+    fn json_gap(a: &serde_json::Value, b: &serde_json::Value, path: &str) -> Option<String> {
+        use serde_json::Value as V;
+        match (a, b) {
+            (V::Number(x), V::Number(y)) => {
+                let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+                ((x - y).abs() > 1e-12 * x.abs().max(y.abs())).then(|| format!("{path} : {x} ≠ {y}"))
+            }
+            (V::Array(x), V::Array(y)) if x.len() == y.len() => {
+                x.iter().zip(y).enumerate().find_map(|(i, (p, q))| json_gap(p, q, &format!("{path}[{i}]")))
+            }
+            (V::Object(x), V::Object(y)) if x.len() == y.len() => {
+                x.iter().find_map(|(k, p)| y.get(k).map_or(Some(format!("{path}.{k} absent")), |q| json_gap(p, q, &format!("{path}.{k}"))))
+            }
+            _ => (a != b).then(|| format!("{path} : {a} ≠ {b}")),
+        }
+    }
+
+    #[test]
+    fn every_preset_builds_and_survives_a_json_roundtrip() {
+        for (name, lib) in MaterialLibrary::presets() {
+            let b = lib.build().unwrap_or_else(|e| panic!("{name} : {e}"));
+            assert!(b.warnings.is_empty(), "{name} : {:?}", b.warnings);
+            let back: MaterialLibrary = serde_json::from_str(&serde_json::to_string_pretty(&lib).unwrap()).unwrap();
+            let (a, b) = (serde_json::to_value(&lib).unwrap(), serde_json::to_value(&back).unwrap());
+            assert_eq!(json_gap(&a, &b, name), None);
+        }
+    }
+
+    /// Écrit chaque bibliothèque de `MaterialLibrary::presets` en JSON dans MP_MATERIALS_DIR (défaut experiences/matériaux) :
+    /// `cargo test --release export_material_presets -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn export_material_presets() {
+        let dir = std::path::PathBuf::from(std::env::var("MP_MATERIALS_DIR").unwrap_or_else(|_| "experiences/matériaux".into()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, lib) in MaterialLibrary::presets() {
+            let path = dir.join(format!("{name}.json"));
+            std::fs::write(&path, serde_json::to_string_pretty(&lib).unwrap()).unwrap();
+            eprintln!(
+                "{} : {} fluides, {} solides, {} réactions, {} changements d'état, {} fusions, {} mélanges ; ambiant « {} »",
+                path.display(), lib.fluids.len(), lib.solids.len(), lib.reactions.len(), lib.changes.len(), lib.fusions.len(), lib.mixtures.len(), lib.ambient
+            );
+        }
+    }
 
     #[test]
     fn default_library_reproduces_the_historical_registry() {
