@@ -1,0 +1,92 @@
+départ scénario "Explosion confinée (hydrogène–air)" grille 30 x 40 maille 5 mm
+
+paramètre NOM = "moteur"
+paramètre X = 0.075
+paramètre Y = 0.05
+paramètre ANGLE = 180 # départ au point mort bas, chambre pleine
+paramètre ROTATION = 600 tr/min
+paramètre INERTIE = 0.5
+paramètre REGIME = 3600 # (°/s) le frein ne freine qu'au-dessus
+paramètre FREIN = 0.5 # (N par °/s au-dessus du régime)
+paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
+paramètre BIELLE = 6 cm # entre les axes de la bielle
+paramètre ALESAGE = 4 cm
+paramètre PISTON = 1 cm # hauteur du piston
+paramètre CHAMBRE = 1 cm # hauteur de la chambre au point mort haut
+paramètre PAROI = 5 mm # parois du cylindre et culasse
+paramètre LUMIERE = 1 cm # largeur de la lumière de la culasse
+paramètre MATIERE = "acier"
+paramètre COUPLE = "-$(FREIN)*max(rotation - $(REGIME), 0)"
+paramètre HAUT = $(Y + RAYON + BIELLE + PISTON + CHAMBRE)
+paramètre BAS = $(Y + BIELLE - RAYON + PISTON)
+
+vilebrequin ($X, $Y) rayon $RAYON bielle $BIELLE $MATIERE alésage $ALESAGE piston $PISTON cylindre chambre $CHAMBRE paroi $PAROI angle $ANGLE libre rotation $ROTATION inertie $INERTIE couple $COUPLE nom $NOM
+
+zone "$NOM.chambre" = rect ($(X - ALESAGE/2), $BAS) ($(X + ALESAGE/2), $HAUT)
+zone "$NOM.admission" = rect ($(X - LUMIERE), $HAUT) ($(X - LUMIERE/2), $(HAUT + PAROI))
+zone "$NOM.échappement" = rect ($(X + LUMIERE/2), $HAUT) ($(X + LUMIERE), $(HAUT + PAROI))
+zone "$NOM.culasse" = point ($X, $(HAUT - CHAMBRE/2))
+
+effacer zone "$NOM.admission"
+vanne zone "$NOM.admission" fermée
+effacer zone "$NOM.échappement"
+vanne zone "$NOM.échappement" fermée
+
+remplir partout avec "air sec (O2 + N2)" à 20 °C
+bord droite ouvert
+émetteur rect (0.01, 0.16) (0.03, 0.175) "oxygène" (0, 0) m/s à 300 K
+émetteur rect (0.01, 0.175) (0.03, 0.195) "hydrogène" (0, 0) m/s à 300 K
+
+soit temps_moteur = 5
+# 0 = début allumage & fin compression
+# 1 = fin allumage
+# 2 = début échappement
+# 3 = fin échappement & début admission
+# 4 = fin admission & début compression
+ 
+
+# début allumage & fin compression
+quand vilebrequin $NOM angle > 358 et temps_moteur > 4 et temps_moteur < 6
+	allumer disque zone "$NOM.culasse" rayon 4 mm
+	soit temps_moteur = 0
+fin
+
+# fin allumage
+quand vilebrequin $NOM angle < 90 et temps_moteur > -1 et temps_moteur < 1
+	soit temps_moteur = 1
+fin
+
+# début échappement
+quand vilebrequin $NOM angle > 180 et temps_moteur > 0 et temps_moteur < 2
+	vanne zone "$NOM.échappement" ouverte
+	soit temps_moteur = 2
+fin
+
+# fin échappement & début admission
+quand vilebrequin $NOM angle < 1 et temps_moteur > 1 et temps_moteur < 3
+	vanne zone "$NOM.échappement" fermée
+	vanne zone "$NOM.admission" ouverte
+	soit temps_moteur = 3
+fin
+
+# fin admission & début compression
+quand vilebrequin $NOM angle > 180 et temps_moteur > 2 et temps_moteur < 4
+	vanne zone "$NOM.admission" fermée
+	soit temps_moteur = 0
+fin
+
+mesurer : vilebrequin $NOM rotation comme "$NOM rotation", vilebrequin $NOM tours comme "$NOM tours", vilebrequin $NOM puissance comme "$NOM puissance", p en zone "$NOM.culasse" comme "$NOM chambre", max T dans zone "$NOM.chambre" comme "$NOM T chambre", vilebrequin $NOM angle comme "$NOM rotation"
+
+mesurer toutes les 2 ms
+
+solide rect (0.075, 0.155) (0.08, 0.195) "acier" à 300 K
+solide rect (0.08, 0.19) (0.12, 0.195) "acier" à 300 K
+solide rect (0.085, 0.155) (0.09, 0.185) "acier" à 300 K
+solide rect (0.09, 0.18) (0.12, 0.185) "acier" à 300 K
+solide rect (0.005, 0.155) (0.065, 0.16) "acier" à 300 K
+solide rect (0.005, 0.16) (0.01, 0.2) "acier" à 300 K
+solide rect (0.01, 0.195) (0.045, 0.2) "acier" à 300 K
+solide rect (0.045, 0.17) (0.05, 0.195) "acier" à 300 K
+solide rect (0.05, 0.17) (0.075, 0.175) "acier" à 300 K
+solide rect (0.07, 0.155) (0.075, 0.17) "acier" à 300 K
+simuler 5 s

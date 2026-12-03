@@ -1,0 +1,16 @@
+départ scénario "Cuve vide (à peindre)" grille 100 x 25 maille 0.001 gravité 9
+mesurer toutes les 1 ms : T en (0.0084, 0.0076), p en (0.0084, 0.0076), vx en (0.0572, 0.0076)
+
+solide rect (0.0, 0.001) (0.05, 0.004) "acier" à 300 K
+solide rect (0.0, 0.004) (0.005, 0.011) "acier" à 300 K
+solide rect (0.0, 0.011) (0.05, 0.014) "acier" à 300 K
+
+#remplir rect (0.005, 0.004) (0.015, 0.011) avec "H2-O2" à 300 K
+
+# corps rect (0.02, 0.004) (0.022, 0.011) "acier" libre bloqué rotation frottement 0.001
+corps disque (0.02, 0.0075) rayon 0.0035 "acier" libre bloqué rotation frottement 0.001
+
+allumer rect (0.005, 0.004) (0.007, 0.011) à 3000 K
+remplir rect (0.005, 0.004) (0.012, 0.011) avec "poudre noire" à 293.15 K
+simuler 1 s
+matériaux "combustion_preset.json"

@@ -1,0 +1,54 @@
+départ scénario "Cuve vide (à peindre)" grille 40 x 66 maille 0.01 gravité 9.5
+mesurer toutes les 10 ms : stats
+
+
+paramètre NOM = "moteur"
+paramètre X = 0.03
+paramètre Y = 0.05
+paramètre ANGLE = 10
+
+# CYLINDRE
+paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
+paramètre BIELLE = 6 cm # entre les axes de la bielle
+paramètre ALESAGE = 4 cm
+paramètre PISTON = 3 cm # hauteur du piston
+paramètre CHAMBRE = 1 cm # hauteur de la chambre au point mort haut
+paramètre PAROI = 1 cm # parois du cylindre et culasse
+paramètre LUMIERE = 1 cm # largeur de la lumière de la culasse
+paramètre MATIERE = "acier"
+paramètre HAUT = $(Y + RAYON + BIELLE + PISTON + CHAMBRE)
+paramètre BAS = $(Y + BIELLE - RAYON + PISTON)
+paramètre OMEGA = 360 # °/s
+
+vilebrequin ($X, $Y) rayon $RAYON bielle $BIELLE $MATIERE alésage $ALESAGE piston $PISTON cylindre chambre $CHAMBRE paroi $PAROI angle $ANGLE rotation $OMEGA nom $NOM
+
+zone "$NOM.chambre" = rect ($(X - ALESAGE/2), $BAS) ($(X + ALESAGE/2), $HAUT)
+zone "$NOM.admission" = rect ($(X - LUMIERE * 2), $HAUT) ($(X - LUMIERE), $(HAUT + PAROI))
+zone "$NOM.echappement" = rect ($(X + LUMIERE), $HAUT) ($(X + LUMIERE * 2), $(HAUT + PAROI))
+zone "$NOM.culasse" = point ($X, $(HAUT - CHAMBRE/2))
+
+#VALVES
+effacer zone "$NOM.admission"
+vanne zone "$NOM.admission" fermée
+effacer zone "$NOM.echappement"
+vanne zone "$NOM.echappement" fermée
+quand vilebrequin $NOM angle < 185
+    vanne zone "$NOM.admission" ouverte
+	vanne zone "$NOM.echappement" fermée
+fin
+quand vilebrequin $NOM angle > 185
+    vanne zone "$NOM.admission" fermée
+	vanne zone "$NOM.echappement" ouverte
+fin
+
+solide rect (0.02, 0.18) (0.04, 0.24) "acier" à 300 K
+solide rect (0.05, 0.18) (0.06, 0.23) "acier" à 300 K
+solide rect (0.06, 0.22) (0.31, 0.23) "acier" à 300 K
+solide rect (0.3, 0.23) (0.31, 0.6) "acier" à 300 K
+solide rect (0.31, 0.59) (0.34, 0.6) "acier" à 300 K
+solide rect (0.28, 0.61) (0.34, 0.62) "acier" à 300 K
+solide rect (0.28, 0.24) (0.29, 0.61) "acier" à 300 K
+solide rect (0.02, 0.24) (0.28, 0.25) "acier" à 300 K
+solide rect (0, 0.18) (0.01, 0.32) "acier" à 300 K
+remplir rect (0.01, 0.25) (0.28, 0.32) avec "eau" à 300 K
+simuler 20 s

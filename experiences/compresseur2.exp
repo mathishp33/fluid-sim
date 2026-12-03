@@ -1,0 +1,51 @@
+départ scénario "Cuve vide (à peindre)" grille 40 x 66 maille 0.01 gravité 9.5
+mesurer toutes les 10 ms : T en (0.125, 0.245), p en (0.125, 0.245), vy en (0.015, 0.305)
+
+
+paramètre NOM = "moteur"
+paramètre X = 0.03
+paramètre Y = 0.05
+paramètre ANGLE = 10
+
+# CYLINDRE
+paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
+paramètre BIELLE = 6 cm # entre les axes de la bielle
+paramètre ALESAGE = 4 cm
+paramètre PISTON = 3 cm # hauteur du piston
+paramètre CHAMBRE = 1 cm # hauteur de la chambre au point mort haut
+paramètre PAROI = 1 cm # parois du cylindre et culasse
+paramètre LUMIERE = 1 cm # largeur de la lumière de la culasse
+paramètre MATIERE = "acier"
+paramètre HAUT = $(Y + RAYON + BIELLE + PISTON + CHAMBRE)
+paramètre BAS = $(Y + BIELLE - RAYON + PISTON)
+paramètre OMEGA = 360 # °/s
+
+vilebrequin ($X, $Y) rayon $RAYON bielle $BIELLE $MATIERE alésage $ALESAGE piston $PISTON cylindre chambre $CHAMBRE paroi $PAROI angle $ANGLE rotation $OMEGA nom $NOM
+
+zone "$NOM.chambre" = rect ($(X - ALESAGE/2), $BAS) ($(X + ALESAGE/2), $HAUT)
+zone "$NOM.admission" = rect ($(X - LUMIERE * 2), $HAUT) ($(X - LUMIERE), $(HAUT + PAROI))
+zone "$NOM.echappement" = rect ($(X + LUMIERE), $HAUT) ($(X + LUMIERE * 2), $(HAUT + PAROI))
+zone "$NOM.culasse" = point ($X, $(HAUT - CHAMBRE/2))
+
+#VALVES
+effacer zone "$NOM.admission"
+vanne zone "$NOM.admission" fermée
+effacer zone "$NOM.echappement"
+vanne zone "$NOM.echappement" fermée
+quand vilebrequin $NOM angle < 185
+    vanne zone "$NOM.admission" ouverte
+	vanne zone "$NOM.echappement" fermée
+fin
+quand vilebrequin $NOM angle > 185
+    vanne zone "$NOM.admission" fermée
+	vanne zone "$NOM.echappement" ouverte
+fin
+
+bord haut ouvert
+
+solide rect (0, 0.18) (0.01, 0.32) "acier" à 293.15 K
+solide rect (0.02, 0.18) (0.03, 0.32) "acier" à 293.15 K
+solide rect (0.06, 0.17) (0.23, 0.18) "acier" à 293.15 K
+solide rect (0.22, 0.18) (0.23, 0.32) "acier" à 293.15 K
+solide rect (0.03, 0.31) (0.22, 0.32) "acier" à 293.15 K
+simuler 10 s

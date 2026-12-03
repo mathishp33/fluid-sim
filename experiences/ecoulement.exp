@@ -1,0 +1,17 @@
+# Expérience — format : voir l'aide (bouton « Aide du format ») ou docs/EXPERIENCES.md
+départ scénario "Rupture de barrage" grille 40 x 50 maille 0.01 gravité 10
+mesurer toutes les 10 ms : stats
+# conditions initiales : onglet « Conditions initiales » (pinceaux, champs de valeurs), ou lignes remplir / champ…
+
+bord bas ouvert
+bord gauche mur
+bord droite ouvert
+
+solide rect (0.1, 0) (0.11, 0.08) "acier" à 293.15 K
+solide rect (0.1, 0.09) (0.11, 0.2) "acier" à 293.15 K
+solide rect (0.1, 0.21) (0.11, 0.26) "acier" à 293.15 K
+solide rect (0, 0) (0.1, 0.01) "acier" à 293.15 K
+
+émetteur rect (0.01, 0.27) (0.07, 0.32) "eau" (0, 0) m/s à 293.15 K
+solide rect (0.1, 0.26) (0.11, 0.39) "acier" à 293.15 K
+simuler 1 s

@@ -1,0 +1,30 @@
+départ scénario "Cuve vide (à peindre)" grille 40 x 66 maille 0.01 gravité 9.5
+mesurer toutes les 10 ms : stats
+
+solide rect (0.11, 0.35) (0.12, 0.47) "acier" à 293.15 K
+solide rect (0.15, 0.4) (0.16, 0.47) "acier" à 293.15 K
+solide rect (0.15, 0.35) (0.16, 0.39) "acier" à 293.15 K
+vanne rect (0.12, 0.39) (0.20, 0.4) fermée
+émetteur rect (0.14, 0.48) (0.15, 0.49) "eau" (0, 0) m/s à 293.15 K
+solide rect (0.16, 0.46) (0.2, 0.47) "acier" à 293.15 K
+solide rect (0.19, 0.47) (0.2, 0.54) "acier" à 293.15 K
+solide rect (0.07, 0.53) (0.19, 0.54) "acier" à 293.15 K
+solide rect (0.07, 0.46) (0.08, 0.53) "acier" à 293.15 K
+solide rect (0.08, 0.46) (0.11, 0.47) "acier" à 293.15 K
+solide rect (0.06, 0.34) (0.12, 0.35) "acier" à 293.15 K
+solide rect (0.16, 0.35) (0.2, 0.36) "acier" à 300 K
+
+solide rect (0.06, 0.28) (0.07, 0.34) "acier" isotherme 500 K
+solide rect (0.06, 0.27) (0.2, 0.28) "acier" isotherme 500 K
+solide rect (0.19, 0.28) (0.2, 0.34) "acier" isotherme 500 K
+
+remplir rect (0.07, 0.28) (0.19, 0.32) avec "eau" à 373 K
+remplir rect (0.12, 0.4) (0.15, 0.47) avec "eau" à 300 K
+
+vanne rect (0.19, 0.34) (0.20, 0.35) fermée
+
+simuler 15 s
+
+vanne rect (0.19, 0.34) (0.20, 0.35) ouverte
+
+simuler 15 s

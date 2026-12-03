@@ -1,0 +1,87 @@
+départ scénario "Cuve vide (à peindre)" grille 40 x 66 maille 0.01 gravité 9.5
+mesurer toutes les 10 ms : T en (0.165, 0.345), p en (0.175, 0.345), vy en (0.365, 0.445)
+
+
+bord haut ouvert
+bord bas ouvert
+# CHAUDIERE
+paramètre T_CHAUFFE = 1500 K
+
+# solide rect (0.19, 0.28) (0.2, 0.34) "acier" isotherme $T_CHAUFFE
+
+solide rect (0.18, 0.14) (0.19, 0.34) "acier" à 300 K
+solide rect (0.02, 0.14) (0.18, 0.15) "acier" isotherme $T_CHAUFFE
+solide rect (0.01, 0.14) (0.02, 0.36) "acier" à 300 K
+
+vanne rect (0.19, 0.34) (0.20, 0.35) fermée
+
+paramètre NOM = "moteur"
+paramètre X = 0.3
+paramètre Y = 0.2
+paramètre ANGLE = 10
+paramètre INERTIE = 0.01
+paramètre FROTTEMENT = 2e-5 # frein visqueux (N par °/s)
+
+# CYLINDRE
+paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
+paramètre BIELLE = 6 cm # entre les axes de la bielle
+paramètre ALESAGE = 4 cm
+paramètre PISTON = 3 cm # hauteur du piston
+paramètre CHAMBRE = 1 cm # hauteur de la chambre au point mort haut
+paramètre PAROI = 1 cm # parois du cylindre et culasse
+paramètre LUMIERE = 1 cm # largeur de la lumière de la culasse
+paramètre MATIERE = "acier"
+paramètre COUPLE = "-$(FROTTEMENT)*rotation"
+paramètre HAUT = $(Y + RAYON + BIELLE + PISTON + CHAMBRE)
+paramètre BAS = $(Y + BIELLE - RAYON + PISTON)
+
+vilebrequin ($X, $Y) rayon $RAYON bielle $BIELLE $MATIERE alésage $ALESAGE piston $PISTON cylindre chambre $CHAMBRE paroi $PAROI angle $ANGLE libre rotation 60 inertie $INERTIE couple $COUPLE nom $NOM
+
+zone "$NOM.chambre" = rect ($(X - ALESAGE/2), $BAS) ($(X + ALESAGE/2), $HAUT)
+zone "$NOM.admission" = rect ($(X - LUMIERE * 2), $HAUT) ($(X - LUMIERE), $(HAUT + PAROI))
+zone "$NOM.echappement" = rect ($(X + LUMIERE), $HAUT) ($(X + LUMIERE * 2), $(HAUT + PAROI))
+zone "$NOM.culasse" = point ($X, $(HAUT - CHAMBRE/2))
+
+#VALVES
+effacer zone "$NOM.admission"
+vanne zone "$NOM.admission" fermée
+effacer zone "$NOM.echappement"
+vanne zone "$NOM.echappement" fermée
+quand vilebrequin $NOM angle < 175
+    vanne zone "$NOM.admission" ouverte
+	vanne zone "$NOM.echappement" fermée
+fin
+quand vilebrequin $NOM angle > 175
+    vanne zone "$NOM.admission" fermée
+	vanne zone "$NOM.echappement" ouverte
+fin
+
+solide rect (0.29, 0.32) (0.31, 0.35) "acier" à 293.15 K
+solide rect (0.19, 0.33) (0.28, 0.34) "acier" à 293.15 K
+solide rect (0.27, 0.32) (0.28, 0.33) "acier" à 293.15 K
+solide rect (0.02, 0.35) (0.35, 0.36) "acier" à 293.15 K
+solide rect (0.32, 0.32) (0.33, 0.34) "acier" à 293.15 K
+solide rect (0.33, 0.33) (0.38, 0.34) "acier" à 293.15 K
+
+solide rect (0.37, 0.34) (0.38, 0.45) "acier" à 300 K
+solide rect (0.34, 0.36) (0.35, 0.45) "acier" à 300 K
+
+remplir rect (0.02, 0.15) (0.18, 0.18) avec "eau" à 370 K
+
+solide rect (0.03, 0.17) (0.04, 0.33) "acier" isotherme 1200 K
+solide rect (0.06, 0.17) (0.07, 0.33) "acier" isotherme 1200 K
+solide rect (0.09, 0.17) (0.1, 0.33) "acier" isotherme 1200 K
+solide rect (0.12, 0.17) (0.13, 0.33) "acier" isotherme 1200 K
+solide rect (0.15, 0.17) (0.16, 0.33) "acier" isotherme 1200 K
+remplir rect (0.04, 0.18) (0.06, 0.33) avec "vapeur" à 500 K
+remplir rect (0.07, 0.18) (0.09, 0.33) avec "vapeur" à 500 K
+remplir rect (0.1, 0.18) (0.12, 0.33) avec "vapeur" à 500 K
+remplir rect (0.13, 0.18) (0.15, 0.33) avec "vapeur" à 500 K
+remplir rect (0.16, 0.18) (0.18, 0.33) avec "vapeur" à 500 K
+remplir rect (0.02, 0.18) (0.03, 0.33) avec "vapeur" à 500 K
+remplir rect (0.02, 0.33) (0.18, 0.35) avec "vapeur" à 500 K
+simuler 5 s
+
+vanne rect (0.19, 0.34) (0.20, 0.35) ouverte
+
+simuler 30 s
