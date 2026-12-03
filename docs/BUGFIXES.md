@@ -66,6 +66,15 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 
 ## 2. Défauts corrigés
 
+### Pas refusé : retour au bit près (2026-12-03)
+- **Chaleur du frottement des grains comptée par les essais refusés** → ce relevé cumulé gagnait celle de chaque essai refait, et en
+  prédicteur-correcteur celle du prédicteur (deux fois par pas) ; après une divergence, les itérations de Newton et du frottement
+  affichées étaient celles du dernier essai raté → elles reviennent avec l'état, comme le volume du changement de phase. Un pas
+  refusé à tous ses essais rend l'état au bit près, forces des corps, ressorts des contacts et débits suivis compris, dans les 18
+  scénarios et deux scènes à corps (contacts, corps chaud, vilebrequin dans une flamme)
+  (`a_refused_step_leaves_the_state_exactly_as_it_was`). Le GPU garde son état dans ses tampons et ne pose ces relevés qu'au pas
+  accepté.
+
 ### Tas de poudre sur un bas ouvert : bords ouverts et changements d'état (2026-12-03)
 - **Tas de poudre noire qui diverge dès le lancement dans la fenêtre multiphasique**, pas dans la fenêtre d'expérience : l'écran de
   départ y ouvrait le bas (« Outlet »), et le gaz qui sortait par ce bord au pied du tas accélérait sans fin — 1000 m/s en 18 pas,

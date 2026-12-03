@@ -2257,6 +2257,61 @@ simuler 1 ms
 }
 
 #[test]
+fn a_refused_step_leaves_the_state_exactly_as_it_was() {
+    // pas refusé à chacun de ses essais (dt, puis dt/4 … dt/1024 ; ici toute vitesse dépasse une limite négative) : l'état revient au
+    // bit près, champs non sérialisés compris (forces sur les corps, ressorts des contacts, chaleur du frottement des grains, débits
+    // suivis). Un champ oublié laisse au pas refait une trace du pas raté : le vilebrequin du moteur 4 temps passait en NaN avec les
+    // forces NaN du pas raté. Tous les scénarios, et des scènes avec corps libres en contact, corps chaud, mécanisme dans une flamme
+    let with_bodies = [
+        "départ scénario \"cuve vide\" grille 40 x 30 maille 5 mm
+remplir rect (0, 0) (0.2, 0.08) avec \"eau\" à 20 °C
+corps rect (0.06, 0.0015) (0.14, 0.0215) \"acier\" à 80 °C libre
+corps rect (0.085, 0.03) (0.115, 0.05) \"acier\" libre
+corps disque (0.03, 0.11) rayon 1 cm \"acier\" libre groupe 2 vitesse (0.3, 0)
+",
+        "départ scénario \"Explosion confinée (hydrogène–air)\" grille 30 x 40 maille 5 mm
+remplir partout avec \"air sec (O2 + N2)\" à 20 °C
+vilebrequin (0.075, 0.05) rayon 2 cm bielle 6 cm \"acier\" alésage 4 cm piston 1 cm cylindre chambre 1 cm angle 340 libre rotation 600 tr/min inertie 0.5
+remplir rect (0.055, 0.1) (0.095, 0.15) avec \"hydrogène–air stœchiométrique\" à 20 °C
+allumer disque (0.075, 0.145) rayon 4 mm
+",
+    ];
+    let mut scenes: Vec<(String, MultiphaseSim)> =
+        MpScenario::ALL.iter().map(|&sc| (sc.name().to_string(), build_scenario(sc, 80, 60, 0.02, 9.81))).collect();
+    for (k, text) in with_bodies.iter().enumerate() {
+        scenes.push((format!("scène à corps {k}"), initial_state(&proto(&format!("{text}simuler 1 ms\n")), Path::new(".")).unwrap().0));
+    }
+    let hidden = |s: &MultiphaseSim| {
+        format!(
+            "{:?}",
+            (&s.body_force, &s.body_force_visc, &s.body_contact, &s.body_applied, &s.contact_springs, s.friction_heat.to_bits(), &s.flux_acc)
+        )
+    };
+    let mut gaps = vec![];
+    for (name, mut s) in scenes {
+        for _ in 0..4 {
+            s.step();
+        }
+        assert!(!s.diverged, "{name} : divergé avant l'essai");
+        let (v0, h0, r0, limit) = (serde_json::to_value(&s).unwrap(), hidden(&s), s.rollbacks, s.speed_limit);
+        s.speed_limit = -1.0;
+        s.step();
+        assert!(s.diverged, "{name} : pas accepté");
+        (s.diverged, s.rollbacks, s.speed_limit) = (false, r0, limit);
+        let v1 = serde_json::to_value(&s).unwrap();
+        let mut diff: Vec<String> =
+            v0.as_object().unwrap().iter().filter(|(k, x)| v1.get(k.as_str()) != Some(*x)).map(|(k, _)| k.clone()).collect();
+        if hidden(&s) != h0 {
+            diff.push("forces des corps, contacts, frottement des grains ou débits suivis".into());
+        }
+        if !diff.is_empty() {
+            gaps.push(format!("{name} : {}", diff.join(", ")));
+        }
+    }
+    assert!(gaps.is_empty(), "champs que le retour en arrière ne rend pas :\n{}", gaps.join("\n"));
+}
+
+#[test]
 fn filling_a_cell_under_a_body_leaves_the_body_its_place() {
     // disque fixe posé, puis « remplir partout avec eau » : chaque maille reçoit le fluide de la place que le corps lui laisse
     // (Σ m/ρ = 1 − α_corps) ; avant, une maille à demi couverte était remplie en entier (pic de pression au pas suivant)

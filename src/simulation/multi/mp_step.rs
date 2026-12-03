@@ -80,6 +80,9 @@ struct Snapshot {
     mfx: Vec<f64>, mfy: Vec<f64>, m_tot_old: Vec<f64>, flux_acc: Vec<f64>,
     time: f64, last_dt: f64, last_pressure_iters: usize, step_count: usize,
     dt_phase: f64, pressure_clamped: Vec<bool>,
+    /// relevés du dernier pas (itérations, chaleur du frottement des grains, volume du changement de phase) : un pas refusé ne les
+    /// laisse pas derrière lui (`a_refused_step_leaves_the_state_exactly_as_it_was`)
+    last_newton_iters: usize, last_friction_iters: usize, friction_heat: f64, pc_dvol: Vec<Vec<f64>>,
     /// corps rigides (vide sans corps ; leurs fractions et faces se recalculent depuis leur position) et ressorts de leurs contacts
     bodies: Vec<super::mp_bodies::RigidBody>,
     contact_springs: Vec<super::mp_contacts::ContactSpring>,
@@ -245,6 +248,8 @@ impl MultiphaseSim {
             mfx: self.mfx.clone(), mfy: self.mfy.clone(), m_tot_old: self.m_tot_old.clone(), flux_acc: self.flux_acc.clone(),
             time: self.time, last_dt: self.last_dt, last_pressure_iters: self.last_pressure_iters, step_count: self.step_count,
             dt_phase: self.dt_phase, pressure_clamped: self.pressure_clamped.clone(),
+            last_newton_iters: self.last_newton_iters, last_friction_iters: self.last_friction_iters, friction_heat: self.friction_heat,
+            pc_dvol: self.pc_dvol.clone(),
             bodies: self.bodies.clone(),
             contact_springs: self.contact_springs.clone(),
             mechanisms: self.mechanisms.clone(),
@@ -266,6 +271,8 @@ impl MultiphaseSim {
         self.mfx.clone_from(&s.mfx); self.mfy.clone_from(&s.mfy); self.m_tot_old.clone_from(&s.m_tot_old); self.flux_acc.clone_from(&s.flux_acc);
         self.time = s.time; self.last_dt = s.last_dt; self.last_pressure_iters = s.last_pressure_iters; self.step_count = s.step_count;
         self.dt_phase = s.dt_phase; self.pressure_clamped.clone_from(&s.pressure_clamped);
+        self.last_newton_iters = s.last_newton_iters; self.last_friction_iters = s.last_friction_iters; self.friction_heat = s.friction_heat;
+        self.pc_dvol.clone_from(&s.pc_dvol);
         if self.has_bodies() || !s.bodies.is_empty() {
             // fractions et faces : fonction exacte de la position des corps
             self.bodies.clone_from(&s.bodies);
