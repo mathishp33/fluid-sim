@@ -66,6 +66,27 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 
 ## 2. Défauts corrigés
 
+### Corps : poches de mailles vides, traces des mailles couvertes (2026-12-03)
+- **Poche de mailles presque vides au bord d'un corps en mouvement** → seule une voisine remplissait une maille dont le fluide
+  n'occupe plus la moitié de sa place ; au fond d'une poche, presque vide elle aussi, elle ne lui donnait presque rien (moteur
+  4 temps : 48 000 sous-pas de conduction demandés) → la remplit la maille du côté du fluide la plus proche qui soit remplie au
+  moins à moitié, de proche en proche à travers la poche ; une donneuse cède au plus la moitié de son fluide, partagée au prorata
+  du manque et comptée aux débits de chaque face du chemin (`a_pocket_of_nearly_empty_cells_beside_a_moving_body_is_refilled` :
+  maille du fond remplie à 0.36 de sa place, 2e-9 avant).
+- **Pas refusés, trace d'une maille couverte sous zéro kelvin** (moteur 4 temps : −31 K à 0.012 s) → chaque corps échangeait sa
+  chaleur avec les mailles qu'il borde à partir de leur température du début du pas : une trace que bordent le vilebrequin et sa
+  bielle, de capacité quasi nulle, était tirée deux fois jusqu'à l'acier (577 K → −31 K) → chaque corps part de la température que
+  lui laissent les précédents (`a_trace_between_two_bodies_takes_their_temperature_without_overshooting` : 600 K → 300.02 K,
+  0.06 K avant).
+- **Trace à 2316 K après le transport** (même moteur, 0.088 s ; l'échange avec l'acier la passait ensuite sous zéro) → le
+  balayage reconstruit à la face (ordre 2) la température et la composition du fluide qui part ; une maille presque couverte que
+  le balayage vide à 99.9 % gardait l'écart, quelques kelvins, multiplié par mille → une maille qu'un corps couvre en partie et
+  que le balayage vide de plus de moitié envoie son fluide à sa température et à sa composition ; sans corps, rien ne change
+  (`a_cell_drained_by_the_transport_keeps_its_temperature` : 350 K gardés, 22 828 K avant).
+- Moteur 4 temps sur 5 s (relevé `stats`) : 12 pas refaits → 7, tous à l'ouverture de la lumière d'échappement (jet de 15 m/s
+  au-delà du nombre de Courant d'un pas choisi lumière fermée, repris à dt/4) ; allumé à chaque cycle, 6 → 6, tous à la lumière
+  (avant : deux traces). Les poches n'en causaient aucun.
+
 ### Pas refusé : retour au bit près (2026-12-03)
 - **Chaleur du frottement des grains comptée par les essais refusés** → ce relevé cumulé gagnait celle de chaque essai refait, et en
   prédicteur-correcteur celle du prédicteur (deux fois par pas) ; après une divergence, les itérations de Newton et du frottement

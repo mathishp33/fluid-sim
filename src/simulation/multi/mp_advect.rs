@@ -192,6 +192,29 @@ impl MultiphaseSim {
                 }
             });
         }
+        // donneuse que le balayage vide de plus de moitié (maille qu'un corps couvre en partie : sa bande sortante dépasse la moitié de
+        // son fluide) : son fluide part à SA température et à SA composition. Reconstruites à la face, elles différaient de quelques
+        // kelvins de celles de la maille, et cet écart, porté par les 99.9 % du fluide qui partent, revenait au reste multiplié par
+        // mille (trace d'une maille que recouvre la bielle d'un moteur à vilebrequin à 2316 K au lieu de 292 K, que l'échange avec
+        // l'acier faisait ensuite passer sous zéro). Sans corps : inchangé.
+        let drained: Vec<bool> = if self.has_bodies() && self.body_frac.len() == n {
+            let (this, aw) = (&*self, &*aw);
+            collect(n, MIN_LIGHT, |c| {
+                if this.body_frac[c] <= 0.0 || this.is_solid(c) {
+                    return false;
+                }
+                let (i, j) = (c % nx, c / nx);
+                let (ul, uh) = if dir == 0 {
+                    (this.u[this.uidx(i, j)], this.u[this.uidx(i + 1, j)])
+                } else {
+                    (this.v[this.vidx(i, j)], this.v[this.vidx(i, j + 1)])
+                };
+                let band = ((-ul).max(0.0) * dt / this.dx).min(1.0) + (uh.max(0.0) * dt / this.dx).min(1.0);
+                band > 0.5 * (0..np).map(|k| aw[k][c].max(0.0)).sum::<f64>()
+            })
+        } else {
+            vec![]
+        };
         // 2. flux géométriques par face (lus sur l'état d'avant le balayage)
         let (fi, fj) = if dir == 0 { (nx + 1, ny) } else { (nx, ny + 1) };
         let nf = fi * fj;
@@ -214,7 +237,7 @@ impl MultiphaseSim {
             let ffp = SyncPtr(ff.as_mut_ptr());
             let (dop, rcp, igp) = (SyncPtr(donor.as_mut_ptr()), SyncPtr(recv.as_mut_ptr()), SyncPtr(inflow_ghost.as_mut_ptr()));
             let (gtp, ftp, fgp) = (SyncPtr(ghost_t.as_mut_ptr()), SyncPtr(face_t.as_mut_ptr()), SyncPtr(face_g.as_mut_ptr()));
-            let (an, ag, agn, plic, t_old, groups, disp, nd) = (&an, &ag, &agn, &plic, &t_old, &groups, &disp, &nd);
+            let (an, ag, agn, plic, t_old, groups, disp, nd, drained) = (&an, &ag, &agn, &plic, &t_old, &groups, &disp, &nd, &drained);
             let this = &*self;
             for_rows(fj, fi, MIN_HEAVY, |fj_| {
                 let mut spare = [0.0f64; MAX_PHASES];
@@ -318,7 +341,7 @@ impl MultiphaseSim {
                             // reconstruction MUSCL (ordre 2, TVD) de la composition d'un groupe miscible et de la température, hors interfaces :
                             // sans elle la diffusion numérique du schéma décentré (≈ u·dx/2) dépasse la diffusion moléculaire des mélanges
                             let smooth = match (up, rc) {
-                                (Some(uc), Some(rcv)) => {
+                                (Some(uc), Some(rcv)) if !drained.get(dc).copied().unwrap_or(false) => {
                                     let gd = single(dc);
                                     if gd.is_some() && single(uc) == gd && single(rcv) == gd { Some((uc, rcv, gd.unwrap())) } else { None }
                                 }

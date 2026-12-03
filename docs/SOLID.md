@@ -346,7 +346,9 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
   k_h moyenne harmonique des conductivités du corps et du fluide (une demi-maille de chaque côté : la même qu'entre une maille
   solide et sa voisine fluide), partagée entre les groupes de fluide de la maille au prorata de leur volume. Résolu implicitement,
   corps et mailles ensemble, en forme close : la trace de fluide d'une maille presque couverte prend la température du corps sans
-  sous-pas, et l'énergie que cède le corps est exactement celle que reçoit le fluide.
+  sous-pas, et l'énergie que cède le corps est exactement celle que reçoit le fluide. Les corps échangent l'un après l'autre : une
+  maille que bordent plusieurs corps (pièces d'un mécanisme qui se chevauchent) part, pour chacun, de la température que lui ont
+  laissée les précédents.
 - Plus tard : un champ de température attaché au corps (une grille dans son repère) et la conduction interne.
 
 ### 6.5 Avec le reste
@@ -723,9 +725,11 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
 - **NaN dans tout le domaine vers 0.4 s.** Une pièce découvre une maille qu'une autre couvrait sans qu'une face y porte de fluide
   (`unseen` < 0) : 4e-11 de fluide pour 8e-3 de place. Sa capacité quasi nulle derrière des faces ouvertes demandait 890 000
   sous-pas de conduction explicite, bornés à 2000. Deux parades :
-  - `carry_fluid` : une maille dont le fluide n'occupe plus la moitié de sa place reçoit de quoi la remplir de sa voisine du côté
-    du fluide (au plus la moitié du fluide de celle-ci) ; l'écart de place passe à la voisine (fermeture et travail : c'est son
-    gaz qui se détend) ;
+  - `carry_fluid` : une maille dont le fluide n'occupe plus la moitié de sa place reçoit de quoi la remplir de la maille du côté
+    du fluide la plus proche qui soit remplie au moins à moitié — une voisine, ou, au fond d'une poche de telles mailles, la
+    première atteinte de proche en proche à travers la poche. Une donneuse cède au plus la moitié de son fluide, partagée entre
+    les mailles qu'elle remplit au prorata de leur manque ; le fluide compte aux débits de chaque face du chemin, et l'écart de
+    place passe à la donneuse (fermeture et travail : c'est son gaz qui se détend) ;
   - `conduct` (mp_thermo.rs) : au plafond de 2000 sous-pas, les liens des nœuds plus raides que ne le permet le sous-pas sont
     ralentis au rapport k α / C qu'il permet (un lien, au plus lent de ses deux nœuds : la chaleur échangée reste la même des
     deux côtés). Sous le plafond, rien ne change.
@@ -738,6 +742,23 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   2500 sans vilebrequin). Essais : `an_emptied_covered_cell_does_not_stop_the_clock`,
   `a_half_empty_cell_beside_a_moving_body_is_refilled`, `a_nearly_empty_cell_does_not_blow_up_the_conduction`,
   `a_rejected_step_gives_back_the_forces_on_the_crank`.
+- **Pas refaits** (relevé `stats` sur une copie, même jour) : 12 sur 12 073. Trois traces de mailles couvertes passées sous 50 K,
+  par deux chemins :
+  - deux pièces (vilebrequin et bielle) échangeaient leur chaleur avec la même trace, chacune à partir de sa température du début
+    du pas, et la tiraient deux fois jusqu'à l'acier (`exchange_body_heat` : chaque corps part maintenant de la température que lui
+    laissent les précédents) ;
+  - le transport qui vidait une maille presque couverte à 99.9 % y laissait l'écart entre la température reconstruite à la face
+    (ordre 2) et celle de la maille, multiplié par mille : trace à 2316 K, que l'échange avec l'acier passait sous zéro
+    (`plic_sweep` : une maille qu'un corps couvre en partie et que le balayage vide de plus de moitié envoie son fluide à sa
+    température et à sa composition).
+
+  Les neuf autres, et les sept qui restent, viennent de l'ouverture de la lumière d'échappement : un jet de 15 m/s, au-delà du
+  nombre de Courant d'un pas choisi lumière fermée, repris à dt/4. Allumé à chaque cycle (`soit temps_moteur = 5` à la fin de
+  l'admission), le moteur en refait 6 sur 22 055, tous à la lumière (avant : deux traces sur 6). Les poches de mailles presque
+  vides n'en causaient aucun ; elles sont maintenant remplies de proche en proche (`carry_fluid`, plus haut). Essais :
+  `a_pocket_of_nearly_empty_cells_beside_a_moving_body_is_refilled`,
+  `a_trace_between_two_bodies_takes_their_temperature_without_overshooting`,
+  `a_cell_drained_by_the_transport_keeps_its_temperature`.
 
 ## 9. Choix (validés le 2026-11-24)
 

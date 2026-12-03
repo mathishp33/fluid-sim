@@ -1910,56 +1910,119 @@ impl super::multiphase::MultiphaseSim {
         }
         // maille dont le fluide n'occupe plus la moitié de sa place : un corps lui en a rendu sans qu'une face y porte de fluide (la
         // pièce d'un mécanisme qui découvre une maille qu'une autre couvrait, `unseen` < 0), ou ses donneuses n'avaient que leur trace.
-        // Elle reçoit de quoi la remplir de la voisine du côté du fluide (au plus la moitié du fluide de celle-ci), et l'écart de place
-        // passe à la voisine (`unseen` : fermeture et travail de pression — c'est son fluide qui se détend). Sans cela, la projection ne
-        // la remplissait qu'en fin de pas, après la conduction explicite : dans un moteur à vilebrequin, une maille rouverte avec 4e-11
-        // de fluide pour 8e-3 de place (capacité quasi nulle derrière des faces ouvertes) demandait 890 000 sous-pas de conduction,
-        // bornés à 2000, et rendait des NaN dans tout le domaine ; une maille ainsi vidée puis recouverte perdait sa trace
-        let fill: Vec<usize> = (0..nx * ny).filter(|&c| !self.is_solid(c) && !self.pinned(c) && (self.body_frac[c] > 0.0 || old[c] > 0.0)).collect();
-        for c in fill {
-            let room = 1.0 - self.body_volume(c);
-            let vc = self.cell_volume(c, self.p[c]) - self.body_volume(c);
-            if !(vc < 0.5 * room) {
-                continue;
-            }
-            let (i, j) = (c % nx, c / nx);
+        // Elle reçoit de quoi la remplir de la maille du côté du fluide la plus proche qui soit remplie au moins à moitié : une
+        // voisine, ou, au fond d'une poche de telles mailles, la première atteinte de proche en proche à travers la poche. Une
+        // donneuse cède au plus la moitié de son fluide, partagée entre les mailles qu'elle remplit au prorata de leur manque ; le
+        // fluide compte aux débits de chaque face du chemin, et l'écart de place passe à la donneuse (`unseen` : fermeture et travail
+        // de pression — c'est son fluide qui se détend). Sans cela, la projection ne la remplissait qu'en fin de pas, après la
+        // conduction explicite : dans un moteur à vilebrequin, une maille rouverte avec 4e-11 de fluide pour 8e-3 de place (capacité
+        // quasi nulle derrière des faces ouvertes) demandait 890 000 sous-pas de conduction, bornés à 2000, et rendait des NaN dans
+        // tout le domaine ; au fond d'une poche, que sa voisine presque vide ne remplissait pas, 48 000. Une maille ainsi vidée puis
+        // recouverte perdait sa trace
+        let n = nx * ny;
+        let fluid_vol = |c: usize| self.cell_volume(c, self.p[c]) - self.body_volume(c);
+        let needy: Vec<usize> = (0..n)
+            .filter(|&c| {
+                !self.is_solid(c)
+                    && !self.pinned(c)
+                    && (self.body_frac[c] > 0.0 || old[c] > 0.0)
+                    && fluid_vol(c) < 0.5 * (1.0 - self.body_volume(c))
+            })
+            .collect();
+        if !needy.is_empty() {
+            const NONE: usize = usize::MAX;
             let fluid_side = |m: usize| !self.is_solid(m) && !self.pinned(m) && !self.body_trace(m);
-            let n = self.push_target(c).filter(|&m| fluid_side(m)).or_else(|| {
+            let rich = |m: usize| fluid_side(m) && fluid_vol(m) >= 0.5 * (1.0 - self.body_volume(m));
+            let neighbours = |c: usize| {
+                let (i, j) = (c % nx, c / nx);
                 [(i + 1, j), (i.wrapping_sub(1), j), (i, j + 1), (i, j.wrapping_sub(1))]
                     .into_iter()
                     .filter(|&(ii, jj)| ii < nx && jj < ny)
-                    .map(|(ii, jj)| jj * nx + ii)
-                    .filter(|&m| fluid_side(m))
-                    .min_by(|&a, &b| self.body_frac[a].total_cmp(&self.body_frac[b]))
-            });
-            let Some(n) = n else { continue };
-            let vn = self.cell_volume(n, self.p[n]) - self.body_volume(n);
-            if !(vn > 0.0) {
-                continue;
+                    .map(move |(ii, jj)| jj * nx + ii)
+            };
+            let mut is_needy = vec![false; n];
+            for &c in &needy {
+                is_needy[c] = true;
             }
-            let q = ((room - vc) / vn).min(0.5);
-            for kk in 0..np {
-                let m = self.mass[kk][n] * q;
-                let a = self.alpha[kk][n];
-                self.mass[kk][n] -= m;
-                self.mass[kk][c] += m;
-                self.count_transfer(kk, n, c, q * a, m);
+            // donneuse de chaque maille, et voisine d'où lui vient son fluide
+            let (mut root, mut parent) = (vec![NONE; n], vec![NONE; n]);
+            // une voisine donneuse : celle du côté opposé aux corps, sinon la moins couverte
+            let mut layer: Vec<usize> = vec![];
+            for &c in &needy {
+                let d = self.push_target(c).filter(|&m| rich(m)).or_else(|| {
+                    neighbours(c).filter(|&m| rich(m)).min_by(|&a, &b| self.body_frac[a].total_cmp(&self.body_frac[b]))
+                });
+                if let Some(d) = d {
+                    (root[c], parent[c]) = (d, d);
+                    layer.push(c);
+                }
             }
-            for g in 0..ng {
-                let e = self.eg[g][n] * q;
-                self.eg[g][n] -= e;
-                self.eg[g][c] += e;
+            // au fond d'une poche : de proche en proche, par des mailles de la poche du côté du fluide
+            while !layer.is_empty() {
+                let mut next = vec![];
+                for &p in &layer {
+                    if !fluid_side(p) {
+                        continue;
+                    }
+                    for m in neighbours(p) {
+                        if is_needy[m] && root[m] == NONE {
+                            (root[m], parent[m]) = (root[p], p);
+                            next.push(m);
+                        }
+                    }
+                }
+                layer = next;
             }
-            let e = self.e[n] * q;
-            self.e[n] -= e;
-            self.e[c] += e;
-            let got = q * vn;
-            // (son reste de fluide, négligeable, prend la pression de la voisine : celle d'une maille couverte n'était pas résolue)
-            if vc < got {
-                self.p[c] = self.p[n];
+            // manque de chaque maille ; une donneuse en cède au plus la moitié de son fluide
+            let mut demand = vec![0.0; n];
+            for &c in &needy {
+                if root[c] != NONE {
+                    demand[root[c]] += 1.0 - self.body_volume(c) - fluid_vol(c);
+                }
             }
-            unseen[c] += got;
-            unseen[n] -= got;
+            let plan: Vec<(usize, usize, f64)> = needy
+                .iter()
+                .filter(|&&c| root[c] != NONE)
+                .map(|&c| {
+                    let s = root[c];
+                    let need = 1.0 - self.body_volume(c) - fluid_vol(c);
+                    (c, s, need * (0.5 * fluid_vol(s) / demand[s]).min(1.0))
+                })
+                .collect();
+            for (c, s, got) in plan {
+                // (part du fluide qui reste à la donneuse : ses cessions précédentes l'ont réduit d'autant)
+                let vc = self.cell_volume(c, self.p[c]) - self.body_volume(c);
+                let vs = self.cell_volume(s, self.p[s]) - self.body_volume(s);
+                if !(got > 0.0 && vs > 0.0) {
+                    continue;
+                }
+                let q = (got / vs).min(1.0);
+                for kk in 0..np {
+                    let m = self.mass[kk][s] * q;
+                    let a = self.alpha[kk][s];
+                    self.mass[kk][s] -= m;
+                    self.mass[kk][c] += m;
+                    let mut b = c;
+                    while b != s {
+                        self.count_transfer(kk, parent[b], b, q * a, m);
+                        b = parent[b];
+                    }
+                }
+                for g in 0..ng {
+                    let e = self.eg[g][s] * q;
+                    self.eg[g][s] -= e;
+                    self.eg[g][c] += e;
+                }
+                let e = self.e[s] * q;
+                self.e[s] -= e;
+                self.e[c] += e;
+                // (son reste de fluide, négligeable, prend la pression de la donneuse : celle d'une maille couverte n'était pas résolue)
+                if vc < got {
+                    self.p[c] = self.p[s];
+                }
+                unseen[c] += got;
+                unseen[s] -= got;
+            }
         }
         self.refresh();
         Some((cu, cv, unseen))
@@ -3110,6 +3173,76 @@ mod tests {
         assert!(!s.diverged && s.state_is_sane());
         assert!(cell_mass(&s) > 0.5 * witness, "masse de la maille {} pour {witness}", cell_mass(&s));
         assert!((m1 / m0 - 1.0).abs() < 1e-9, "masse {m0} → {m1}");
+    }
+
+    /// Poche de mailles presque vides le long d'un corps en mouvement (une maille à moitié couverte et toutes ses voisines du côté
+    /// du fluide, dont deux au moins en partie couvertes, vidées ici à la main) : dès que le corps bouge, la maille du fond, dont
+    /// aucune voisine n'a de quoi la remplir, reçoit le fluide de la maille pleine la plus proche, à travers la poche. (Seule une
+    /// voisine la remplissait : presque vide elle aussi, elle ne lui donnait presque rien, et la projection ne la remplissait
+    /// qu'après la conduction explicite — dans le moteur à vilebrequin, la capacité quasi nulle d'une telle maille demandait à la
+    /// conduction 48 000 sous-pas.) Les voisines que le corps ne touche pas sont laissées à la projection
+    #[test]
+    fn a_pocket_of_nearly_empty_cells_beside_a_moving_body_is_refilled() {
+        let mut s = moving_disc_in_air(3);
+        let nx = s.nx;
+        let near = |s: &crate::simulation::multi::multiphase::MultiphaseSim, c: usize| -> Vec<usize> {
+            [c - 1, c + 1, c - nx, c + nx].into_iter().filter(|&m| !s.is_solid(m) && !s.body_trace(m)).collect()
+        };
+        let c = (0..s.nx * s.ny)
+            .find(|&c| {
+                !s.is_solid(c)
+                    && s.body_frac[c] > 0.3
+                    && s.body_frac[c] < 0.7
+                    && near(&s, c).iter().filter(|&&m| s.body_frac[m] > 0.0).count() >= 2
+            })
+            .unwrap();
+        let pocket: Vec<usize> = std::iter::once(c).chain(near(&s, c)).collect();
+        for &m in &pocket {
+            drain(&mut s, m, 1e-9);
+        }
+        let (m0, e0) = (s.total_mass_all(), s.e.iter().sum::<f64>());
+        let (t, dt) = (s.time, s.last_dt);
+        s.move_bodies(t, t + dt);
+        let (m1, e1) = (s.total_mass_all(), s.e.iter().sum::<f64>());
+        // place que le fluide remplit à sa pression, dans chaque maille de la poche
+        let fill: Vec<f64> =
+            pocket.iter().map(|&m| (s.cell_volume(m, s.p[m]) - s.body_volume(m)) / (1.0 - s.body_volume(m))).collect();
+        eprintln!(
+            "poche {:?} (couvertes à {:?}) : remplies à {fill:?}",
+            pocket.iter().map(|&m| (m % nx, m / nx)).collect::<Vec<_>>(),
+            pocket.iter().map(|&m| s.body_frac[m]).collect::<Vec<_>>()
+        );
+        assert!(pocket.iter().zip(&fill).all(|(&m, &f)| s.body_frac[m] == 0.0 || f > 0.25), "poche mal remplie : {fill:?}");
+        assert!((m1 / m0 - 1.0).abs() < 1e-13 && (e1 / e0 - 1.0).abs() < 1e-13, "masse {m0} → {m1}, énergie {e0} → {e1}");
+    }
+
+    /// Maille couverte à 99 % par un corps, entre de l'air à 300 K dessous et à 400 K dessus, que le transport vide par le bas : ce
+    /// qui reste garde sa température (350 K). Reconstruite à la face (ordre 2, 327.5 K), celle du fluide qui part différait de la
+    /// sienne, et l'écart, porté par les 99.9 % du fluide qui partent, revenait au reste multiplié par mille (trace d'une maille que
+    /// recouvre la bielle du moteur 4 temps à 2316 K au lieu de 292 K, que l'échange avec l'acier faisait passer sous zéro)
+    #[test]
+    fn a_cell_drained_by_the_transport_keeps_its_temperature() {
+        let mut s = scene(
+            "départ scénario \"cuve vide\" grille 10 x 10 maille 1 cm gravité 0
+             remplir rect (0, 0) (0.1, 0.05) avec \"air\" à 300 K
+             remplir rect (0, 0.05) (0.1, 0.06) avec \"air\" à 350 K
+             remplir rect (0, 0.06) (0.1, 0.1) avec \"air\" à 400 K
+             corps rect (0.02, 0.0501) (0.08, 0.08) \"acier\" à 350 K
+",
+        );
+        let c = s.idx(4, 5);
+        assert!(s.body_frac[c] > 0.98 && s.body_frac[c] < 0.995 && (s.temp[c] - 350.0).abs() < 0.5, "{} {}", s.body_frac[c], s.temp[c]);
+        let mass = |s: &crate::simulation::multi::multiphase::MultiphaseSim| (0..s.mass.len()).map(|k| s.mass[k][c]).sum::<f64>();
+        s.u.iter_mut().for_each(|x| *x = 0.0);
+        s.v.iter_mut().for_each(|x| *x = 0.0);
+        let f = s.vidx(4, 5);
+        s.v[f] = -1.0;
+        let m0 = mass(&s);
+        s.advect_mass_energy(1e-3);
+        let (m1, t1) = (mass(&s), s.temp[c]);
+        eprintln!("maille vidée par le transport : masse ×{:.2e}, {t1:.2} K (avant 350 K)", m1 / m0);
+        assert!(m1 < 0.01 * m0, "maille pas vidée : masse ×{}", m1 / m0);
+        assert!((t1 - 350.0).abs() < 1.0, "reste à {t1} K");
     }
 
     /// Maille entièrement couverte vidée de sa trace (masse volumique nulle) : le pas reste fini. La borne de viscosité près des corps

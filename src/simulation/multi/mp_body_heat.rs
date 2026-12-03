@@ -12,7 +12,10 @@ impl MultiphaseSim {
     /// voisine fluide (`conduct`). Elle est partagée entre les groupes de fluide de la maille au prorata de leur part du volume ouvert.
     /// Implicite (Euler arrière, corps et mailles ensemble, forme close) : la trace de fluide d'une maille presque couverte, de capacité
     /// quasi nulle, prend la température du corps sans sous-pas ni instabilité ; l'énergie que cède le corps est exactement celle que
-    /// reçoit le fluide.
+    /// reçoit le fluide. Les corps échangent l'un après l'autre : une maille que borde plus d'un corps (pièces d'un mécanisme qui se
+    /// chevauchent) échange avec chacun à partir de sa température après les précédents. (Avec celle du début du pas, chaque corps la
+    /// tirait à lui tout entière : la trace d'une maille couverte par un vilebrequin et sa bielle passait de 577 K à −31 K contre de
+    /// l'acier à 300 K, et le pas était refusé.)
     pub(crate) fn exchange_body_heat(&mut self, dt: f64) {
         if !self.conduction || !(dt > 0.0) || !self.has_bodies() {
             return;
@@ -22,6 +25,8 @@ impl MultiphaseSim {
         let ng = self.groups.len();
         let harm = |a: f64, b: f64| if a + b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 };
         let mut touched = vec![false; nx * ny];
+        // température des nœuds (maille, groupe) après l'échange avec les corps déjà traités
+        let mut t_now: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
         for k in 0..self.bodies.len() {
             let (kb, cap_b, tb, poly) = {
                 let b = &self.bodies[k];
@@ -54,7 +59,7 @@ impl MultiphaseSim {
                     if self.group_mass(g, c) <= 0.0 {
                         continue;
                     }
-                    let t = self.tg[g][c];
+                    let t = t_now.get(&(c, g)).copied().unwrap_or(self.tg[g][c]);
                     let gc = l * (self.group_alpha(g, c) / open) * harm(kb, self.group_k(g, c)) / dx;
                     let cc = self.group_cap_at(g, c, t) * dx2;
                     if gc > 0.0 && cc > 0.0 {
@@ -76,6 +81,7 @@ impl MultiphaseSim {
             for &(c, g, gc, cc, t) in &nodes {
                 let w = dt * gc / (1.0 + gc * dt / cc);
                 self.eg[g][c] += w * (tb1 - t) / dx2;
+                t_now.insert((c, g), t + w * (tb1 - t) / cc);
                 touched[c] = true;
             }
             self.bodies[k].temp = tb1;
@@ -145,6 +151,29 @@ mod tests {
         assert!(tb < 0.9 * 60.0, "le corps ne refroidit pas : {tb} K");
         assert!(worst < 0.05, "le corps et le bloc ne refroidissent pas ensemble : écart {worst}");
         assert!((de / dh).abs() < 1e-3, "énergie : {de} J/m pour {dh} cédés");
+    }
+
+    #[test]
+    fn a_trace_between_two_bodies_takes_their_temperature_without_overshooting() {
+        // Deux corps d'acier à 300 K qui se chevauchent au milieu d'une colonne de mailles (groupes de contact différents) : ces
+        // mailles sont entièrement couvertes, et les deux bords les traversent. Leur trace de fluide, à 600 K, a une capacité quasi
+        // nulle : sur un long pas, l'échange avec chaque corps l'amène à leur température, pas au-delà. (Chaque corps échangeait à
+        // partir de la température du début du pas et la tirait à lui tout entière : 600 − 2 × 300 K)
+        let mut s = scene(
+            "départ scénario \"cuve vide\" grille 10 x 10 maille 1 cm gravité 0
+             remplir partout avec \"air\" à 600 K
+             corps rect (0.03, 0.03) (0.0455, 0.07) \"acier\" à 300 K
+             corps rect (0.0445, 0.03) (0.06, 0.07) \"acier\" à 300 K groupe 2
+",
+        );
+        let c = s.idx(4, 5);
+        assert!(s.body_trace(c) && s.temp[c] > 590.0, "maille couverte à {}, à {} K", s.body_frac[c], s.temp[c]);
+        let e0 = total_energy(&s);
+        s.exchange_body_heat(1.0);
+        let (t, de) = (s.temp[c], total_energy(&s) - e0);
+        eprintln!("trace entre deux corps à 300 K : 600 K → {t:.2} K ; énergie à {:.1e} près", (de / e0).abs());
+        assert!(t > 299.0 && t < 600.0, "trace à {t} K");
+        assert!((de / e0).abs() < 1e-12, "énergie : {de} J/m sur {e0}");
     }
 
     #[test]
