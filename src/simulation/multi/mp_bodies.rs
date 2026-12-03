@@ -1588,6 +1588,10 @@ impl super::multiphase::MultiphaseSim {
         if g[0].abs() + g[1].abs() < 1e-12 {
             return None;
         }
+        // (deux directions à égalité aux arrondis près — bord à 45°, sur la diagonale d'un disque centré sur un nœud — : la première
+        // de la liste l'emporte, de chaque côté. Sans tolérance, l'arrondi des fractions départageait une maille et sa symétrique
+        // différemment, et un disque qui sédimente au milieu d'une cuve, poussé de biais dès le premier pas, tournait et dérivait)
+        let tol = 1e-9 * (g[0].abs() + g[1].abs());
         let mut best: Option<(usize, f64)> = None;
         for (di, dj) in [(1isize, 0isize), (-1, 0), (0, 1), (0, -1)] {
             let (ii, jj) = (i + di, j + dj);
@@ -1599,7 +1603,7 @@ impl super::multiphase::MultiphaseSim {
                 continue;
             }
             let score = g[0] * di as f64 + g[1] * dj as f64;
-            if score > 0.0 && best.map_or(true, |(_, s)| score > s) {
+            if score > 0.0 && best.map_or(true, |(_, s)| score > s + tol) {
                 best = Some((n, score));
             }
         }
@@ -3469,11 +3473,13 @@ mod tests {
     }
 
     /// Accélération au départ d'un disque lâché dans l'eau au repos : g (ρ_c − ρ_e) / (ρ_c + C_a ρ_e), masse ajoutée d'un cylindre
-    /// C_a = 1. Diagnostic : `cargo test --release added_mass -- --ignored --nocapture`
+    /// C_a = 1, relevée pas à pas d'après la force du fluide et l'accélération du pas. Elle croît d'un pas à l'autre au même rythme
+    /// quel que soit le pas : le non-glissement étalé sur une maille entraîne peu à peu le fluide des faces partiellement couvertes
+    /// (SOLID.md § 8). Diagnostic : `cargo test --release added_mass -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn added_mass_of_a_disc_diag() {
-        for (cells, rho_b, dtm) in [(10usize, 2000.0, 1.0), (10, 2000.0, 1e-3), (10, 2000.0, 2.5e-4), (10, 500.0, 2.5e-4), (20, 2000.0, 2.5e-4)] {
+        for (cells, rho_b, dtm) in [(10usize, 2000.0, 2.5e-4), (10, 2000.0, 1e-3), (10, 2000.0, 1.0), (10, 500.0, 2.5e-4), (20, 2000.0, 2.5e-4)] {
             let dx = 0.02 / cells as f64;
             let n = 15 * cells;
             let mut s = scene(&format!(
@@ -3484,31 +3490,33 @@ mod tests {
             // (aucune interface : pas de borne capillaire)
             s.surface_tension = false;
             s.dt_max = s.dt_max.min(dtm);
+            // (le fluide d'abord seul : la colonne d'eau compressible se met en équilibre au premier pas, ce qui poussait le disque
+            // d'un à-coup sur deux pas aux petits pas — C_a 0.51 puis 1.46 à 0.25 ms)
+            for _ in 0..10 {
+                s.step();
+            }
             let rho_w = s.rho_mix[5];
             let mut b = RigidBody::new(Shape::Disc { r: 0.01 }, 0, [0.5 * n as f64 * dx + 0.3 * dx, 0.5 * n as f64 * dx + 0.2 * dx], 293.15);
             b.rho = Some(rho_b);
             s.add_body(b).unwrap();
             let area = PI * 1e-4;
-            let mut first = (0.0, 0.0);
             let mut line = String::new();
-            for k in 0..6 {
+            let mut v0 = 0.0;
+            for k in 1..=40 {
                 let dt = s.step();
                 let v = s.bodies[0].vel[1];
-                if k == 0 {
-                    first = (s.time, v);
-                    line += &format!("1er pas : a {:.4}, F {:.5} ; ", v / dt, s.body_force[0][1]);
+                let a = (v - v0) / dt;
+                v0 = v;
+                // masse ajoutée apparente d'après la force du fluide : F = ρ_e g A − m_a a, en unités de ρ_e A
+                let ca = (s.body_force[0][1] - rho_w * 9.81 * area) / (-a) / (rho_w * area);
+                if [1, 2, 4, 8, 16, 40].contains(&k) {
+                    line += &format!(" {k} : {ca:.3} ;");
                 }
             }
-            let a = (s.bodies[0].vel[1] - first.1) / (s.time - first.0);
-            let a_th = -9.81 * (rho_b - rho_w) / (rho_b + rho_w);
-            // masse ajoutée apparente d'après la force du fluide : F = ρ_e g A − m_a a, en unités de ρ_e A
-            let fy = s.body_force[0][1];
-            let ca = (fy - rho_w * 9.81 * area) / (-a) / (rho_w * area);
             eprintln!(
-                "disque lâché ({cells} mailles par diamètre, ρ {rho_b}, pas max {dtm}) : accélération {a:.4} m/s² (attendue {a_th:.4}) ; force {fy:.5} N/m (poussée {:.5}) → C_a {ca:.3} ; {line}dt {:.2e}, {} it. de pression",
-                rho_w * 9.81 * area,
-                s.last_dt,
-                s.last_pressure_iters
+                "disque lâché ({cells} mailles par diamètre, ρ {rho_b}, pas max {dtm}) : C_a au pas{line} puis {:.3} m/s, dt {:.2e}",
+                s.bodies[0].vel[1].abs(),
+                s.last_dt
             );
         }
     }

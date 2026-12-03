@@ -42,11 +42,11 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 - **Convection naturelle sous-résolue autour d'un corps** à 10 mailles par diamètre : échange thermique 3 à 6 fois trop faible
   (h ≈ 250 W/(m²·K) pour ≈ 1400).
 - **Traînée d'un corps à 10 mailles par diamètre** : un disque fixe traîne 8 % trop peu à Re 20 (non-glissement étalé sur une
-  maille), un disque tiré autant (1.93 pour 1.89, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 7 % trop vite,
-  et dérive de 1.1 mm sur 28 cm en tournant à 0.25 rad/s (cause à trouver).
-- **Masse ajoutée apparente trop forte quand le pas change** : la projection prévoit la place que les corps balaieront au pas
-  suivant avec le pas courant — 1.16 au démarrage d'un disque lâché dont le pas grandit, 1.42 au premier pas d'un mouvement imposé
-  (1 attendu ; 0.97 à 1.08 ensuite).
+  maille), un disque tiré autant (1.93 pour 1.89, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 6 % trop vite.
+- **Masse ajoutée apparente qui croît d'un pas à l'autre** : le non-glissement étalé sur une maille ramène à chaque pas le fluide
+  des faces partiellement couvertes vers la vitesse du corps, d'une part 1 − A, quels que soient le pas et la viscosité — disque
+  lâché dans l'eau : C_a 0.91 au premier pas, 1.08 au 8e, 1.15 au 40e (1 attendu ; SOLID.md § 8). 1.42 au premier pas d'un
+  mouvement imposé qui part du repos : le débit du fluide prend d'un coup le demi-pas d'avance qu'il garde ensuite.
 - **Écart de température entre les rangées du gaz qu'un piston comprime à grands pas** : vilebrequin en 49 pas, 537 et 569 K près
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
@@ -65,6 +65,12 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 - **Suite de tests longue** (~65 min sur la machine de développement) : essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Corps : symétrie (2026-12-03)
+- **Disque qui sédimente au milieu d'une cuve, qui tourne et dérive** (0.25 rad/s et 1.1 mm sur 28 cm ; 0.15 rad/s avant le bilan de
+  volume) → sur la diagonale d'un disque centré sur un nœud, deux voisines du côté du fluide sont à égalité exacte, et l'arrondi des
+  fractions départageait une maille et sa symétrique différemment (`push_target`) : poussé de biais dès le premier pas (5.6e-4 N/m),
+  le disque tournait → à égalité près de 1e-9, la première direction l'emporte des deux côtés : 1e-12 m sur 28 cm, 6e-9 rad/s.
 
 ### Corps : bilan de volume des mailles balayées (2026-12-03)
 - **Bruit de pression des corps en mouvement dans l'eau, traînée fausse, sédimentation trop lente** : un disque qui suit le courant

@@ -19,11 +19,12 @@ EXPERIENCES.md (protocoles).
 ### Solides mobiles (voir SOLID.md ; étapes 0 à 4 et chaleur faites)
 - [M] Une physique des corps meilleure, suites du bilan de volume des mailles balayées (refait le 2026-12-03, SOLID.md § 8 : disque
   tiré à Re = 20 à C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre pour 2.05, disque qui suit le courant sans force, plus de
-  bruit de pression) : le disque libre sédimente maintenant 7 % trop VITE, sa traînée rejoint celle d'un disque fixe à la même
-  maille (1.89 au lieu de 2.05 : le non-glissement étalé sur une maille) — piste : le frottement près du bord ; il dérive de 1.1 mm
-  sur 28 cm en tournant à 0.25 rad/s (cause à trouver) ; la projection prévoit la place que les corps balaieront au pas suivant avec
-  le pas courant, d'où une masse ajoutée apparente de 1.16 quand le pas grandit au démarrage et de 1.42 au premier pas d'un
-  mouvement imposé (1 attendu) ; à grands pas, écart de température entre les rangées du gaz qu'un piston comprime (537 et 569 K).
+  bruit de pression) : le disque libre sédimente maintenant 6 % trop VITE, sa traînée rejoint celle d'un disque fixe à la même
+  maille (1.89 au lieu de 2.05 : le non-glissement étalé sur une maille) — piste : le frottement près du bord ; la masse ajoutée
+  apparente croît d'un pas à l'autre (0.91 au premier pas d'un disque lâché, 1.15 au 40e, 1 attendu), le même non-glissement
+  ramenant à chaque pas le fluide des faces partiellement couvertes vers la vitesse du corps — piste : ce rappel au rythme de la
+  diffusion visqueuse (ν dt/dx²), qui changera aussi les traînées ; à grands pas, écart de température entre les rangées du gaz
+  qu'un piston comprime (537 et 569 K).
 - [M] GPU : les scènes avec des corps se calculent sur le CPU. Porter fractions et ouvertures des faces, couplage monolithique
   pression–corps, fluide balayé, contacts et chaleur des corps (fin de l'étape 5) ; accord CPU / GPU.
 - [M] Convection naturelle autour d'un corps sous-résolue à 10 mailles par diamètre (h ≈ 250 W/(m²·K) pour ≈ 1400 selon
