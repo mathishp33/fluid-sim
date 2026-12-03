@@ -66,6 +66,19 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 
 ## 2. Défauts corrigés
 
+### Corps et mécanismes : moteur 4 temps (2026-12-03)
+- **« Divergence » sans que le pas baisse** (`vrai_moteur_4_temps.exp`, 0.09 s) → le transport avait vidé de sa trace une maille
+  entièrement couverte ; sa masse volumique nulle donnait un pas nul à la borne de viscosité près des corps, nul aussi à dt/1024 →
+  les mailles entièrement couvertes, aux faces fermées, n'entrent plus dans cette borne.
+- **NaN dans tout le domaine** (même moteur, vers 0.4 s) → une pièce découvrait une maille qu'une autre couvrait sans qu'une face y
+  porte de fluide (4e-11 de fluide pour 8e-3 de place) : capacité quasi nulle derrière des faces ouvertes, 890 000 sous-pas de
+  conduction demandés, bornés à 2000 → sa voisine du côté du fluide la remplit (`carry_fluid`) ; au plafond de sous-pas, les liens
+  des nœuds trop raides sont ralentis au rapport que permet le sous-pas (`conduct`).
+- **Mécanisme perdu après un pas refait** (même moteur, 2.41 s : mesures du vilebrequin vides jusqu'à la fin, le fluide continuait
+  sans moteur) → le retour en arrière ne rendait pas les forces du fluide sur les corps ; refait à dt/4, le pas faisait avancer le
+  vilebrequin libre avec celles, NaN, du pas raté → elles reviennent avec l'état ; un corps ou un mécanisme non fini rend l'état
+  invalide.
+
 ### Corps : symétrie (2026-12-03)
 - **Disque qui sédimente au milieu d'une cuve, qui tourne et dérive** (0.25 rad/s et 1.1 mm sur 28 cm ; 0.15 rad/s avant le bilan de
   volume) → sur la diagonale d'un disque centré sur un nœud, deux voisines du côté du fluide sont à égalité exacte, et l'arrondi des

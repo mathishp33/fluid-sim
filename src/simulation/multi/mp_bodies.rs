@@ -1779,7 +1779,7 @@ impl super::multiphase::MultiphaseSim {
             return None;
         }
         // place prise par les corps que les faces n'ont pas vue passer : changement de l'union moins l'aire entrée par les faces
-        let unseen: Vec<f64> = (0..nx * ny)
+        let mut unseen: Vec<f64> = (0..nx * ny)
             .map(|c| if self.is_solid(c) { 0.0 } else { self.body_volume(c) - old[c].min(cap) - through[c] })
             .collect();
         fu.sort_unstable();
@@ -1907,6 +1907,59 @@ impl super::multiphase::MultiphaseSim {
             let e = self.e[c] * q;
             self.e[c] -= e;
             self.e[n] += e;
+        }
+        // maille dont le fluide n'occupe plus la moitié de sa place : un corps lui en a rendu sans qu'une face y porte de fluide (la
+        // pièce d'un mécanisme qui découvre une maille qu'une autre couvrait, `unseen` < 0), ou ses donneuses n'avaient que leur trace.
+        // Elle reçoit de quoi la remplir de la voisine du côté du fluide (au plus la moitié du fluide de celle-ci), et l'écart de place
+        // passe à la voisine (`unseen` : fermeture et travail de pression — c'est son fluide qui se détend). Sans cela, la projection ne
+        // la remplissait qu'en fin de pas, après la conduction explicite : dans un moteur à vilebrequin, une maille rouverte avec 4e-11
+        // de fluide pour 8e-3 de place (capacité quasi nulle derrière des faces ouvertes) demandait 890 000 sous-pas de conduction,
+        // bornés à 2000, et rendait des NaN dans tout le domaine ; une maille ainsi vidée puis recouverte perdait sa trace
+        let fill: Vec<usize> = (0..nx * ny).filter(|&c| !self.is_solid(c) && !self.pinned(c) && (self.body_frac[c] > 0.0 || old[c] > 0.0)).collect();
+        for c in fill {
+            let room = 1.0 - self.body_volume(c);
+            let vc = self.cell_volume(c, self.p[c]) - self.body_volume(c);
+            if !(vc < 0.5 * room) {
+                continue;
+            }
+            let (i, j) = (c % nx, c / nx);
+            let fluid_side = |m: usize| !self.is_solid(m) && !self.pinned(m) && !self.body_trace(m);
+            let n = self.push_target(c).filter(|&m| fluid_side(m)).or_else(|| {
+                [(i + 1, j), (i.wrapping_sub(1), j), (i, j + 1), (i, j.wrapping_sub(1))]
+                    .into_iter()
+                    .filter(|&(ii, jj)| ii < nx && jj < ny)
+                    .map(|(ii, jj)| jj * nx + ii)
+                    .filter(|&m| fluid_side(m))
+                    .min_by(|&a, &b| self.body_frac[a].total_cmp(&self.body_frac[b]))
+            });
+            let Some(n) = n else { continue };
+            let vn = self.cell_volume(n, self.p[n]) - self.body_volume(n);
+            if !(vn > 0.0) {
+                continue;
+            }
+            let q = ((room - vc) / vn).min(0.5);
+            for kk in 0..np {
+                let m = self.mass[kk][n] * q;
+                let a = self.alpha[kk][n];
+                self.mass[kk][n] -= m;
+                self.mass[kk][c] += m;
+                self.count_transfer(kk, n, c, q * a, m);
+            }
+            for g in 0..ng {
+                let e = self.eg[g][n] * q;
+                self.eg[g][n] -= e;
+                self.eg[g][c] += e;
+            }
+            let e = self.e[n] * q;
+            self.e[n] -= e;
+            self.e[c] += e;
+            let got = q * vn;
+            // (son reste de fluide, négligeable, prend la pression de la voisine : celle d'une maille couverte n'était pas résolue)
+            if vc < got {
+                self.p[c] = self.p[n];
+            }
+            unseen[c] += got;
+            unseen[n] -= got;
         }
         self.refresh();
         Some((cu, cv, unseen))
@@ -3009,6 +3062,71 @@ mod tests {
     /// hauteur d'eau d'une colonne de mailles (m), d'après sa masse
     fn water_level(s: &crate::simulation::multi::multiphase::MultiphaseSim, eau: usize, i: usize) -> f64 {
         (0..s.ny).map(|j| s.alpha[eau][s.idx(i, j)] * (1.0 - s.body_frac[s.idx(i, j)])).sum::<f64>() * s.dx
+    }
+
+    /// disque d'air de 4 cm qui avance à 0.1 m/s dans une cuve d'air de 20 cm, après `steps` pas
+    fn moving_disc_in_air(steps: usize) -> crate::simulation::multi::multiphase::MultiphaseSim {
+        let mut s = scene("départ scénario \"cuve vide\" grille 20 x 20 maille 1 cm\nbord haut mur\n");
+        let mut b = RigidBody::new(Shape::Disc { r: 0.04 }, 0, [0.1, 0.1], 293.15);
+        b.motion = Motion::imposed([0.1, 0.0], 0.0);
+        s.add_body(b).unwrap();
+        for _ in 0..steps {
+            s.step();
+        }
+        s
+    }
+
+    /// fluide de la maille c ôté à la main (composition et température gardées)
+    fn drain(s: &mut crate::simulation::multi::multiphase::MultiphaseSim, c: usize, keep: f64) {
+        for k in 0..s.mass.len() {
+            s.mass[k][c] *= keep;
+        }
+        for g in 0..s.eg.len() {
+            s.eg[g][c] *= keep;
+        }
+        s.e[c] *= keep;
+        s.refresh();
+    }
+
+    /// Maille dont le fluide n'occupe plus la moitié de sa place à côté d'un corps en mouvement (un mécanisme la découvre sans
+    /// qu'une face y porte de fluide ; vidée ici à la main) : sa voisine du côté du fluide la remplit au pas suivant. Sans cela, sa
+    /// capacité quasi nulle derrière des faces ouvertes rendait la conduction explicite instable (NaN dans tout le domaine).
+    /// (On compare sa masse à celle du même pas sans vidange : vidée sans qu'un corps lui ait rendu de place, le gaz qui la remplit
+    /// s'y échauffe comme dans une détente dans le vide, et son volume ne dit rien)
+    #[test]
+    fn a_half_empty_cell_beside_a_moving_body_is_refilled() {
+        let mut s = moving_disc_in_air(3);
+        let c = (0..s.nx * s.ny).find(|&c| !s.is_solid(c) && s.body_frac[c] > 0.3 && s.body_frac[c] < 0.7).unwrap();
+        let cell_mass = |s: &crate::simulation::multi::multiphase::MultiphaseSim| (0..s.mass.len()).map(|k| s.mass[k][c]).sum::<f64>();
+        let witness = {
+            let mut r = moving_disc_in_air(3);
+            r.step();
+            cell_mass(&r)
+        };
+        drain(&mut s, c, 1e-9);
+        let m0: f64 = (0..s.mass.len()).map(|k| s.total_mass(k)).sum();
+        s.step();
+        let m1: f64 = (0..s.mass.len()).map(|k| s.total_mass(k)).sum();
+        assert!(!s.diverged && s.state_is_sane());
+        assert!(cell_mass(&s) > 0.5 * witness, "masse de la maille {} pour {witness}", cell_mass(&s));
+        assert!((m1 / m0 - 1.0).abs() < 1e-9, "masse {m0} → {m1}");
+    }
+
+    /// Maille entièrement couverte vidée de sa trace (masse volumique nulle) : le pas reste fini. La borne de viscosité près des corps
+    /// en mouvement prenait sa masse volumique nulle : pas nul, et « divergence » sans que le pas ait baissé (moteur à vilebrequin)
+    #[test]
+    fn an_emptied_covered_cell_does_not_stop_the_clock() {
+        let mut s = moving_disc_in_air(1);
+        let nx = s.nx;
+        let c = (0..s.nx * s.ny)
+            .find(|&c| s.body_trace(c) && [c - 1, c + 1, c - nx, c + nx].iter().any(|&m| !s.is_solid(m) && !s.body_trace(m)))
+            .unwrap();
+        drain(&mut s, c, 0.0);
+        assert_eq!(s.rho_mix[c], 0.0);
+        let dt = s.choose_dt();
+        assert!(dt > 1e-4, "pas {dt}");
+        s.step();
+        assert!(!s.diverged && s.state_is_sane());
     }
 
     #[test]

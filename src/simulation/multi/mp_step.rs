@@ -85,6 +85,12 @@ struct Snapshot {
     contact_springs: Vec<super::mp_contacts::ContactSpring>,
     /// mécanismes (angle et vitesse de leur arbre)
     mechanisms: Vec<super::mp_mechanism::Mechanism>,
+    /// forces sur les corps de la dernière projection : un mécanisme libre avance avec elles au pas suivant (un pas refait gardait
+    /// celles, NaN, du pas raté)
+    body_force: Vec<[f64; 3]>,
+    body_force_visc: Vec<[f64; 3]>,
+    body_contact: Vec<[f64; 3]>,
+    body_applied: Vec<[f64; 3]>,
 }
 
 impl MultiphaseSim {
@@ -142,11 +148,14 @@ impl MultiphaseSim {
         }
         // corps en mouvement (mp_bodies.rs) : la viscosité implicite ne voit pas leur vitesse ; autour d'eux le pas reste sous la borne
         // explicite, la viscosité y est entièrement explicite, calculée sur la vitesse du mélange fluide + corps (sans cela, un disque
-        // qui sédimente dans l'huile faisait exploser les pas plus longs que la borne : vitesses de 6000 m/s, pas refaits sans fin)
+        // qui sédimente dans l'huile faisait exploser les pas plus longs que la borne : vitesses de 6000 m/s, pas refaits sans fin).
+        // Une maille entièrement couverte (`body_trace`) n'y entre pas : ses faces sont fermées, et le transport peut l'avoir vidée
+        // de sa trace — sa masse volumique nulle donnait un pas nul (moteur à vilebrequin arrêté net : « divergence » sans que le pas
+        // ait baissé, même à dt/1024 un pas nul restant nul)
         if self.viscous && self.implicit_viscosity && self.has_moving_bodies() {
             let (nx, ny) = (self.nx, self.ny);
             for c in 0..n {
-                if self.is_solid(c) || self.mu_cell[c] <= 0.0 {
+                if self.is_solid(c) || self.mu_cell[c] <= 0.0 || self.body_trace(c) {
                     continue;
                 }
                 let (i, j) = (c % nx, c / nx);
@@ -157,7 +166,7 @@ impl MultiphaseSim {
                 }
                 let mut rn = self.rho_mix[c];
                 for (ok, q) in [(i > 0, c.wrapping_sub(1)), (i + 1 < nx, c + 1), (j > 0, c.wrapping_sub(nx)), (j + 1 < ny, c + nx)] {
-                    if ok && !self.is_solid(q) {
+                    if ok && !self.is_solid(q) && !self.body_trace(q) {
                         rn = rn.min(self.rho_mix[q]);
                     }
                 }
@@ -176,10 +185,17 @@ impl MultiphaseSim {
         dt
     }
 
-    /// État physiquement exploitable ? (aucun NaN/∞, T dans [50 ; 5000] K, masses ≥ 0, p ≥ 0 dans le fluide, vitesses < speed_limit)
+    /// État physiquement exploitable ? (aucun NaN/∞, T dans [50 ; 5000] K, masses ≥ 0, p ≥ 0 dans le fluide, vitesses < speed_limit,
+    /// corps et mécanismes finis)
     pub fn state_is_sane(&self) -> bool {
         let n = self.nx * self.ny;
         if !self.u.iter().chain(self.v.iter()).all(|x| x.is_finite() && x.abs() <= self.speed_limit) {
+            return false;
+        }
+        // corps et mécanismes : pose et vitesse finies (un corps en NaN ne couvre plus rien, et le fluide continuait sans lui)
+        if !self.bodies.iter().all(|b| b.pos.iter().chain(&b.vel).all(|x| x.is_finite()) && b.angle.is_finite() && b.omega.is_finite())
+            || !self.mechanisms.iter().all(|m| m.theta.is_finite() && m.omega.is_finite())
+        {
             return false;
         }
         for c in 0..n {
@@ -232,6 +248,8 @@ impl MultiphaseSim {
             bodies: self.bodies.clone(),
             contact_springs: self.contact_springs.clone(),
             mechanisms: self.mechanisms.clone(),
+            body_force: self.body_force.clone(), body_force_visc: self.body_force_visc.clone(),
+            body_contact: self.body_contact.clone(), body_applied: self.body_applied.clone(),
         }
     }
 
@@ -253,6 +271,8 @@ impl MultiphaseSim {
             self.bodies.clone_from(&s.bodies);
             self.contact_springs.clone_from(&s.contact_springs);
             self.mechanisms.clone_from(&s.mechanisms);
+            self.body_force.clone_from(&s.body_force); self.body_force_visc.clone_from(&s.body_force_visc);
+            self.body_contact.clone_from(&s.body_contact); self.body_applied.clone_from(&s.body_applied);
             self.update_body_fractions();
         }
     }

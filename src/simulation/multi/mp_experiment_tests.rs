@@ -2229,6 +2229,34 @@ simuler 15 ms
 }
 
 #[test]
+fn a_rejected_step_gives_back_the_forces_on_the_crank() {
+    // pas refusé (ici : toute vitesse dépasse la limite) : l'état du début du pas revient en entier, forces du fluide sur les pièces
+    // comprises — un mécanisme libre avance avec elles au pas suivant. Un pas refait à dt/4 gardait celles, NaN, du pas raté : le
+    // vilebrequin du moteur 4 temps passait en NaN à 2.41 s, le fluide continuait sans lui (mesures vides). Et un mécanisme en NaN
+    // n'est plus un état sain
+    let text = "départ scénario \"cuve vide\" grille 30 x 40 maille 5 mm
+vilebrequin (0.075, 0.05) rayon 2 cm bielle 6 cm \"acier\" alésage 4 cm piston 1 cm cylindre chambre 1 cm angle 90 libre rotation 600 tr/min inertie 0.5
+simuler 1 ms
+";
+    let (mut s, _, _) = initial_state(&proto(text), Path::new(".")).unwrap();
+    for _ in 0..3 {
+        s.step();
+    }
+    assert!(!s.diverged && s.body_force.iter().flatten().any(|&f| f != 0.0));
+    let (f0, th0) = (s.body_force.clone(), s.mechanisms[0].theta);
+    let limit = s.speed_limit;
+    s.speed_limit = 0.0;
+    s.step();
+    assert!(s.diverged);
+    assert_eq!(s.body_force, f0);
+    assert_eq!(s.mechanisms[0].theta, th0);
+    s.speed_limit = limit;
+    assert!(s.state_is_sane());
+    s.mechanisms[0].omega = f64::NAN;
+    assert!(!s.state_is_sane());
+}
+
+#[test]
 fn filling_a_cell_under_a_body_leaves_the_body_its_place() {
     // disque fixe posé, puis « remplir partout avec eau » : chaque maille reçoit le fluide de la place que le corps lui laisse
     // (Σ m/ρ = 1 − α_corps) ; avant, une maille à demi couverte était remplie en entier (pic de pression au pas suivant)

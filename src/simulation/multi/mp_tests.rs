@@ -810,6 +810,35 @@ fn groups_of_a_mixed_cell_relax_to_a_common_temperature_and_conserve_energy() {
 }
 
 #[test]
+fn a_nearly_empty_cell_does_not_blow_up_the_conduction() {
+    // maille où il ne reste que 1e-12 de son air, entre de l'air à 300 et à 400 K : sa capacité quasi nulle demande des milliards
+    // de sous-pas de conduction explicite, bornés à 2000 — elle divergeait (NaN dans tout le domaine : moteur à vilebrequin, maille
+    // presque couverte pas encore remplie). Ralentie au rapport que permet le sous-pas, elle suit ses voisines : températures entre
+    // 300 et 400 K, énergie conservée
+    let mut r = Registry::new();
+    let air = r.add_phase(Phase::air());
+    let mut s = MultiphaseSim::new(8, 8, 0.01, r, air);
+    s.paint_phase(move |_, _| Some(air));
+    s.finalize_init(|x, _| if x < 0.04 { 300.0 } else { 400.0 });
+    let c = s.idx(4, 4);
+    for k in 0..s.mass.len() {
+        s.mass[k][c] *= 1e-12;
+    }
+    for g in 0..s.eg.len() {
+        s.eg[g][c] *= 1e-12;
+    }
+    s.e[c] *= 1e-12;
+    s.refresh();
+    let u0 = s.total_internal_energy();
+    s.conduct(1e-3);
+    let u1 = s.total_internal_energy();
+    for c in 0..s.nx * s.ny {
+        assert!(s.temp[c] > 300.0 - 1e-6 && s.temp[c] < 400.0 + 1e-6, "maille ({}, {}) à {} K", c % s.nx, c / s.nx, s.temp[c]);
+    }
+    assert!((u1 / u0 - 1.0).abs() < 1e-10, "énergie {u0} → {u1}");
+}
+
+#[test]
 fn very_hot_oil_entering_cold_air_does_not_heat_it_instantly() {
     // cas signalé : huile à 2000 K peinte dans l'air d'une cuve fermée. Avec une seule température par cellule, l'air des cellules
     // mixtes prenait d'un coup ~1900 K (l'huile y stocke ~1000 fois plus de chaleur) et se dilatait de ×7.

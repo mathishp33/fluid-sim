@@ -715,6 +715,30 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
     théorie). Prévoir la place à la vitesse moyenne du pas suivant fait passer ce décalage par la prévision plutôt que par la
     fermeture : 1.87 puis 0.49 aux deux premiers pas, écarté.
 
+**Moteur à vilebrequin : mailles rouvertes, pas refaits (fait le 2026-12-03).** `experiences/vrai_moteur_4_temps.exp` (vilebrequin
+libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s) s'arrêtait trois fois :
+- **« Divergence » à 0.09 s sans que le pas baisse.** Le transport avait vidé de sa trace une maille entièrement couverte ; sa
+  masse volumique nulle entrait dans la borne de viscosité explicite près des corps (`choose_dt`) : pas nul, refait à dt/4 …
+  dt/1024, nul aussi. Les mailles entièrement couvertes (`body_trace`), aux faces fermées, n'entrent plus dans cette borne.
+- **NaN dans tout le domaine vers 0.4 s.** Une pièce découvre une maille qu'une autre couvrait sans qu'une face y porte de fluide
+  (`unseen` < 0) : 4e-11 de fluide pour 8e-3 de place. Sa capacité quasi nulle derrière des faces ouvertes demandait 890 000
+  sous-pas de conduction explicite, bornés à 2000. Deux parades :
+  - `carry_fluid` : une maille dont le fluide n'occupe plus la moitié de sa place reçoit de quoi la remplir de sa voisine du côté
+    du fluide (au plus la moitié du fluide de celle-ci) ; l'écart de place passe à la voisine (fermeture et travail : c'est son
+    gaz qui se détend) ;
+  - `conduct` (mp_thermo.rs) : au plafond de 2000 sous-pas, les liens des nœuds plus raides que ne le permet le sous-pas sont
+    ralentis au rapport k α / C qu'il permet (un lien, au plus lent de ses deux nœuds : la chaleur échangée reste la même des
+    deux côtés). Sous le plafond, rien ne change.
+- **Vilebrequin perdu à 2.41 s**, ses mesures vides jusqu'à la fin. Un pas raté (la conduction encore : une maille couverte à
+  99.985 % que le remplissage n'atteignait pas, 48 000 sous-pas demandés) était refait à dt/4 avec les forces du fluide du pas
+  raté, NaN : le retour en arrière (`restore`) ne les rendait pas, et le mécanisme libre avance avec elles. Ses pièces passaient
+  en NaN et ne couvraient plus rien ; le fluide continuait sans moteur, l'état passant pour sain. Les forces sur les corps
+  reviennent avec l'état, et un corps ou un mécanisme non fini rend l'état invalide (`state_is_sane`).
+- Le moteur tient ses 5 s : 12 073 pas, 42.4 tours, rotation entre 1625 et 3600 °/s, aucun relevé vide (avant : 1296 relevés sur
+  2500 sans vilebrequin). Essais : `an_emptied_covered_cell_does_not_stop_the_clock`,
+  `a_half_empty_cell_beside_a_moving_body_is_refilled`, `a_nearly_empty_cell_does_not_blow_up_the_conduction`,
+  `a_rejected_step_gives_back_the_forces_on_the_crank`.
+
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone).

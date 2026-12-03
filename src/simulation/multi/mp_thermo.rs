@@ -100,8 +100,39 @@ impl MultiphaseSim {
         if amax <= 0.0 {
             return;
         }
-        let nsub = ((dt * amax / (0.2 * dx2)).ceil() as usize).clamp(1, 2000);
+        let need = dt * amax / (0.2 * dx2);
+        let nsub = (need.ceil() as usize).clamp(1, 2000);
         let ds = dt / nsub as f64;
+        // nœuds plus raides que ne le permet le sous-pas, au plafond : leurs liens sont ralentis au rapport k α / C qu'il permet (le
+        // lien de deux nœuds, au plus lent des deux : la chaleur échangée reste la même des deux côtés). Une maille presque couverte
+        // que le fluide n'a pas encore remplie (moteur à vilebrequin : 1.7e-12 de fluide pour 1.5e-4 de place, 48 000 sous-pas
+        // demandés) a une capacité quasi nulle derrière des faces ouvertes : explicite, elle divergeait et rendait des NaN dans tout le
+        // domaine ; ralentie, elle suit ses voisines sans osciller. Sous le plafond, rien ne change
+        let slow: Option<(Vec<Vec<f64>>, Vec<f64>)> = (need > nsub as f64).then(|| {
+            let lim = 0.2 * dx2 / ds;
+            let scale = |r: f64| if r > lim { lim / r } else { 1.0 };
+            let ss: Vec<f64> = (0..n).map(|c| if self.is_solid(c) && cs[c] > 0.0 { scale(ks[c] / cs[c]) } else { 1.0 }).collect();
+            let sg: Vec<Vec<f64>> = (0..ng)
+                .map(|g| {
+                    (0..n)
+                        .map(|c| {
+                            let (a, cap) = (ag[g][c], cg[g][c]);
+                            if self.is_solid(c) || !(cap > 0.0 && a > 0.0) {
+                                return 1.0;
+                            }
+                            let open = if bodies { self.cell_open_max(c) } else { 1.0 };
+                            let mut r = kg[g][c] * a / cap;
+                            if gran[g] {
+                                let tg = self.tg[g][c];
+                                r = r.max(2.0 * super::mp_granular::bed_rad_k(gd[g], tg, tg, (a / gmx[g]).min(1.0), 1.0) / cap);
+                            }
+                            scale(open * r)
+                        })
+                        .collect()
+                })
+                .collect();
+            (sg, ss)
+        });
         let iso: Vec<usize> = (0..n).filter(|&c| self.is_solid(c) && matches!(self.thermal[c], super::mp_cells::MpThermal::Isothermal(_))).collect();
         let mut des = vec![0.0; n];
         let mut deg = vec![vec![0.0; n]; ng];
@@ -112,7 +143,7 @@ impl MultiphaseSim {
             {
                 let desp = SyncPtr(des.as_mut_ptr());
                 let degp = ptrs(&mut deg);
-                let (kg, ag, tgn, ks, ts) = (&kg, &ag, &tgn, &ks, &ts);
+                let (kg, ag, tgn, ks, ts, slow) = (&kg, &ag, &tgn, &ks, &ts, &slow);
                 let this = &*self;
                 for_rows(ny, nx, MIN_HEAVY, |j| {
                     let mut acc = [0.0f64; MAX_PHASES];
@@ -123,7 +154,10 @@ impl MultiphaseSim {
                         // `op` : ouverture de la face aux corps rigides (1 sans corps)
                         let mut face = |a: usize, b: usize, op: f64| match (this.is_solid(a), this.is_solid(b)) {
                             (true, true) => {
-                                let q = harm(ks[a], ks[b]) * (ts[b] - ts[a]) / dx2;
+                                let mut q = harm(ks[a], ks[b]) * (ts[b] - ts[a]) / dx2;
+                                if let Some((_, ss)) = slow {
+                                    q *= ss[a].min(ss[b]);
+                                }
                                 if c == a {
                                     dsc += q
                                 } else {
@@ -136,7 +170,10 @@ impl MultiphaseSim {
                                     if ag[h][fc] <= 0.0 {
                                         continue;
                                     }
-                                    let q = op * (harm(ks[sc], kg[h][fc]) * ag[h][fc] * (tgn[h][fc] - ts[sc]) / dx2); // vers le solide
+                                    let mut q = op * (harm(ks[sc], kg[h][fc]) * ag[h][fc] * (tgn[h][fc] - ts[sc]) / dx2); // vers le solide
+                                    if let Some((sg, ss)) = slow {
+                                        q *= ss[sc].min(sg[h][fc]);
+                                    }
                                     if c == sc {
                                         dsc += q
                                     } else {
@@ -158,7 +195,10 @@ impl MultiphaseSim {
                                             let (fa, fb) = ((ag[g][a] / gmx[g]).min(1.0), (ag[h][b] / gmx[h]).min(1.0));
                                             kf += super::mp_granular::bed_rad_k(0.5 * (gd[g] + gd[h]), tgn[g][a], tgn[h][b], fa, fb);
                                         }
-                                        let q = op * (kf * (tgn[h][b] - tgn[g][a]) / dx2);
+                                        let mut q = op * (kf * (tgn[h][b] - tgn[g][a]) / dx2);
+                                        if let Some((sg, _)) = slow {
+                                            q *= sg[g][a].min(sg[h][b]);
+                                        }
                                         if c == a {
                                             acc[g] += q
                                         } else {
