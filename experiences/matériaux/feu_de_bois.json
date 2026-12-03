@@ -1,0 +1,934 @@
+{
+  "fluids": [
+    {
+      "name": "air",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 287.05
+        }
+      },
+      "cp": 1006.0,
+      "conductivity": 0.0257,
+      "mu_ref": 0.0000181,
+      "mu_law": {
+        "Sutherland": {
+          "s": 110.4
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 194.0
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.05,
+        0.07,
+        0.11
+      ],
+      "molar_mass": 0.02897,
+      "diffusivity": 0.00002,
+      "h_formation": 0.0,
+      "s_standard": 0.0,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "eau",
+      "kind": "Liquid",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 307000000.0,
+          "n": 7.15,
+          "thermal": "Kell"
+        }
+      },
+      "cp": 4186.0,
+      "conductivity": 0.598,
+      "mu_ref": 0.001002,
+      "mu_law": {
+        "Vogel": {
+          "b": 247.8,
+          "c": 140.0
+        }
+      },
+      "k_law": {
+        "Linear": {
+          "slope": 0.0035
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0728,
+      "color": [
+        0.1,
+        0.42,
+        0.88
+      ],
+      "molar_mass": 0.018015,
+      "diffusivity": 1e-9,
+      "h_formation": -285830.0,
+      "s_standard": 69.95,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "vapeur",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 461.5
+        }
+      },
+      "cp": 1860.5,
+      "conductivity": 0.0248,
+      "mu_ref": 0.0000123,
+      "mu_law": {
+        "Sutherland": {
+          "s": 961.0
+        }
+      },
+      "k_law": "Constant",
+      "t_ref": 373.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.9,
+        0.93,
+        0.96
+      ],
+      "molar_mass": 0.018015,
+      "diffusivity": 0.000025,
+      "h_formation": -241826.0,
+      "s_standard": 188.84,
+      "cp_slope": 0.6037,
+      "radiator": "Water",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "huile",
+      "kind": "Liquid",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 290000000.0,
+          "n": 9.0,
+          "thermal": {
+            "Beta": {
+              "rho0": 915.0,
+              "t0": 293.15,
+              "beta": 0.0007
+            }
+          }
+        }
+      },
+      "cp": 1970.0,
+      "conductivity": 0.17,
+      "mu_ref": 0.065,
+      "mu_law": {
+        "Arrhenius": {
+          "e_r": 3500.0
+        }
+      },
+      "k_law": "Constant",
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.032,
+      "color": [
+        0.85,
+        0.62,
+        0.1
+      ],
+      "molar_mass": 0.885,
+      "diffusivity": 1e-10,
+      "h_formation": 0.0,
+      "s_standard": 0.0,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "oxygène",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 259.8431970123133
+        }
+      },
+      "cp": 944.2,
+      "conductivity": 0.0259,
+      "mu_ref": 0.0000204,
+      "mu_law": {
+        "Sutherland": {
+          "s": 127.0
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 190.5
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.55,
+        0.75,
+        1.0
+      ],
+      "molar_mass": 0.031998,
+      "diffusivity": 0.00002,
+      "h_formation": 0.0,
+      "s_standard": 205.15,
+      "cp_slope": 0.1679,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "azote",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 296.7966951524238
+        }
+      },
+      "cp": 1032.0,
+      "conductivity": 0.0255,
+      "mu_ref": 0.0000176,
+      "mu_law": {
+        "Sutherland": {
+          "s": 111.0
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 166.5
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.2,
+        0.22,
+        0.3
+      ],
+      "molar_mass": 0.028014,
+      "diffusivity": 0.00002,
+      "h_formation": 0.0,
+      "s_standard": 191.61,
+      "cp_slope": 0.1711,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "méthane",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 518.2610869538116
+        }
+      },
+      "cp": 2226.0,
+      "conductivity": 0.0332,
+      "mu_ref": 0.000011,
+      "mu_law": {
+        "Sutherland": {
+          "s": 198.0
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 297.0
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.3,
+        0.85,
+        0.35
+      ],
+      "molar_mass": 0.016043,
+      "diffusivity": 0.000021,
+      "h_formation": -74870.0,
+      "s_standard": 186.25,
+      "cp_slope": 2.9,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "hydrogène",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 4124.237409722223
+        }
+      },
+      "cp": 14147.0,
+      "conductivity": 0.18,
+      "mu_ref": 8.8e-6,
+      "mu_law": {
+        "Sutherland": {
+          "s": 72.0
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 108.0
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        1.0,
+        0.55,
+        0.8
+      ],
+      "molar_mass": 0.002016,
+      "diffusivity": 0.000075,
+      "h_formation": 0.0,
+      "s_standard": 130.68,
+      "cp_slope": 1.511,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "monoxyde de carbone",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 296.8390795430204
+        }
+      },
+      "cp": 1039.6,
+      "conductivity": 0.025,
+      "mu_ref": 0.0000175,
+      "mu_law": {
+        "Sutherland": {
+          "s": 118.0
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 177.0
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.95,
+        0.55,
+        0.2
+      ],
+      "molar_mass": 0.02801,
+      "diffusivity": 0.00002,
+      "h_formation": -110530.0,
+      "s_standard": 197.66,
+      "cp_slope": 0.177,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "dioxyde de carbone",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 188.926415460474
+        }
+      },
+      "cp": 951.4,
+      "conductivity": 0.0162,
+      "mu_ref": 0.0000147,
+      "mu_law": {
+        "Sutherland": {
+          "s": 240.0
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 360.0
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.45,
+        0.45,
+        0.45
+      ],
+      "molar_mass": 0.044009,
+      "diffusivity": 0.000016,
+      "h_formation": -393520.0,
+      "s_standard": 213.79,
+      "cp_slope": 0.3168,
+      "radiator": "CarbonDioxide",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "bois",
+      "kind": "Granular",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 5000000000.0,
+          "n": 7.0,
+          "thermal": {
+            "Beta": {
+              "rho0": 650.0,
+              "t0": 293.15,
+              "beta": 0.00001
+            }
+          }
+        }
+      },
+      "cp": 1500.0,
+      "conductivity": 0.15,
+      "mu_ref": 0.001,
+      "mu_law": "Constant",
+      "k_law": "Constant",
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.6,
+        0.4,
+        0.22
+      ],
+      "molar_mass": 0.024022,
+      "diffusivity": 0.0,
+      "h_formation": -130900.0,
+      "s_standard": 30.0,
+      "cp_slope": 1.0,
+      "radiator": "None",
+      "grain_diameter": 0.02,
+      "alpha_max": 0.55,
+      "friction_angle": 40.0
+    },
+    {
+      "name": "charbon de bois",
+      "kind": "Granular",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 5000000000.0,
+          "n": 7.0,
+          "thermal": {
+            "Beta": {
+              "rho0": 350.0,
+              "t0": 293.15,
+              "beta": 0.00001
+            }
+          }
+        }
+      },
+      "cp": 710.0,
+      "conductivity": 0.3,
+      "mu_ref": 0.001,
+      "mu_law": "Constant",
+      "k_law": "Constant",
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.09,
+        0.08,
+        0.08
+      ],
+      "molar_mass": 0.012011,
+      "diffusivity": 0.0,
+      "h_formation": 0.0,
+      "s_standard": 5.74,
+      "cp_slope": 0.9,
+      "radiator": "None",
+      "grain_diameter": 0.015,
+      "alpha_max": 0.55,
+      "friction_angle": 35.0
+    }
+  ],
+  "solids": [
+    {
+      "name": "acier",
+      "rho": 7850.0,
+      "cp": 490.0,
+      "conductivity": 45.0,
+      "color": [
+        0.55,
+        0.57,
+        0.6
+      ]
+    },
+    {
+      "name": "verre",
+      "rho": 2500.0,
+      "cp": 840.0,
+      "conductivity": 1.0,
+      "color": [
+        0.62,
+        0.82,
+        0.8
+      ]
+    }
+  ],
+  "miscible": [
+    [
+      "air",
+      "vapeur"
+    ],
+    [
+      "air",
+      "oxygène"
+    ],
+    [
+      "air",
+      "azote"
+    ],
+    [
+      "air",
+      "méthane"
+    ],
+    [
+      "air",
+      "hydrogène"
+    ],
+    [
+      "air",
+      "monoxyde de carbone"
+    ],
+    [
+      "air",
+      "dioxyde de carbone"
+    ],
+    [
+      "vapeur",
+      "oxygène"
+    ],
+    [
+      "vapeur",
+      "azote"
+    ],
+    [
+      "vapeur",
+      "méthane"
+    ],
+    [
+      "vapeur",
+      "hydrogène"
+    ],
+    [
+      "vapeur",
+      "monoxyde de carbone"
+    ],
+    [
+      "vapeur",
+      "dioxyde de carbone"
+    ],
+    [
+      "oxygène",
+      "azote"
+    ],
+    [
+      "oxygène",
+      "méthane"
+    ],
+    [
+      "oxygène",
+      "hydrogène"
+    ],
+    [
+      "oxygène",
+      "monoxyde de carbone"
+    ],
+    [
+      "oxygène",
+      "dioxyde de carbone"
+    ],
+    [
+      "azote",
+      "méthane"
+    ],
+    [
+      "azote",
+      "hydrogène"
+    ],
+    [
+      "azote",
+      "monoxyde de carbone"
+    ],
+    [
+      "azote",
+      "dioxyde de carbone"
+    ],
+    [
+      "méthane",
+      "hydrogène"
+    ],
+    [
+      "méthane",
+      "monoxyde de carbone"
+    ],
+    [
+      "méthane",
+      "dioxyde de carbone"
+    ],
+    [
+      "hydrogène",
+      "monoxyde de carbone"
+    ],
+    [
+      "hydrogène",
+      "dioxyde de carbone"
+    ],
+    [
+      "monoxyde de carbone",
+      "dioxyde de carbone"
+    ]
+  ],
+  "changes": [
+    {
+      "liquid": "eau",
+      "vapor": "vapeur",
+      "l_ref": 2257000.0,
+      "t_ref": 373.15,
+      "p_ref": 101325.0
+    }
+  ],
+  "fusions": [],
+  "reactions": [
+    {
+      "name": "combustion du méthane (Westbrook–Dryer)",
+      "reactants": [
+        [
+          "méthane",
+          1.0
+        ],
+        [
+          "oxygène",
+          2.0
+        ]
+      ],
+      "products": [
+        [
+          "dioxyde de carbone",
+          1.0
+        ],
+        [
+          "vapeur",
+          2.0
+        ]
+      ],
+      "pre_exp": 15000000000.0,
+      "activation_energy": 202505.6,
+      "orders": [
+        -0.3,
+        1.3
+      ],
+      "temp_exponent": 0.0,
+      "reversible": false,
+      "modifiers": [],
+      "flame_thickness": 0.00045,
+      "bulk": false,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    },
+    {
+      "name": "combustion de l'hydrogène ⇌ dissociation de H2O",
+      "reactants": [
+        [
+          "hydrogène",
+          1.0
+        ],
+        [
+          "oxygène",
+          0.5
+        ]
+      ],
+      "products": [
+        [
+          "vapeur",
+          1.0
+        ]
+      ],
+      "pre_exp": 15000000000.0,
+      "activation_energy": 146440.0,
+      "orders": [
+        1.0,
+        0.5
+      ],
+      "temp_exponent": 0.0,
+      "reversible": true,
+      "modifiers": [],
+      "flame_thickness": 0.00035,
+      "bulk": false,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    },
+    {
+      "name": "oxydation de CO ⇌ dissociation de CO2",
+      "reactants": [
+        [
+          "monoxyde de carbone",
+          1.0
+        ],
+        [
+          "oxygène",
+          0.5
+        ]
+      ],
+      "products": [
+        [
+          "dioxyde de carbone",
+          1.0
+        ]
+      ],
+      "pre_exp": 12600000000.0,
+      "activation_energy": 167360.0,
+      "orders": [
+        1.0,
+        0.25
+      ],
+      "temp_exponent": 0.0,
+      "reversible": true,
+      "modifiers": [
+        [
+          "vapeur",
+          0.5
+        ]
+      ],
+      "flame_thickness": 0.0,
+      "bulk": false,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    },
+    {
+      "name": "pyrolyse du bois (bois → charbon de bois + CO, CO2, H2O, CH4, H2)",
+      "reactants": [
+        [
+          "bois",
+          1.0
+        ]
+      ],
+      "products": [
+        [
+          "charbon de bois",
+          0.44
+        ],
+        [
+          "monoxyde de carbone",
+          0.3
+        ],
+        [
+          "dioxyde de carbone",
+          0.08
+        ],
+        [
+          "vapeur",
+          0.2
+        ],
+        [
+          "méthane",
+          0.18
+        ],
+        [
+          "hydrogène",
+          0.16
+        ]
+      ],
+      "pre_exp": 3700000.0,
+      "activation_energy": 108800.0,
+      "orders": [
+        1.0
+      ],
+      "temp_exponent": 0.0,
+      "reversible": false,
+      "modifiers": [],
+      "flame_thickness": 0.0,
+      "bulk": true,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    },
+    {
+      "name": "gazéification du charbon de bois (C + ½O2 → CO, surface des grains)",
+      "reactants": [
+        [
+          "charbon de bois",
+          1.0
+        ],
+        [
+          "oxygène",
+          0.5
+        ]
+      ],
+      "products": [
+        [
+          "monoxyde de carbone",
+          1.0
+        ]
+      ],
+      "pre_exp": 595.0542490650122,
+      "activation_energy": 149385.949857606,
+      "orders": [
+        0.0,
+        1.0
+      ],
+      "temp_exponent": 1.0,
+      "reversible": false,
+      "modifiers": [],
+      "flame_thickness": 0.0,
+      "bulk": false,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    },
+    {
+      "name": "combustion du charbon de bois (C + O2 → CO2, surface des grains)",
+      "reactants": [
+        [
+          "charbon de bois",
+          1.0
+        ],
+        [
+          "oxygène",
+          1.0
+        ]
+      ],
+      "products": [
+        [
+          "dioxyde de carbone",
+          1.0
+        ]
+      ],
+      "pre_exp": 0.23802169962600486,
+      "activation_energy": 97503.703121286,
+      "orders": [
+        0.0,
+        1.0
+      ],
+      "temp_exponent": 1.0,
+      "reversible": false,
+      "modifiers": [],
+      "flame_thickness": 0.0,
+      "bulk": false,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    },
+    {
+      "name": "réduction de CO2 par le charbon de bois (C + CO2 → 2 CO)",
+      "reactants": [
+        [
+          "charbon de bois",
+          1.0
+        ],
+        [
+          "dioxyde de carbone",
+          1.0
+        ]
+      ],
+      "products": [
+        [
+          "monoxyde de carbone",
+          2.0
+        ]
+      ],
+      "pre_exp": 470.0,
+      "activation_energy": 250000.0,
+      "orders": [
+        0.0,
+        1.0
+      ],
+      "temp_exponent": 1.0,
+      "reversible": false,
+      "modifiers": [],
+      "flame_thickness": 0.0,
+      "bulk": false,
+      "burn_rate": 0.0,
+      "burn_exponent": 0.0,
+      "ignition_temp": 0.0
+    }
+  ],
+  "mixtures": [
+    {
+      "name": "air sec (O2 + N2)",
+      "parts": [
+        [
+          "oxygène",
+          0.2095
+        ],
+        [
+          "azote",
+          0.7905
+        ]
+      ]
+    },
+    {
+      "name": "méthane–air stœchiométrique",
+      "parts": [
+        [
+          "méthane",
+          0.09481783208870787
+        ],
+        [
+          "oxygène",
+          0.18963566417741573
+        ],
+        [
+          "azote",
+          0.7155465037338765
+        ]
+      ]
+    },
+    {
+      "name": "hydrogène–air stœchiométrique",
+      "parts": [
+        [
+          "hydrogène",
+          0.2952783650458069
+        ],
+        [
+          "oxygène",
+          0.14763918252290345
+        ],
+        [
+          "azote",
+          0.5570824524312897
+        ]
+      ]
+    }
+  ],
+  "ambient": "air sec (O2 + N2)"
+}

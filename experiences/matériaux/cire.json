@@ -1,0 +1,297 @@
+{
+  "fluids": [
+    {
+      "name": "air",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 287.05
+        }
+      },
+      "cp": 1006.0,
+      "conductivity": 0.0257,
+      "mu_ref": 0.0000181,
+      "mu_law": {
+        "Sutherland": {
+          "s": 110.4
+        }
+      },
+      "k_law": {
+        "Sutherland": {
+          "s": 194.0
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.05,
+        0.07,
+        0.11
+      ],
+      "molar_mass": 0.02897,
+      "diffusivity": 0.00002,
+      "h_formation": 0.0,
+      "s_standard": 0.0,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "eau",
+      "kind": "Liquid",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 307000000.0,
+          "n": 7.15,
+          "thermal": "Kell"
+        }
+      },
+      "cp": 4186.0,
+      "conductivity": 0.598,
+      "mu_ref": 0.001002,
+      "mu_law": {
+        "Vogel": {
+          "b": 247.8,
+          "c": 140.0
+        }
+      },
+      "k_law": {
+        "Linear": {
+          "slope": 0.0035
+        }
+      },
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0728,
+      "color": [
+        0.1,
+        0.42,
+        0.88
+      ],
+      "molar_mass": 0.018015,
+      "diffusivity": 1e-9,
+      "h_formation": -285830.0,
+      "s_standard": 69.95,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "vapeur",
+      "kind": "Gas",
+      "eos": {
+        "IdealGas": {
+          "r_spec": 461.5
+        }
+      },
+      "cp": 1996.0,
+      "conductivity": 0.0248,
+      "mu_ref": 0.0000123,
+      "mu_law": {
+        "Sutherland": {
+          "s": 961.0
+        }
+      },
+      "k_law": "Constant",
+      "t_ref": 373.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.9,
+        0.93,
+        0.96
+      ],
+      "molar_mass": 0.018015,
+      "diffusivity": 0.000025,
+      "h_formation": -241826.0,
+      "s_standard": 188.84,
+      "cp_slope": 0.0,
+      "radiator": "Water",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "huile",
+      "kind": "Liquid",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 290000000.0,
+          "n": 9.0,
+          "thermal": {
+            "Beta": {
+              "rho0": 915.0,
+              "t0": 293.15,
+              "beta": 0.0007
+            }
+          }
+        }
+      },
+      "cp": 1970.0,
+      "conductivity": 0.17,
+      "mu_ref": 0.065,
+      "mu_law": {
+        "Arrhenius": {
+          "e_r": 3500.0
+        }
+      },
+      "k_law": "Constant",
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.032,
+      "color": [
+        0.85,
+        0.62,
+        0.1
+      ],
+      "molar_mass": 0.885,
+      "diffusivity": 1e-10,
+      "h_formation": 0.0,
+      "s_standard": 0.0,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "cire fondue",
+      "kind": "Liquid",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 290000000.0,
+          "n": 9.0,
+          "thermal": {
+            "Beta": {
+              "rho0": 775.0,
+              "t0": 343.15,
+              "beta": 0.0009
+            }
+          }
+        }
+      },
+      "cp": 2300.0,
+      "conductivity": 0.16,
+      "mu_ref": 0.004,
+      "mu_law": {
+        "Arrhenius": {
+          "e_r": 3500.0
+        }
+      },
+      "k_law": "Constant",
+      "t_ref": 343.15,
+      "e0": 0.0,
+      "sigma": 0.03,
+      "color": [
+        0.98,
+        0.86,
+        0.55
+      ],
+      "molar_mass": 0.35,
+      "diffusivity": 1e-10,
+      "h_formation": 0.0,
+      "s_standard": 0.0,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.0,
+      "alpha_max": 0.6,
+      "friction_angle": 0.0
+    },
+    {
+      "name": "cire",
+      "kind": "Granular",
+      "eos": {
+        "Tait": {
+          "p0": 101325.0,
+          "b": 1000000000.0,
+          "n": 7.0,
+          "thermal": {
+            "Beta": {
+              "rho0": 900.0,
+              "t0": 293.15,
+              "beta": 0.0003
+            }
+          }
+        }
+      },
+      "cp": 2000.0,
+      "conductivity": 0.24,
+      "mu_ref": 0.001,
+      "mu_law": "Constant",
+      "k_law": "Constant",
+      "t_ref": 293.15,
+      "e0": 0.0,
+      "sigma": 0.0,
+      "color": [
+        0.97,
+        0.95,
+        0.88
+      ],
+      "molar_mass": 0.35,
+      "diffusivity": 0.0,
+      "h_formation": 0.0,
+      "s_standard": 0.0,
+      "cp_slope": 0.0,
+      "radiator": "None",
+      "grain_diameter": 0.002,
+      "alpha_max": 0.6,
+      "friction_angle": 35.0
+    }
+  ],
+  "solids": [
+    {
+      "name": "acier",
+      "rho": 7850.0,
+      "cp": 490.0,
+      "conductivity": 45.0,
+      "color": [
+        0.55,
+        0.57,
+        0.6
+      ]
+    },
+    {
+      "name": "verre",
+      "rho": 2500.0,
+      "cp": 840.0,
+      "conductivity": 1.0,
+      "color": [
+        0.62,
+        0.82,
+        0.8
+      ]
+    }
+  ],
+  "miscible": [],
+  "changes": [
+    {
+      "liquid": "eau",
+      "vapor": "vapeur",
+      "l_ref": 2257000.0,
+      "t_ref": 373.15,
+      "p_ref": 101325.0
+    }
+  ],
+  "fusions": [
+    {
+      "liquid": "cire fondue",
+      "solid": "cire",
+      "t_melt": 331.15,
+      "l_fusion": 200000.0,
+      "supercooling": 0.0,
+      "growth_a": 0.001,
+      "growth_b": 1.9
+    }
+  ],
+  "reactions": [],
+  "mixtures": [],
+  "ambient": "air"
+}
