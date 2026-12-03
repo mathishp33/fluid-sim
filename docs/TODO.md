@@ -1,7 +1,7 @@
 # TODO — Simulation de fluide en Rust
 
 Tous les points portent sur le solveur multiphasique (**[M]**) : le monophasique n'est plus suivi depuis le 2026-11-26, il reste
-tel quel. Mis à jour le 2026-12-02. Ce qui est fait : FEATURES.md.
+tel quel. Mis à jour le 2026-12-03. Ce qui est fait : FEATURES.md.
 À lire avec : PHYSICS.md (les lois de la simulation), MESURES.md (la simulation face aux références), BUGFIXES.md (défauts connus
 et corrigés), et les documents de conception SOLID.md (solides mobiles), GRANULAIRE.md (grains), MULTIPHASE.md (solveur),
 EXPERIENCES.md (protocoles).
@@ -174,6 +174,14 @@ EXPERIENCES.md (protocoles).
 - [M] Trémie : émetteur de grains à débit massique et à fraction choisie (sablier, charbon qui alimente un feu) ; l'émetteur
   remplit sa maille d'une seule phase, ce qui ne convient pas à une poudre (à vérifier).
 - [M] Évent intérieur : maille à pression imposée au milieu du domaine (cheminée, prise d'air), comme un bord ouvert.
+
+### Fenêtre d'expérience
+- [M] Filmer une expérience : dans la fenêtre d'expérience, enregistrer une vidéo de la vue, une image tous les « dt de la vidéo »
+  de temps simulé, réglé par l'utilisateur et indépendant du pas de la simulation (qui varie, souvent bien plus court) — une image
+  toutes les 10 ms simulées lue à 25 images/s donne un ralenti ×4. Les protocoles ont déjà `images toutes les d [affichage]` (série
+  d'images PNG, même rendu que `sauver image`). À voir : le format (MP4 par ffmpeg s'il est installé, sinon GIF animé ou série de
+  PNG), ce qu'on filme (champ affiché, contours des corps, zones, temps simulé incrusté), et un pas plus long que le dt de la vidéo
+  (image répétée, ou pas raccourci pour tomber sur l'instant de l'image).
 
 ---
 
