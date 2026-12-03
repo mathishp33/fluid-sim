@@ -6,8 +6,9 @@
 //!
 //! * Corps libres : pression et vitesse résolues ensemble dans la projection (`body_couplings`, `BodyLowRank` : masse ajoutée
 //!   implicite) ; frottement sur la vitesse du mélange fluide + corps (`mixture_velocity`) ; force du fluide dans `body_force`.
-//!   Fluide collé aux corps en mouvement porté par le déplacement géométrique, transport relatif (`body_attached_flux`) ; traînée
-//!   d'un corps en mouvement approchée à 10 mailles par diamètre (SOLID.md § 8).
+//!   Bilan de volume face par face des mailles qu'un corps traverse : transport relatif (`body_attached_flux`) et fluide porté par
+//!   le corps, au débit du mélange moins l'aire exacte du corps qui passe la face (`carry_fluid`) ; la projection tient la
+//!   divergence du mélange fluide + corps (`body_mixture_extra`) — SOLID.md § 8.
 //!
 //! * La fraction de chaque maille occupée par les corps (`MultiphaseSim::body_frac`) entre dans la fermeture : Σ m/ρ + α_corps = 1
 //!   (`cell_volume`, `cell_closure_g`).
@@ -36,6 +37,9 @@ pub const DISC_SIDES: usize = 96;
 /// fraction de volume de fluide gardée dans une maille entièrement couverte par un corps (le solveur suppose du fluide dans toute
 /// maille non solide) ; une face dont une maille est couverte au-delà de 1 − FLUID_TRACE est fermée
 pub const FLUID_TRACE: f64 = 1e-6;
+/// Maille presque fermée par les corps (place de fluide 1 − α sous ce seuil) : le fluide qui n'a pas pu en sortir quand elle s'est
+/// fermée passe à la voisine du côté du fluide (`carry_fluid`)
+const NEARLY_CLOSED: f64 = 1e-3;
 
 fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
     a[0] * b[1] - a[1] * b[0]
@@ -43,6 +47,11 @@ fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     [a[0] - b[0], a[1] - b[1]]
+}
+
+/// a + t (b − a)
+fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+    [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
 }
 
 /// aire signée (positive dans le sens trigonométrique)
@@ -677,6 +686,91 @@ fn segment_inside_convex(p: [f64; 2], q: [f64; 2], by: &[[f64; 2]], tol: f64) ->
     Some((t0, t1))
 }
 
+/// Point p dans le polygone convexe `poly` (sens trigonométrique), bord compris.
+fn inside_convex(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+    let n = poly.len();
+    (0..n).all(|e| cross(sub(poly[(e + 1) % n], poly[e]), sub(p, poly[e])) >= 0.0)
+}
+
+/// Boîte englobante [x0, y0, x1, y1] de points.
+fn bbox_of(pts: impl IntoIterator<Item = [f64; 2]>) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for p in pts {
+        b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+    }
+    b
+}
+
+/// Intégrale de l'indicatrice du polygone convexe `poly` (sens trigonométrique, boîte `bb`) sur la chaîne du quadrilatère
+/// q = (a, b, c, d) : l'aire de son intersection avec les triangles (a, b, c) et (a, c, d), chacune du signe de l'orientation de
+/// son triangle (le quadrilatère peut se recouper). Triangles d'aire ≤ `eps` ignorés.
+/// Partie du segment a → b dans le polygone convexe `poly` (sens trigonométrique) : intervalle (t0, t1) de son paramètre dans
+/// [0, 1] (Cyrus–Beck), None s'il n'y entre pas.
+fn segment_inside(a: [f64; 2], b: [f64; 2], poly: &[[f64; 2]]) -> Option<(f64, f64)> {
+    let d = sub(b, a);
+    let n = poly.len();
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for e in 0..n {
+        let edge = sub(poly[(e + 1) % n], poly[e]);
+        // dedans : cross(edge, a + t d − poly[e]) ≥ 0
+        let (f0, fd) = (cross(edge, sub(a, poly[e])), cross(edge, d));
+        if fd == 0.0 {
+            if f0 < 0.0 {
+                return None;
+            }
+        } else if fd > 0.0 {
+            t0 = t0.max(-f0 / fd);
+        } else {
+            t1 = t1.min(-f0 / fd);
+        }
+        if t0 >= t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
+}
+
+/// Morceaux du segment a → b hors des polygones convexes `polys` (sens trigonométrique) : intervalles (t0, t1) de son paramètre,
+/// dans l'ordre (complément dans [0, 1] de l'union des parties dans chaque polygone).
+fn segment_outside(a: [f64; 2], b: [f64; 2], polys: &[&[[f64; 2]]]) -> Vec<(f64, f64)> {
+    let mut inside: Vec<(f64, f64)> = polys.iter().filter_map(|p| segment_inside(a, b, p)).collect();
+    if inside.is_empty() {
+        return vec![(0.0, 1.0)];
+    }
+    inside.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out = vec![];
+    let mut t = 0.0;
+    for (s, e) in inside {
+        if s > t + 1e-12 {
+            out.push((t, s));
+        }
+        t = t.max(e);
+    }
+    if t < 1.0 - 1e-12 {
+        out.push((t, 1.0));
+    }
+    out
+}
+
+fn chain_area_in(poly: &[[f64; 2]], bb: [f64; 4], q: &[[f64; 2]; 4], eps: f64) -> f64 {
+    let qb = bbox_of(q.iter().copied());
+    if qb[2] <= bb[0] || qb[0] >= bb[2] || qb[3] <= bb[1] || qb[1] >= bb[3] {
+        return 0.0;
+    }
+    // (tout le quadrilatère dans le corps, convexe : sa chaîne entière)
+    if q.iter().all(|&p| inside_convex(p, poly)) {
+        return polygon_area(q);
+    }
+    let mut s = 0.0;
+    for tri in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+        let a = polygon_area(&tri);
+        if a.abs() > eps {
+            s += a.signum() * polygon_area(&clip_convex(poly, &tri)).abs();
+        }
+    }
+    s
+}
+
 /// Aire de l'union des polygones convexes `polys`, par inclusion–exclusion (l'intersection de convexes est convexe ; une
 /// intersection vide clôt sa branche) — None s'ils ne se recouvrent pas (aucune intersection de plus de `eps`) : leur somme est
 /// alors exacte.
@@ -796,16 +890,19 @@ fn inverse_small(a: &[[f64; 3]; 3], k: usize) -> [[f64; 3]; 3] {
 pub(crate) struct BodyCoupling {
     pub body: usize,
     pub free: bool,
-    /// mailles qui reçoivent le volume que le corps balaie (`push_target`) et sensibilité de ce volume à (X, Y, θ) (m, m, m²) : la
-    /// force de pression est −Σ p_m J_m + `hydro`, et le pas suivant déplacera dt J_m·V de fluide dans la maille m
+    /// mailles du côté du fluide de son bord (`push_target`) et sensibilités J_m (m, m, m²) à (X, Y, θ), morceaux du bord : la force
+    /// de pression est −Σ p_m J_m + `hydro`
     pub cells: Vec<(usize, [f64; 3])>,
+    /// corps libre : volume qu'il apporte aux mailles, J_m·V/dx² (m, m, m² ; `body_face_sensitivities`) — l'opposé de la divergence de
+    /// la part du corps (1 − A) V de la vitesse du mélange. Vide pour un corps imposé ou fixe
+    pub faces: Vec<(usize, [f64; 3])>,
     /// part explicite de la pression : écart hydrostatique entre le centre de ces mailles et le bord du corps, −Σ ρ_m ∫ g·(x − x_m) n dS, et
     /// force de la partie du bord d'un corps libre cachée dans un autre corps (pression de sa maille au début de la projection)
     pub hydro: [f64; 3],
     /// frottement (quantité de mouvement que le corps échange avec le fluide qu'il entraîne) : F_v = fu − D·V
     pub fu: [f64; 3],
     pub d: [[f64; 3]; 3],
-    /// corps libre : V^{n+1} = v0 − dt W Σ_m J_m p_m (W = B (Bᵀ (M + dt D) B)⁻¹ Bᵀ, mouvements permis B)
+    /// corps libre : V^{n+1} = v0 − dt W Σ_m J_m p_m (W = B (Bᵀ (M + dt D) B)⁻¹ Bᵀ, mouvements permis B ; J : `cells`)
     pub w: [[f64; 3]; 3],
     pub v0: [f64; 3],
     /// corps libre : force explicite des contacts et leur amortisseur implicite (force −D_c V), force d'une loi en formule
@@ -852,14 +949,15 @@ impl BodyCoupling {
     }
 }
 
-/// Terme de rang faible que les corps libres ajoutent à la matrice de la projection : (dt/dx²) J W Jᵀ (symétrique, positif).
+/// Terme de rang faible que les corps libres ajoutent à la matrice de la projection : (dt/dx²) F W Fᵀ (symétrique, positif ; F :
+/// `BodyCoupling::faces`).
 pub(crate) struct BodyLowRank {
-    /// pour chaque corps : mailles actives et J_m, matrice (dt/dx²) W
+    /// pour chaque corps : mailles actives et F_m, matrice (dt/dx²) W
     pub blocks: Vec<(Vec<(usize, [f64; 3])>, [[f64; 3]; 3])>,
 }
 
 impl BodyLowRank {
-    /// y += (dt/dx²) J W Jᵀ x
+    /// y += (dt/dx²) F W Fᵀ x
     pub fn apply_add(&self, x: &[f64], y: &mut [f64]) {
         for (cells, s) in &self.blocks {
             let mut t = [0.0; 3];
@@ -891,6 +989,15 @@ pub fn body_fractions(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64) -> Ve
 /// corps couvrent et où ils se recouvrent (corps de groupes de contact différents, pièces d'un mécanisme) prend l'aire exacte de
 /// leur union, par inclusion–exclusion ; sans recouvrement, la somme des corps, exacte.
 pub fn body_fractions_owned(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64) -> (Vec<f64>, Vec<i32>) {
+    let (f, owner, _) = body_fractions_shared(bodies, nx, ny, dx);
+    (f, owner)
+}
+
+/// Mailles où plusieurs corps sont présents : (corps, fraction de la maille qu'il couvre, recouvrements compris).
+pub(crate) type SharedCells = std::collections::HashMap<usize, Vec<(usize, f64)>>;
+
+/// Comme `body_fractions_owned`, avec la fraction de chaque corps dans les mailles qu'en couvrent plusieurs (`for_face_shares`).
+pub(crate) fn body_fractions_shared(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64) -> (Vec<f64>, Vec<i32>, SharedCells) {
     let mut f = vec![0.0; nx * ny];
     let mut owner = vec![-1i32; nx * ny];
     let mut best = vec![0.0f64; nx * ny];
@@ -937,9 +1044,10 @@ pub fn body_fractions_owned(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64)
         }
     }
     // mailles de plusieurs corps : l'aire de leur union s'ils s'y recouvrent
+    let mut shared = SharedCells::new();
     if several && count.iter().any(|&n| n > 1) {
-        let mut parts: Vec<(usize, Vec<[f64; 2]>)> = vec![];
-        for pb in &placed {
+        let mut parts: Vec<(usize, usize, Vec<[f64; 2]>)> = vec![];
+        for (bi, pb) in placed.iter().enumerate() {
             let Some((poly, [i0, i1, j0, j1])) = pb else { continue };
             for j in *j0..=*j1 {
                 for i in *i0..=*i1 {
@@ -948,29 +1056,130 @@ pub fn body_fractions_owned(bodies: &[RigidBody], nx: usize, ny: usize, dx: f64)
                         let (cx0, cy0) = (i as f64 * dx, j as f64 * dx);
                         let part = clip_to_box(poly, cx0, cy0, cx0 + dx, cy0 + dx);
                         if polygon_area(&part) > 0.0 {
-                            parts.push((c, part));
+                            parts.push((c, bi, part));
                         }
                     }
                 }
             }
         }
         // (tri stable : les morceaux d'une maille restent dans l'ordre des corps)
-        parts.sort_by_key(|(c, _)| *c);
+        parts.sort_by_key(|(c, _, _)| *c);
         let mut k = 0;
         while k < parts.len() {
             let c = parts[k].0;
-            let e = k + parts[k..].iter().take_while(|(cc, _)| *cc == c).count();
-            let polys: Vec<&[[f64; 2]]> = parts[k..e].iter().map(|(_, p)| p.as_slice()).collect();
+            let e = k + parts[k..].iter().take_while(|(cc, _, _)| *cc == c).count();
+            let polys: Vec<&[[f64; 2]]> = parts[k..e].iter().map(|(_, _, p)| p.as_slice()).collect();
             if let Some(u) = union_area(&polys, 1e-12 * cell_area) {
                 f[c] = u / cell_area;
             }
+            shared.insert(c, parts[k..e].iter().map(|(_, bi, p)| (*bi, polygon_area(p).abs() / cell_area)).collect());
             k = e;
         }
     }
     for a in &mut f {
         *a = a.clamp(0.0, 1.0);
     }
-    (f, owner)
+    (f, owner, shared)
+}
+
+/// Parts des corps dans la face `seg` entre les mailles a et b (None : bord du domaine), d'après les fractions `frac`, les
+/// propriétaires `owner`, les mailles partagées `shared` et les polygones des corps `polys` : f(corps, part) pour chacun (un corps
+/// peut venir deux fois). Un seul corps autour : celui qui couvre le plus la plus couverte des deux mailles, part 1. Plusieurs —
+/// dans l'une des deux, ou un corps différent de chaque côté :
+/// * face touchée par les corps : chacun au prorata de la longueur de la face qu'il couvre seul, rapportée à celle que les corps
+///   couvrent. La part du mélange (1 − A) V d'une face couverte par un seul corps avance ainsi à sa vitesse, comme le corps dont
+///   le transport compte l'aire qui la passe (`carry_fluid`), et une face dans la partie commune de deux corps n'a pas de vitesse :
+///   le transport n'y compte rien non plus. (Le seul corps de la plus couverte des deux mailles faisait du mélange une fausse
+///   source de volume là où deux corps se partagent une face : 15 % d'une maille par pas où deux pendules se croisaient, des
+///   pointes de pression de 50 kPa dans l'air.)
+/// * face hors des corps : chacun au prorata de ses fractions dans les deux mailles (parts de somme 1).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_face_shares(
+    frac: &[f64],
+    owner: &[i32],
+    shared: &SharedCells,
+    polys: &[Vec<[f64; 2]>],
+    a: Option<usize>,
+    b: Option<usize>,
+    seg: [[f64; 2]; 2],
+    mut f: impl FnMut(usize, f64),
+) {
+    let fr = |c: Option<usize>| c.map_or(0.0, |c| frac[c]);
+    let (fa, fb) = (fr(a), fr(b));
+    if !(fa > 0.0 || fb > 0.0) {
+        return;
+    }
+    let own = |c: Option<usize>| -> Option<usize> {
+        let c = c?;
+        (frac[c] > 0.0 && owner[c] >= 0).then(|| owner[c] as usize)
+    };
+    let (oa, ob) = (own(a), own(b));
+    let (ma, mb) = (a.and_then(|c| shared.get(&c)), b.and_then(|c| shared.get(&c)));
+    if ma.is_none() && mb.is_none() && !(oa.is_some() && ob.is_some() && oa != ob) {
+        if let Some(o) = if fa >= fb { oa } else { ob } {
+            f(o, 1.0);
+        }
+        return;
+    }
+    let sum = |c: Option<usize>, m: Option<&Vec<(usize, f64)>>| -> f64 {
+        match (c, m) {
+            (_, Some(m)) => m.iter().map(|e| e.1).sum(),
+            (Some(c), None) => own(Some(c)).map_or(0.0, |_| frac[c]),
+            _ => 0.0,
+        }
+    };
+    let tot = sum(a, ma) + sum(b, mb);
+    if !(tot > 0.0) {
+        return;
+    }
+    // corps autour de la face, une fois chacun, et la partie de la face dans chacun
+    let mut cands: Vec<usize> = Vec::with_capacity(4);
+    for (c, m) in [(a, ma), (b, mb)] {
+        match (c, m) {
+            (_, Some(m)) => cands.extend(m.iter().map(|e| e.0)),
+            (Some(c), None) => cands.extend(own(Some(c))),
+            _ => {}
+        }
+    }
+    cands.sort_unstable();
+    cands.dedup();
+    let iv: Vec<(usize, f64, f64)> =
+        cands.iter().filter_map(|&k| polys.get(k).and_then(|p| segment_inside(seg[0], seg[1], p)).map(|(t0, t1)| (k, t0, t1))).collect();
+    if !iv.is_empty() {
+        let mut ts: Vec<f64> = iv.iter().flat_map(|&(_, t0, t1)| [t0, t1]).collect();
+        ts.sort_by(f64::total_cmp);
+        ts.dedup();
+        let (mut cov, mut alone) = (0.0, vec![0.0; iv.len()]);
+        for w in ts.windows(2) {
+            let (len, mid) = (w[1] - w[0], 0.5 * (w[0] + w[1]));
+            let mut inside = iv.iter().enumerate().filter(|(_, &(_, t0, t1))| t0 <= mid && mid <= t1);
+            if let Some((q, _)) = inside.next() {
+                cov += len;
+                if inside.next().is_none() {
+                    alone[q] += len;
+                }
+            }
+        }
+        if cov > 1e-9 {
+            for (q, &(k, _, _)) in iv.iter().enumerate() {
+                if alone[q] > 0.0 {
+                    f(k, alone[q] / cov);
+                }
+            }
+            return;
+        }
+    }
+    for (c, m) in [(a, ma), (b, mb)] {
+        match (c, m) {
+            (_, Some(m)) => m.iter().for_each(|&(k, x)| f(k, x / tot)),
+            (Some(c), None) => {
+                if let Some(o) = own(Some(c)) {
+                    f(o, frac[c] / tot);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl super::multiphase::MultiphaseSim {
@@ -981,26 +1190,30 @@ impl super::multiphase::MultiphaseSim {
     }
 
     /// Recalcule `body_frac` depuis la position des corps (à appeler après en avoir ajouté, retiré ou déplacé), et, s'il y a des corps
-    /// en mouvement, la vitesse normale du corps aux faces bordées par une maille couverte (celle du corps qui couvre le plus la plus
-    /// couverte des deux mailles, au centre de la face).
+    /// en mouvement, la vitesse normale des corps aux faces bordées par une maille couverte (au centre de la face, celle des corps
+    /// qui la portent au prorata de leur part, `for_face_shares`).
     pub fn update_body_fractions(&mut self) {
         if self.bodies.is_empty() {
             if self.body_frac.iter().any(|&a| a != 0.0) {
                 self.body_frac.iter_mut().for_each(|a| *a = 0.0);
             }
+            self.body_shared.clear();
+            self.body_polys.clear();
             self.body_vel_u.clear();
             self.body_vel_v.clear();
             return;
         }
         let (nx, ny) = (self.nx, self.ny);
-        let (frac, owner) = body_fractions_owned(&self.bodies, nx, ny, self.dx);
+        let (frac, owner, shared) = body_fractions_shared(&self.bodies, nx, ny, self.dx);
         self.body_frac = frac;
         self.body_owner = owner;
+        self.body_shared = shared;
+        self.body_polys = self.bodies.iter().map(|b| b.world_vertices()).collect();
         self.update_body_face_velocities();
     }
 
-    /// Vitesse normale du corps aux faces bordées par une maille couverte (corps en mouvement ; vides sinon), depuis les fractions et
-    /// propriétaires courants.
+    /// Vitesse normale des corps aux faces bordées par une maille couverte (corps en mouvement ; vides sinon), depuis les fractions,
+    /// propriétaires et mailles partagées courants (`face_shares`).
     pub(crate) fn update_body_face_velocities(&mut self) {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         if !self.has_moving_bodies() || self.body_owner.len() != nx * ny {
@@ -1012,18 +1225,20 @@ impl super::multiphase::MultiphaseSim {
         for j in 0..ny {
             for i in 0..=nx {
                 let (a, b) = ((i > 0).then(|| j * nx + i - 1), (i < nx).then(|| j * nx + i));
-                if let Some(k) = self.face_owner(a, b) {
-                    vu[j * (nx + 1) + i] = self.bodies[k].velocity_at([i as f64 * dx, (j as f64 + 0.5) * dx])[0];
-                }
+                let x = [i as f64 * dx, (j as f64 + 0.5) * dx];
+                let mut v = 0.0;
+                self.face_shares(a, b, self.u_face_seg(i, j), |k, w| v += w * self.bodies[k].velocity_at(x)[0]);
+                vu[j * (nx + 1) + i] = v;
             }
         }
         let mut vv = vec![0.0; nx * (ny + 1)];
         for j in 0..=ny {
             for i in 0..nx {
                 let (a, b) = ((j > 0).then(|| (j - 1) * nx + i), (j < ny).then(|| j * nx + i));
-                if let Some(k) = self.face_owner(a, b) {
-                    vv[j * nx + i] = self.bodies[k].velocity_at([(i as f64 + 0.5) * dx, j as f64 * dx])[1];
-                }
+                let x = [(i as f64 + 0.5) * dx, j as f64 * dx];
+                let mut v = 0.0;
+                self.face_shares(a, b, self.v_face_seg(i, j), |k, w| v += w * self.bodies[k].velocity_at(x)[1]);
+                vv[j * nx + i] = v;
             }
         }
         self.body_vel_u = vu;
@@ -1059,26 +1274,40 @@ impl super::multiphase::MultiphaseSim {
         (wu, wv)
     }
 
-    /// Débit du fluide COLLÉ aux corps en mouvement, A V_corps aux faces qu'ils portent (None sans corps en mouvement). Le volume
-    /// qu'un corps balaie est déplacé par `push_fluid` ; le transport des masses et les bilans de volume (divergence de la projection,
-    /// travail de pression) ne voient que le débit RELATIF u − A V_corps. Sans cela, le fluide qui avance avec le corps sortait deux
-    /// fois de la maille qu'il quitte : la projection le freinait devant le corps (fluide qui borde à 0.8 V un disque qui suit le
-    /// courant ; traînée d'un disque tiré deux fois trop forte).
+    /// Débit du fluide COLLÉ aux corps en mouvement, A V_corps aux faces qu'ils portent (None sans corps en mouvement). Le transport
+    /// des masses ne voit que le débit RELATIF u − A V_corps ; le fluide qui avance avec le corps passe les faces au débit du
+    /// mélange, moins l'aire du corps qui les traverse (`carry_fluid`). Sans cela, il sortait deux fois de la maille qu'il quitte :
+    /// la projection le freinait devant le corps (fluide qui borde à 0.8 V un disque qui suit le courant ; traînée d'un disque tiré
+    /// deux fois trop forte).
     pub(crate) fn body_attached_flux(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        self.body_face_flux(false)
+    }
+
+    /// Part du corps de la vitesse du MÉLANGE aux faces intérieures qu'un corps en mouvement porte, (1 − A) V_corps (None sans corps
+    /// en mouvement) : la vitesse du mélange y est u + (1 − A) V_corps, et c'est sa divergence que tiennent la projection et le
+    /// travail de pression — le volume que le fluide d'une maille perd ou gagne, une fois ôtée la place que les corps y prennent
+    /// (`carry_fluid` transporte exactement ce débit, moins l'aire des corps qui passe chaque face).
+    pub(crate) fn body_mixture_extra(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        self.body_face_flux(true)
+    }
+
+    /// A V_corps (`mixture` faux) ou (1 − A) V_corps (vrai) aux faces intérieures portées par un corps, entre deux mailles non
+    /// solides — ni le fluide collé ni le fluide porté ne traversent le bord du domaine (sans cela, un disque qui rebondit sur le fond
+    /// faisait passer de l'eau à travers la paroi) ni une face de solide (que le transport des masses saute).
+    fn body_face_flux(&self, mixture: bool) -> Option<(Vec<f64>, Vec<f64>)> {
         let (nx, ny) = (self.nx, self.ny);
         if !self.has_moving_bodies() || self.body_vel_u.len() != (nx + 1) * ny || self.body_vel_v.len() != nx * (ny + 1) {
             return None;
         }
+        let part = |a: f64| if mixture { 1.0 - a } else { a };
         let mut eu = vec![0.0; (nx + 1) * ny];
         let mut ev = vec![0.0; nx * (ny + 1)];
-        // (faces intérieures seulement : le fluide collé ne traverse pas le bord du domaine — sans cela, un disque qui rebondit sur le
-        // fond faisait passer de l'eau à travers la paroi)
         for j in 0..ny {
             for i in 1..nx {
                 let f = j * (nx + 1) + i;
                 let vb = self.body_vel_u[f];
-                if vb != 0.0 {
-                    eu[f] = self.u_open(i, j) * vb;
+                if vb != 0.0 && !self.is_solid(j * nx + i - 1) && !self.is_solid(j * nx + i) {
+                    eu[f] = part(self.u_open(i, j)) * vb;
                 }
             }
         }
@@ -1086,8 +1315,8 @@ impl super::multiphase::MultiphaseSim {
             for i in 0..nx {
                 let f = j * nx + i;
                 let vb = self.body_vel_v[f];
-                if vb != 0.0 {
-                    ev[f] = self.v_open(i, j) * vb;
+                if vb != 0.0 && !self.is_solid((j - 1) * nx + i) && !self.is_solid(j * nx + i) {
+                    ev[f] = part(self.v_open(i, j)) * vb;
                 }
             }
         }
@@ -1147,13 +1376,34 @@ impl super::multiphase::MultiphaseSim {
         }
     }
 
-    /// corps qui porte la face entre les mailles a et b (None : bord du domaine) : celui qui couvre le plus la plus couverte des deux
-    fn face_owner(&self, a: Option<usize>, b: Option<usize>) -> Option<usize> {
-        let fa = a.map_or(0.0, |c| self.body_frac[c]);
-        let fb = b.map_or(0.0, |c| self.body_frac[c]);
-        let c = if fa >= fb { a } else { b }?;
-        let o = *self.body_owner.get(c)?;
-        (self.body_frac[c] > 0.0 && o >= 0).then(|| o as usize)
+    /// parts des corps dans la face `seg` entre les mailles a et b (None : bord du domaine) : f(corps, part) (`for_face_shares`)
+    fn face_shares(&self, a: Option<usize>, b: Option<usize>, seg: [[f64; 2]; 2], f: impl FnMut(usize, f64)) {
+        if self.body_owner.len() == self.body_frac.len() {
+            for_face_shares(&self.body_frac, &self.body_owner, &self.body_shared, &self.body_polys, a, b, seg, f);
+        }
+    }
+
+    /// part du corps k dans la face `seg` entre les mailles a et b
+    fn face_share(&self, a: Option<usize>, b: Option<usize>, seg: [[f64; 2]; 2], k: usize) -> f64 {
+        let mut w = 0.0;
+        self.face_shares(a, b, seg, |kk, x| {
+            if kk == k {
+                w += x
+            }
+        });
+        w
+    }
+
+    /// face u (i, j) : de (i dx, j dx) à (i dx, (j + 1) dx)
+    fn u_face_seg(&self, i: usize, j: usize) -> [[f64; 2]; 2] {
+        let (x, y) = (i as f64 * self.dx, j as f64 * self.dx);
+        [[x, y], [x, y + self.dx]]
+    }
+
+    /// face v (i, j) : de (i dx, j dx) à ((i + 1) dx, j dx)
+    fn v_face_seg(&self, i: usize, j: usize) -> [[f64; 2]; 2] {
+        let (x, y) = (i as f64 * self.dx, j as f64 * self.dx);
+        [[x, y], [x + self.dx, y]]
     }
 
     /// Maille entièrement couverte par un corps (il n'y reste que la trace FLUID_TRACE de fluide, toutes ses faces sont fermées) : sa
@@ -1178,7 +1428,8 @@ impl super::multiphase::MultiphaseSim {
     /// Ouverture d'une face entre deux mailles de fractions de corps a et b : 1 − max(a, b), 0 si l'une est entièrement couverte.
     /// Une maille couverte à 1 − φ a ainsi toutes ses faces ouvertes à φ au plus : une face ne débite jamais plus que la place de
     /// fluide de ses mailles, conductance et capacité y diminuent ensemble (les schémas explicites gardent le pas du fluide pur). Le
-    /// fluide qu'un corps en mouvement balaie n'a donc pas à sortir par une face presque fermée : il est déplacé (`push_fluid`).
+    /// fluide qu'un corps en mouvement balaie ne sort pas par cette ouverture : il est porté par le corps à travers la part de la face
+    /// que le corps ne couvre pas (`carry_fluid`).
     #[inline]
     fn opening(a: f64, b: f64) -> f64 {
         let m = a.max(b);
@@ -1255,11 +1506,20 @@ impl super::multiphase::MultiphaseSim {
     }
 
     /// Avance les corps de t0 à t1 : mouvement imposé par l'intégrale exacte de leur loi, corps libres à la vitesse que la projection
-    /// précédente leur a donnée (rotation exacte autour d'un pivot). Recalcule fractions et faces, puis déplace le fluide qu'ils ont
-    /// balayé (`push_fluid`). Un corps libre ne sort pas du domaine et n'entre pas dans un solide : il s'arrête contre (les vrais
-    /// contacts, avec rebond et frottement, sont l'étape 4).
-    pub(crate) fn move_bodies(&mut self, t0: f64, t1: f64) {
+    /// précédente leur a donnée (rotation exacte autour d'un pivot). Recalcule fractions et faces, puis fait passer les faces au
+    /// fluide qu'ils portent (`carry_fluid`). Un corps libre ne sort pas du domaine et n'entre pas dans un solide : il s'arrête contre
+    /// (les contacts, mp_contacts.rs, le repoussent avant). Retourne la vitesse moyenne du corps sur le pas aux faces intérieures
+    /// qu'il portait au début du pas (None si aucun corps n'a bougé) : avec le débit relatif, la vitesse du mélange qui a transporté
+    /// les masses (voir `step_raw`) ; et la place prise par les corps dans chaque maille que les faces n'ont pas vue passer
+    /// (`carry_fluid`).
+    pub(crate) fn move_bodies(&mut self, t0: f64, t1: f64) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        if self.body_owner.len() != self.nx * self.ny {
+            self.update_body_fractions();
+        }
         let old = self.body_frac.clone();
+        let old_owner = self.body_owner.clone();
+        let old_shared = self.body_shared.clone();
+        let poses: Vec<([f64; 2], f64)> = self.bodies.iter().map(|b| (b.pos, b.angle)).collect();
         // pièces des mécanismes : posées par eux (corps menés)
         if !self.mechanisms.is_empty() {
             self.advance_mechanisms(t0, t1);
@@ -1291,10 +1551,11 @@ impl super::multiphase::MultiphaseSim {
             b.last_vel = b.vel;
         }
         self.update_body_fractions();
-        self.push_fluid(&old);
+        let carried = self.carry_fluid(&old, &old_owner, &old_shared, &poses, t1 - t0);
         if self.has_free_bodies() {
             self.update_contact_springs(t1 - t0);
         }
+        carried
     }
 
     /// le corps k s'enfonce-t-il de plus d'une demi-maille hors du domaine ou dans une maille solide ?
@@ -1311,8 +1572,9 @@ impl super::multiphase::MultiphaseSim {
         f.iter().enumerate().any(|(c, &a)| a > 0.25 && self.is_solid(c))
     }
 
-    /// Maille où va le fluide que les corps balaient dans la maille c (ou d'où vient celui qu'ils y découvrent) : la voisine du côté
-    /// opposé aux corps (direction −∇α_corps), ni solide ni entièrement couverte. None s'il n'y en a pas.
+    /// Maille du côté du fluide d'une maille c que les corps couvrent en partie : la voisine du côté opposé aux corps (direction
+    /// −∇α_corps), ni solide ni entièrement couverte — celle dont la pression agit sur le morceau du bord d'un corps dans c
+    /// (`body_couplings`). None s'il n'y en a pas.
     pub(crate) fn push_target(&self, c: usize) -> Option<usize> {
         let (nx, ny) = (self.nx, self.ny);
         let cap = 1.0 - FLUID_TRACE;
@@ -1344,111 +1606,306 @@ impl super::multiphase::MultiphaseSim {
         best.map(|(n, _)| n)
     }
 
-    /// Le fluide que les corps viennent de balayer dans une maille passe à la maille voisine du côté opposé au corps (direction
-    /// −∇α_corps) ; une maille qu'ils découvrent prend le sien à cette voisine. Masses et énergies sont transférées telles quelles :
-    /// conservatif, et la fermeture de la maille balayée reste exacte. La projection n'a plus qu'à évacuer le petit excédent (au plus
-    /// le volume balayé en un pas) d'une maille bien ouverte. Sans cela, ce fluide devait sortir par une face de plus en plus fermée à
-    /// mesure que la maille se couvrait : pression qui tend vers l'infini.
-    fn push_fluid(&mut self, old: &[f64]) {
-        let (nx, ny) = (self.nx, self.ny);
-        let cap = 1.0 - FLUID_TRACE;
-        // corps libres : volume déplacé dans chaque maille, que la projection précédente a anticipé (`push_src`, voir solve_pressure)
-        let track = self.has_free_bodies();
-        if track {
-            self.push_src = vec![0.0; nx * ny];
-        } else if !self.push_src.is_empty() {
-            self.push_src.clear();
+    /// Fluide porté par les corps pendant leur pas (SOLID.md § 8). Le transport des masses a fait passer le débit RELATIF aux
+    /// corps, u − A V (`body_attached_flux`) ; le fluide qui avance avec un corps passe ensuite chaque face intérieure :
+    /// P = dt dx V̄ (faces que le corps portait au début du pas) − B, V̄ la vitesse normale moyenne du corps sur le pas au centre de
+    /// la face, B l'aire exacte du corps qui a passé la face pendant le pas. Le débit total du fluide est celui du mélange moins
+    /// celui du corps : la place qu'un corps prend ou rend à une maille est compensée exactement, face par face, et il ne reste au
+    /// bilan de volume que la divergence de la vitesse du mélange, que la projection tient (`body_mixture_extra`). Dans un
+    /// écoulement qui suit le corps, P est le fluide qui passe la part ouverte de la face : rien à corriger, aucune pression
+    /// parasite. (Le déplacement d'avant poussait toute la place prise dans une maille vers UNE voisine : juste en somme, faux
+    /// maille par maille, et la projection corrigeait l'écart — pression de ±10 ½ρU²d sur un disque qui suit le courant dans l'eau,
+    /// selon sa position dans la maille ; traînée d'un disque tiré 30 % trop forte.)
+    ///
+    /// B : le corps va de sa position de début de pas à celle de fin par un mouvement rigide M. Les points du corps de début de pas
+    /// qui passent le côté a → b d'une maille (sens trigonométrique, donc vers l'extérieur) remplissent la chaîne du quadrilatère
+    /// (a, b, T b, T a), T = M⁻¹ ; ces chaînes pavent la différence entre la maille et son image par T. La somme sur les quatre
+    /// côtés est donc exactement la place que le corps rend à la maille, et une face couverte tout le pas a B = dt dx V̄ (P = 0).
+    ///
+    /// Masses et énergies passent de la maille amont (au sens de P) à l'autre, en proportion ; une maille ne donne pas plus que son
+    /// fluide moins la trace FLUID_TRACE. Retourne V̄ aux faces portées au début du pas et, par maille, la place prise par les corps
+    /// que les faces n'ont pas vue passer (en fraction de maille : là où la matière d'un corps passe le bord d'un autre, le long
+    /// d'une paroi solide) ; None si aucun corps n'a bougé.
+    fn carry_fluid(
+        &mut self,
+        old: &[f64],
+        old_owner: &[i32],
+        old_shared: &SharedCells,
+        poses: &[([f64; 2], f64)],
+        dt: f64,
+    ) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        if !(dt > 0.0) || poses.len() != self.bodies.len() || old.len() != nx * ny {
+            return None;
         }
-        for c in 0..nx * ny {
-            if self.is_solid(c) {
-                continue;
-            }
-            let (a0, a1) = (old[c].min(cap), self.body_frac[c].min(cap));
-            let d = a1 - a0;
-            if d.abs() < 1e-12 {
-                continue;
-            }
-            let Some(n) = self.push_target(c) else {
-                if track {
-                    self.push_src[c] += d;
+        let a2 = dx * dx;
+        let eps = 1e-14 * a2;
+        let cap = 1.0 - FLUID_TRACE;
+        let (mut pu, mut pv) = (vec![0.0; (nx + 1) * ny], vec![0.0; nx * (ny + 1)]);
+        let (mut cu, mut cv) = (vec![0.0; (nx + 1) * ny], vec![0.0; nx * (ny + 1)]);
+        // aire des corps entrée dans chaque maille par ses faces (fraction de maille)
+        let mut through = vec![0.0; nx * ny];
+        let (mut fu, mut fv): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+        // mailles entièrement ou presque couvertes en fin de pas, près des corps qui ont bougé
+        let mut covered: Vec<usize> = vec![];
+        // part du corps k dans la face pa → pb entre les mailles a et b au début du pas (`for_face_shares` ; polygones `starts`,
+        // plus bas)
+        let share0 = |starts: &[Vec<[f64; 2]>], a: usize, b: usize, pa: [f64; 2], pb: [f64; 2], k: usize| -> f64 {
+            let mut w = 0.0;
+            for_face_shares(old, old_owner, old_shared, starts, Some(a), Some(b), [pa, pb], |kk, x| {
+                if kk == k {
+                    w += x
                 }
+            });
+            w
+        };
+        let ci = |x: f64, n: usize| ((x / dx).floor().max(0.0) as usize).min(n - 1);
+        // corps qui se chevauchent (groupes de contact différents) : le fluide voit leur union. Les corps bougent l'un après l'autre
+        // (ceux d'avant déjà en fin de pas, ceux d'après encore au début) et seul compte ce qui passe une face hors des autres : la
+        // matière d'un corps qui traverse une face dans un autre ne déplace pas de fluide (comptée, elle faisait circuler du fluide
+        // dans la partie commune — pointes de pression, pendules qui divergeaient en se croisant). Le reste du changement de l'union,
+        // la partie commune qui grandit ou rétrécit, passe par la fermeture (le compenser en déplaçant du fluide vers la maille du
+        // côté du fluide remplissait de fluide des mailles que l'union couvre presque entièrement)
+        let ends: Vec<Vec<[f64; 2]>> = self.bodies.iter().map(|b| b.world_vertices()).collect();
+        let starts: Vec<Vec<[f64; 2]>> = self
+            .bodies
+            .iter()
+            .zip(poses)
+            .zip(&ends)
+            .map(|((b, &(p0, a0)), v1)| {
+                let (s, c) = (a0 - b.angle).sin_cos();
+                v1.iter()
+                    .map(|&x| {
+                        let r = sub(x, b.pos);
+                        [p0[0] + c * r[0] - s * r[1], p0[1] + s * r[0] + c * r[1]]
+                    })
+                    .collect()
+            })
+            .collect();
+        let bb_ends: Vec<[f64; 4]> = ends.iter().map(|v| bbox_of(v.iter().copied())).collect();
+        let bb_starts: Vec<[f64; 4]> = starts.iter().map(|v| bbox_of(v.iter().copied())).collect();
+        let mut moved = false;
+        for k in 0..self.bodies.len() {
+            let (p0, a0) = poses[k];
+            let b = &self.bodies[k];
+            if p0 == b.pos && a0 == b.angle {
                 continue;
+            }
+            moved = true;
+            // les autres corps pendant son mouvement
+            let others: Vec<(&[[f64; 2]], [f64; 4])> = (0..self.bodies.len())
+                .filter(|&j| j != k)
+                .map(|j| if j < k { (&ends[j][..], bb_ends[j]) } else { (&starts[j][..], bb_starts[j]) })
+                .collect();
+            // T : position de fin de pas → position de début de pas du même point du corps
+            let p1 = b.pos;
+            let (s, c) = (a0 - b.angle).sin_cos();
+            let tmap = |x: [f64; 2]| -> [f64; 2] {
+                let r = sub(x, p1);
+                [p0[0] + c * r[0] - s * r[1], p0[1] + s * r[0] + c * r[1]]
             };
-            if d > 0.0 {
-                // pousser la part balayée du fluide de c vers n
-                self.transfer_fluid(c, n, (d / (1.0 - a0)).min(1.0));
-                if track {
-                    self.push_src[n] += d;
+            let poly1 = b.world_vertices();
+            let poly0: Vec<[f64; 2]> = poly1.iter().map(|&x| tmap(x)).collect();
+            let bb0 = bbox_of(poly0.iter().copied());
+            let bb = bbox_of(poly0.iter().chain(poly1.iter()).copied());
+            let (i0, i1) = (ci(bb[0], nx).saturating_sub(1), (ci(bb[2], nx) + 1).min(nx - 1));
+            let (j0, j1) = (ci(bb[1], ny).saturating_sub(1), (ci(bb[3], ny) + 1).min(ny - 1));
+            covered.extend((j0..=j1).flat_map(|j| (i0..=i1).map(move |i| j * nx + i)).filter(|&c| self.body_frac[c] >= 1.0 - NEARLY_CLOSED));
+            // (P sur la face, V̄ si le corps y a une part, aire du corps qui l'a passée) pour le côté pa → pb sortant de la maille `lo`
+            // vers `hi`
+            let face = |lo: usize, hi: usize, pa: [f64; 2], pb: [f64; 2]| -> Option<(f64, Option<f64>, f64)> {
+                if self.is_solid(lo) || self.is_solid(hi) {
+                    return None;
                 }
-            } else {
-                // reprendre à n de quoi remplir la place libérée (au plus la moitié de son fluide ; la projection fait le reste)
-                let phi_n = 1.0 - self.body_frac[n].min(cap);
-                let q = ((-d) / phi_n).min(0.5);
-                self.transfer_fluid(n, c, q);
-                // maille qui sort du corps : sa pression (non résolue tant qu'elle était couverte, `body_trace`) est celle de n
-                if old[c] >= cap {
-                    self.p[c] = self.p[n];
+                let w0 = share0(&starts, lo, hi, pa, pb, k);
+                let fb = bbox_of([pa, pb]);
+                let near: Vec<&[[f64; 2]]> = others
+                    .iter()
+                    .filter(|(_, ob)| ob[0] <= fb[2] && ob[2] >= fb[0] && ob[1] <= fb[3] && ob[3] >= fb[1])
+                    .map(|(v, _)| *v)
+                    .collect();
+                let pieces = if near.is_empty() { vec![(0.0, 1.0)] } else { segment_outside(pa, pb, &near) };
+                let mut swept = 0.0;
+                for (t0, t1) in pieces {
+                    let (qa, qb) = (lerp(pa, pb, t0), lerp(pa, pb, t1));
+                    swept += chain_area_in(&poly0, bb0, &[qa, qb, tmap(qb), tmap(qa)], eps);
                 }
-                if track {
-                    self.push_src[n] -= q * phi_n;
-                    self.push_src[c] += q * phi_n + d;
+                // (sa part de la vitesse du mélange, `for_face_shares` : celle de la face dans la partie commune avec un autre corps est
+                // déjà nulle)
+                let full = if w0 > 0.0 { w0 * polygon_area(&[pa, pb, tmap(pb), tmap(pa)]) } else { 0.0 };
+                if swept == 0.0 && w0 == 0.0 {
+                    return None;
+                }
+                Some((full - swept, (w0 > 0.0).then(|| full / (dt * dx)), swept))
+            };
+            // faces u (i, j), 1 ≤ i < nx : côté vers le haut, sortant de la maille de gauche
+            for j in j0..=j1 {
+                for i in i0.max(1)..=(i1 + 1).min(nx - 1) {
+                    let (x, y) = (i as f64 * dx, j as f64 * dx);
+                    if let Some((p, vbar, sw)) = face(j * nx + i - 1, j * nx + i, [x, y], [x, y + dx]) {
+                        let f = j * (nx + 1) + i;
+                        pu[f] += p;
+                        through[j * nx + i - 1] -= sw / a2;
+                        through[j * nx + i] += sw / a2;
+                        if let Some(v) = vbar {
+                            cu[f] += v;
+                        }
+                        fu.push(f);
+                    }
                 }
             }
-            // travail du corps sur le fluide, p·ΔV : le déplacement n'en porte pas (la projection répartit ensuite l'excédent ou le
-            // manque de n sans travail net), sans lui le gaz qu'un piston comprime ne chauffait pas comme une adiabatique
-            let w = self.p[n] * d;
-            self.add_body_work(n, w);
+            // faces v (i, j), 1 ≤ j < ny : côté vers la gauche, sortant de la maille du bas
+            for j in j0.max(1)..=(j1 + 1).min(ny - 1) {
+                for i in i0..=i1 {
+                    let (x, y) = (i as f64 * dx, j as f64 * dx);
+                    if let Some((p, vbar, sw)) = face((j - 1) * nx + i, j * nx + i, [x + dx, y], [x, y]) {
+                        let f = j * nx + i;
+                        pv[f] += p;
+                        through[(j - 1) * nx + i] -= sw / a2;
+                        through[j * nx + i] += sw / a2;
+                        if let Some(v) = vbar {
+                            cv[f] += v;
+                        }
+                        fv.push(f);
+                    }
+                }
+            }
+        }
+        if !moved {
+            return None;
+        }
+        // place prise par les corps que les faces n'ont pas vue passer : changement de l'union moins l'aire entrée par les faces
+        let unseen: Vec<f64> = (0..nx * ny)
+            .map(|c| if self.is_solid(c) { 0.0 } else { self.body_volume(c) - old[c].min(cap) - through[c] })
+            .collect();
+        fu.sort_unstable();
+        fu.dedup();
+        fv.sort_unstable();
+        fv.dedup();
+        // transferts (donneuse, receveuse, volume en fraction de maille)
+        let mut tr: Vec<(usize, usize, f64)> = Vec::with_capacity(fu.len() + fv.len());
+        for &f in &fu {
+            let x = pu[f] / a2;
+            let (i, j) = (f % (nx + 1), f / (nx + 1));
+            let (l, r) = (j * nx + i - 1, j * nx + i);
+            if x > 0.0 {
+                tr.push((l, r, x));
+            } else if x < 0.0 {
+                tr.push((r, l, -x));
+            }
+        }
+        for &f in &fv {
+            let x = pv[f] / a2;
+            let (i, j) = (f % nx, f / nx);
+            let (d, u) = ((j - 1) * nx + i, j * nx + i);
+            if x > 0.0 {
+                tr.push((d, u, x));
+            } else if x < 0.0 {
+                tr.push((u, d, -x));
+            }
+        }
+        tr.sort_by_key(|t| t.0);
+        // part q du fluide de chaque donneuse (toutes ses faces ensemble : au plus son fluide moins la trace), et ce qu'elle donne,
+        // lus avant tout transfert
+        let (np, ng) = (self.mass.len(), self.eg.len());
+        let w = np + ng + 1;
+        let mut amt: Vec<f64> = Vec::with_capacity(tr.len() * w);
+        let mut qs: Vec<f64> = Vec::with_capacity(tr.len());
+        let mut k = 0;
+        while k < tr.len() {
+            let d = tr[k].0;
+            let e = k + tr[k..].iter().take_while(|t| t.0 == d).count();
+            let vd = self.cell_volume(d, self.p[d]) - self.body_volume(d);
+            let out: f64 = tr[k..e].iter().map(|t| t.2).sum();
+            let s = if vd > FLUID_TRACE && out > 0.0 { ((vd - FLUID_TRACE) / out).min(1.0) / vd } else { 0.0 };
+            for t in &tr[k..e] {
+                let q = s * t.2;
+                qs.push(q);
+                amt.extend((0..np).map(|kk| self.mass[kk][d] * q));
+                amt.extend((0..ng).map(|g| self.eg[g][d] * q));
+                amt.push(self.e[d] * q);
+            }
+            k = e;
+        }
+        // (receveuse qui sort d'un corps, donneuse, volume)
+        let mut fresh: Vec<(usize, usize, f64)> = vec![];
+        for (t, &(d, r, vol)) in tr.iter().enumerate() {
+            let q = qs[t];
+            if !(q > 0.0) {
+                continue;
+            }
+            let m = &amt[t * w..(t + 1) * w];
+            for kk in 0..np {
+                let a = self.alpha[kk][d];
+                self.mass[kk][d] -= m[kk];
+                self.mass[kk][r] += m[kk];
+                self.count_transfer(kk, d, r, q * a, m[kk]);
+            }
+            for g in 0..ng {
+                self.eg[g][d] -= m[np + g];
+                self.eg[g][r] += m[np + g];
+            }
+            self.e[d] -= m[np + ng];
+            self.e[r] += m[np + ng];
+            if old[r] >= cap && self.body_frac[r] < cap {
+                fresh.push((r, d, vol));
+            }
+        }
+        // maille qui sort d'un corps : sa pression (non résolue tant qu'elle était couverte, `body_trace`) est celle de la maille qui
+        // lui donne le plus de fluide
+        fresh.sort_by(|a, b| a.0.cmp(&b.0).then(b.2.total_cmp(&a.2)));
+        fresh.dedup_by_key(|f| f.0);
+        for (r, d, _) in fresh {
+            self.p[r] = self.p[d];
+        }
+        // maille entièrement ou presque couverte en fin de pas (place de fluide sous `NEARLY_CLOSED`) qui garde plus du double de sa
+        // place : n'y reste que sa place. Le reste de son fluide — l'écart de volume qu'elle n'a pas pu corriger par des faces qui se
+        // fermaient — passe à la voisine du côté du fluide, où la projection le corrige (resté dans la maille, hors de la résolution,
+        // il manquait au reste du domaine : niveau de pression d'une cuve fermée d'eau qui partait à ±3.6 MPa, eau 2000 fois la trace
+        // dans un disque tiré ; dans une maille presque fermée, l'air pincé entre deux blocs de groupes différents dont les faces se
+        // rejoignent d'un coup montait à 2.5 bar : couple de 3.6 N·m/m en un pas, bloc basculé de 16°)
+        covered.sort_unstable();
+        covered.dedup();
+        let open = 1.0 - NEARLY_CLOSED;
+        for c in covered {
+            if self.is_solid(c) || self.body_frac[c] < open {
+                continue;
+            }
+            // (place de fluide : la trace dans une maille entièrement couverte)
+            let room = 1.0 - self.body_volume(c);
+            let vd = self.cell_volume(c, self.p[c]) - self.body_volume(c);
+            if !(vd > 2.0 * room) {
+                continue;
+            }
+            let (i, j) = (c % nx, c / nx);
+            let n = self.push_target(c).filter(|&m| self.body_frac[m] < open).or_else(|| {
+                [(i + 1, j), (i.wrapping_sub(1), j), (i, j + 1), (i, j.wrapping_sub(1))]
+                    .into_iter()
+                    .filter(|&(ii, jj)| ii < nx && jj < ny)
+                    .map(|(ii, jj)| jj * nx + ii)
+                    .filter(|&m| !self.is_solid(m) && self.body_frac[m] < open)
+                    .min_by(|&a, &b| self.body_frac[a].total_cmp(&self.body_frac[b]))
+            });
+            let Some(n) = n else { continue };
+            let q = (vd - room) / vd;
+            for kk in 0..np {
+                let m = self.mass[kk][c] * q;
+                let a = self.alpha[kk][c];
+                self.mass[kk][c] -= m;
+                self.mass[kk][n] += m;
+                self.count_transfer(kk, c, n, q * a, m);
+            }
+            for g in 0..ng {
+                let e = self.eg[g][c] * q;
+                self.eg[g][c] -= e;
+                self.eg[g][n] += e;
+            }
+            let e = self.e[c] * q;
+            self.e[c] -= e;
+            self.e[n] += e;
         }
         self.refresh();
-    }
-
-    /// Énergie `de` (J/m³) apportée au fluide de la maille c par le travail d'un corps, répartie entre ses groupes comme le travail
-    /// de pression (`pressure_work` : au prorata de C_g dT_g/dp — c'est le gaz qui se comprime, pas le liquide qui l'entoure).
-    fn add_body_work(&mut self, c: usize, de: f64) {
-        use super::phases::MAX_PHASES;
-        if de == 0.0 || !de.is_finite() {
-            return;
-        }
-        let ng = self.groups.len();
-        let mut t = [0.0f64; MAX_PHASES];
-        for g in 0..ng {
-            t[g] = self.tg[g][c];
-        }
-        let (mut gam, mut ks) = ([0.0f64; MAX_PHASES], [0.0f64; MAX_PHASES]);
-        self.cell_closure_g(c, self.p[c], &t[..ng], 1.0, &mut gam[..ng], &mut ks[..ng]);
-        let ksum: f64 = ks[..ng].iter().map(|k| k.max(0.0)).sum();
-        let asum: f64 = (0..ng).filter(|&g| self.group_mass(g, c) > 0.0).map(|g| self.group_alpha(g, c)).sum::<f64>().max(1e-300);
-        let mut used = 0.0;
-        for g in 0..ng {
-            if self.group_mass(g, c) <= 0.0 {
-                continue;
-            }
-            let w = if ksum > 0.0 { ks[g].max(0.0) / ksum } else { self.group_alpha(g, c) / asum };
-            self.eg[g][c] += de * w;
-            used += de * w;
-        }
-        self.e[c] += used;
-    }
-
-    /// transfère la fraction q du fluide (masses, énergies) de la maille `from` à la maille `to`
-    fn transfer_fluid(&mut self, from: usize, to: usize, q: f64) {
-        if !(q > 0.0) {
-            return;
-        }
-        for k in 0..self.mass.len() {
-            let m = self.mass[k][from] * q;
-            self.mass[k][from] -= m;
-            self.mass[k][to] += m;
-            self.count_transfer(k, from, to, q * self.alpha[k][from], m);
-        }
-        for g in 0..self.eg.len() {
-            let e = self.eg[g][from] * q;
-            self.eg[g][from] -= e;
-            self.eg[g][to] += e;
-        }
-        let e = self.e[from] * q;
-        self.e[from] -= e;
-        self.e[to] += e;
+        Some((cu, cv, unseen))
     }
 
     /// Pression des mailles entièrement couvertes que traverse le bord d'un corps : sa partie cachée dans un autre corps (d'un autre
@@ -1528,6 +1985,151 @@ impl super::multiphase::MultiphaseSim {
         }
     }
 
+    /// Sensibilités du volume que le corps k apporte aux mailles à sa vitesse généralisée (X, Y, θ) :
+    /// J_m = −dx Σ_f s_mf w_kf (1 − A_f) e_f sur les faces intérieures entre deux mailles non solides où il a une part w_kf
+    /// (`face_shares` ; s_mf = +1 si f sort de m ; e_f : vitesse normale au centre de f d'un mouvement unité), plus H_m, la place
+    /// que sa matière prend ou rend en passant le bord d'un autre corps (`body_overlap_sensitivities`). J_m·V/dx² est l'opposé de
+    /// la divergence de (1 − A) V (`body_mixture_extra`) dans la maille m, moins la source de recouvrement : le volume que le
+    /// corps y apporte par unité de temps. Une maille entièrement couverte a J = 0 (mouvement rigide).
+    fn body_face_sensitivities(&self, k: usize) -> Vec<(usize, [f64; 3])> {
+        use std::collections::BTreeMap;
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let gc = self.bodies[k].pos;
+        let bb = bbox_of(self.bodies[k].world_vertices());
+        let ci = |x: f64, n: usize| ((x / dx).floor().max(0.0) as usize).min(n - 1);
+        let (i0, i1) = (ci(bb[0], nx).saturating_sub(1), (ci(bb[2], nx) + 1).min(nx - 1));
+        let (j0, j1) = (ci(bb[1], ny).saturating_sub(1), (ci(bb[3], ny) + 1).min(ny - 1));
+        let mut acc: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+        // face portée par k entre `lo` et `hi` (sortante de lo), part du corps s, direction généralisée e
+        let mut add = |lo: usize, hi: usize, s: f64, e: [f64; 3]| {
+            let w = dx * s;
+            let a = acc.entry(lo).or_insert([0.0; 3]);
+            for r in 0..3 {
+                a[r] -= w * e[r];
+            }
+            let h = acc.entry(hi).or_insert([0.0; 3]);
+            for r in 0..3 {
+                h[r] += w * e[r];
+            }
+        };
+        for j in j0..=j1 {
+            for i in i0.max(1)..=(i1 + 1).min(nx - 1) {
+                let (a, c) = (j * nx + i - 1, j * nx + i);
+                if self.is_solid(a) || self.is_solid(c) {
+                    continue;
+                }
+                let s = (1.0 - self.u_open(i, j)) * self.face_share(Some(a), Some(c), self.u_face_seg(i, j), k);
+                if s > 0.0 {
+                    add(a, c, s, [1.0, 0.0, -((j as f64 + 0.5) * dx - gc[1])]);
+                }
+            }
+        }
+        for j in j0.max(1)..=(j1 + 1).min(ny - 1) {
+            for i in i0..=i1 {
+                let (a, c) = ((j - 1) * nx + i, j * nx + i);
+                if self.is_solid(a) || self.is_solid(c) {
+                    continue;
+                }
+                let s = (1.0 - self.v_open(i, j)) * self.face_share(Some(a), Some(c), self.v_face_seg(i, j), k);
+                if s > 0.0 {
+                    add(a, c, s, [0.0, 1.0, (i as f64 + 0.5) * dx - gc[0]]);
+                }
+            }
+        }
+        for (m, h) in self.body_overlap_sensitivities(k) {
+            let a = acc.entry(m).or_insert([0.0; 3]);
+            for r in 0..3 {
+                a[r] += h[r];
+            }
+        }
+        acc.into_iter().collect()
+    }
+
+    /// Corps qui se recouvrent (groupes de contact différents) : place que la matière du corps k prend ou rend aux mailles en passant
+    /// le bord d'un autre corps l, sensibilités à sa vitesse généralisée (X, Y, θ) : H_m = Σ ∫ (n_l, (x − x_k) × n_l) dl sur les
+    /// morceaux du bord des autres corps qui sont dans k (et hors des autres encore) dans la maille m, n_l normale sortante de l.
+    /// H_m·V est la vitesse à laquelle l'union des corps grandit dans m de ce fait : la matière de k qui sort de l y ajoute de la
+    /// place prise, celle qui y entre en rend. Les faces ne la voient pas — la part d'un corps de la vitesse du mélange s'arrête à
+    /// la partie commune (`for_face_shares`), comme l'aire qui compte dans `carry_fluid` — : sans elle, la projection prenait la
+    /// matière d'un bloc qui entre dans un autre pour de la place prise par la maille qu'il traverse et en chassait le fluide qui n'y
+    /// était pas (maille-lame de 2 % de fluide le long du bloc remplie à 4 fois sa place, sa pression prêtée au bord caché faisait
+    /// basculer le bloc). Vide sans recouvrement possible.
+    pub(crate) fn body_overlap_sensitivities(&self, k: usize) -> Vec<(usize, [f64; 3])> {
+        let nb = self.bodies.len();
+        if nb < 2 || self.body_polys.len() != nb {
+            return vec![];
+        }
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let polys = &self.body_polys;
+        let bbs: Vec<[f64; 4]> = polys.iter().map(|v| bbox_of(v.iter().copied())).collect();
+        let hit = |a: [f64; 4], b: [f64; 4]| a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+        let gc = self.bodies[k].pos;
+        let mut acc: std::collections::BTreeMap<usize, [f64; 3]> = std::collections::BTreeMap::new();
+        for l in (0..nb).filter(|&l| l != k && hit(bbs[l], bbs[k])) {
+            // (les autres corps encore : un morceau du bord de l dans k et dans un troisième ne change pas l'union)
+            let rest: Vec<&[[f64; 2]]> = (0..nb).filter(|&m| m != k && m != l && hit(bbs[m], bbs[k])).map(|m| polys[m].as_slice()).collect();
+            for (c, p, q) in boundary_pieces(&polys[l], nx, ny, dx) {
+                if self.is_solid(c) {
+                    continue;
+                }
+                let Some((t0, t1)) = segment_inside(p, q, &polys[k]) else { continue };
+                let (a, b) = (lerp(p, q, t0), lerp(p, q, t1));
+                let pieces = if rest.is_empty() { vec![(0.0, 1.0)] } else { segment_outside(a, b, &rest) };
+                for (s0, s1) in pieces {
+                    let (pa, pb) = (lerp(a, b, s0), lerp(a, b, s1));
+                    let nl = [pb[1] - pa[1], -(pb[0] - pa[0])];
+                    let mid = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])];
+                    let e = acc.entry(c).or_insert([0.0; 3]);
+                    e[0] += nl[0];
+                    e[1] += nl[1];
+                    e[2] += cross(sub(mid, gc), nl);
+                }
+            }
+        }
+        acc.into_iter().filter(|(_, h)| h.iter().any(|&x| x != 0.0)).collect()
+    }
+
+    /// Source de recouvrement de chaque maille (m²/s) : Σ_k H_k·V_k (`body_overlap_sensitivities`) aux vitesses actuelles des corps
+    /// en mouvement, la place que prend l'union des corps là où leur matière passe le bord d'un autre corps. None sans recouvrement.
+    pub(crate) fn body_overlap_source(&self) -> Option<Vec<f64>> {
+        if self.bodies.len() < 2 {
+            return None;
+        }
+        let mut src = vec![0.0; self.nx * self.ny];
+        let mut any = false;
+        for (k, b) in self.bodies.iter().enumerate() {
+            if !b.is_moving() {
+                continue;
+            }
+            let v = [b.vel[0], b.vel[1], b.omega];
+            for (m, h) in self.body_overlap_sensitivities(k) {
+                src[m] += h[0] * v[0] + h[1] * v[1] + h[2] * v[2];
+                any = true;
+            }
+        }
+        any.then_some(src)
+    }
+
+    /// Place que les corps en mouvement rendent au fluide de chaque maille pendant un pas dt, à leur position et leur vitesse
+    /// actuelles (fraction de maille, négative quand ils en prennent) : dt (∇·(1 − A) V − H/dx²), celle que la projection prévoit
+    /// (`body_mixture_extra`, `body_overlap_source`) et dont `pressure_work` compte le travail — 0 dans les mailles solides,
+    /// épinglées ou entièrement couvertes, qu'il saute. None sans corps en mouvement.
+    pub(crate) fn body_planned_room(&self, dt: f64) -> Option<Vec<f64>> {
+        let (eu, ev) = self.body_mixture_extra()?;
+        let overlap = self.body_overlap_source();
+        let (nx, dx2) = (self.nx, self.dx * self.dx);
+        Some(
+            (0..nx * self.ny)
+                .map(|c| {
+                    if self.is_solid(c) || self.pinned(c) || self.body_trace(c) {
+                        return 0.0;
+                    }
+                    dt * (self.divergence_of(&eu, &ev, c % nx, c / nx) - overlap.as_ref().map_or(0.0, |o| o[c] / dx2))
+                })
+                .collect(),
+        )
+    }
+
     /// vitesse maximale d'un point de la surface d'un corps (CFL)
     pub(crate) fn body_surface_speed(&self) -> f64 {
         self.bodies.iter().map(|b| b.vel[0].hypot(b.vel[1]) + b.omega.abs() * b.shape.radius()).fold(0.0, f64::max)
@@ -1535,12 +2137,16 @@ impl super::multiphase::MultiphaseSim {
 
     /// Couplage de chaque corps avec la projection de ce pas (SOLID.md § 6.2, étape 3) ; `us`, `vs` : vitesses prédites, avant la
     /// pression.
-    /// * Pression : chaque morceau du bord du corps compte pour la maille qui recevra le fluide qu'il balaie (`push_target`, comme
-    ///   `push_fluid` au pas suivant) : force −Σ_m p_m J_m, plus l'écart hydrostatique ρ_m g·(x − x_m) entre le centre de cette maille
-    ///   et le bord, intégré exactement le long du bord. La poussée d'Archimède est ainsi exacte quelle que soit la position du corps
-    ///   dans ses mailles. Pour un corps libre, la projection résout pression et vitesse ENSEMBLE (le volume que le corps balaiera au
-    ///   pas suivant entre dans le bilan des mailles) : l'inertie du fluide qu'il pousse, sa « masse ajoutée », est implicite, sans
-    ///   quoi un corps plus léger que l'eau serait instable (Causin, Gerbeau & Nobile 2005).
+    /// * Pression : chaque morceau du bord du corps compte pour la maille du côté du fluide (`push_target`) : force −Σ_m p_m J_m, plus
+    ///   l'écart hydrostatique ρ_m g·(x − x_m) entre le centre de cette maille et le bord, intégré exactement le long du bord. La
+    ///   poussée d'Archimède est ainsi exacte quelle que soit la position du corps dans ses mailles.
+    /// * Corps libre : la projection résout pression et vitesse ENSEMBLE. Le volume qu'il apporte à chaque maille, l'opposé de la
+    ///   divergence de la part du corps (1 − A) V de la vitesse du mélange (`faces`, `body_face_sensitivities`), dépend de sa vitesse
+    ///   de fin de pas, elle-même de la force du bord : l'inertie du fluide qu'il pousse, sa « masse ajoutée », est implicite, sans
+    ///   quoi un corps plus léger que l'eau serait instable (Causin, Gerbeau & Nobile 2005). La matrice prend le terme symétrique
+    ///   (dt/dx²) F W Fᵀ des sensibilités F des faces ; les itérations de Newton rattrapent l'écart à la force du bord. (Une force
+    ///   par les faces seulement, système exactement symétrique, étalait le corps : le premier pas, qui rend la pression
+    ///   hydrostatique, poussait de 2.4 % de trop un corps aussi dense que l'eau.)
     /// * Frottement : contraintes visqueuses, sur la vitesse du mélange fluide + corps, intégrées sur la part du corps des faces qu'il
     ///   porte ; leur dépendance en V est implicite. (Un premier essai faisait payer au corps la quantité de mouvement que la
     ///   projection donne au fluide qu'il entraîne : c'était compter deux fois l'inertie de ce fluide, déjà dans la masse ajoutée de la
@@ -1614,10 +2220,8 @@ impl super::multiphase::MultiphaseSim {
                 let m = if trace { c } else { self.push_target(c).unwrap_or(c) };
                 // (corps libre dont une partie du morceau est cachée dans un autre corps — d'un autre groupe de contact — dans une maille
                 // où reste du fluide : cette partie ne balaie aucun fluide, le fluide voit l'union des corps, dont le bord est la partie
-                // découverte. Elle sort du bilan de volume, qui suit alors l'union comme `push_fluid` au pas suivant (sinon la projection
-                // faisait place à un volume que le corps ne déplace pas, et l'écart revenait en pression : deux blocs d'acier l'un dans
-                // l'autre au fond de l'eau avaient des forces deux à trois fois plus bruitées). Sa force reste, explicite, à la pression
-                // de sa maille au début de la projection : le bord reste fermé, une pression uniforme n'y exerce aucune force.)
+                // découverte. Sa force est à la pression de sa maille au début de la projection : le bord reste fermé, une pression
+                // uniforme n'y exerce aucune force.)
                 hidden.clear();
                 if !trace {
                     hidden.extend(others.iter().filter_map(|o| segment_inside_convex(p, q, o, tol)));
@@ -1666,7 +2270,9 @@ impl super::multiphase::MultiphaseSim {
                 }
             }
             let cells: Vec<(usize, [f64; 3])> = acc.into_iter().collect();
-            // 2. frottement : contraintes visqueuses sur la part du corps (1 − A) des faces qu'il porte, F = Σ (1 − A) dx² ∇·τ e_f
+            // corps libre : volume qu'il apporte aux mailles, face par face
+            let faces = if b.is_free() { self.body_face_sensitivities(k) } else { vec![] };
+            // 2. frottement : contraintes visqueuses sur la part du corps w (1 − A) des faces (`face_shares`), F = Σ w (1 − A) dx² ∇·τ e_f
             // (forme volumique de ∮ τ·n dS : un mouvement rigide ne déforme pas, τ est nul à l'intérieur), τ calculé sur la vitesse
             // du mélange ; sa dépendance linéaire en V, F = F(Vⁿ) − D (V − Vⁿ), est implicite (stable même dans un fluide très visqueux)
             let (mut fu, mut d) = ([0.0f64; 3], [[0.0f64; 3]; 3]);
@@ -1685,8 +2291,8 @@ impl super::multiphase::MultiphaseSim {
                 for j in j0..=j1 {
                     for i in i0.max(1)..=(i1 + 1).min(nx - 1) {
                         let (a, c) = (j * nx + i - 1, j * nx + i);
-                        let s = 1.0 - self.u_open(i, j);
-                        if s > 0.0 && !self.is_solid(a) && !self.is_solid(c) && self.face_owner(Some(a), Some(c)) == Some(k) {
+                        let s = (1.0 - self.u_open(i, j)) * self.face_share(Some(a), Some(c), self.u_face_seg(i, j), k);
+                        if s > 0.0 && !self.is_solid(a) && !self.is_solid(c) {
                             faces.push((true, i, j, s, [1.0, 0.0, -((j as f64 + 0.5) * dx - gc[1])]));
                         }
                     }
@@ -1694,8 +2300,8 @@ impl super::multiphase::MultiphaseSim {
                 for j in j0.max(1)..=(j1 + 1).min(ny - 1) {
                     for i in i0..=i1 {
                         let (a, c) = ((j - 1) * nx + i, j * nx + i);
-                        let s = 1.0 - self.v_open(i, j);
-                        if s > 0.0 && !self.is_solid(a) && !self.is_solid(c) && self.face_owner(Some(a), Some(c)) == Some(k) {
+                        let s = (1.0 - self.v_open(i, j)) * self.face_share(Some(a), Some(c), self.v_face_seg(i, j), k);
+                        if s > 0.0 && !self.is_solid(a) && !self.is_solid(c) {
                             faces.push((false, i, j, s, [0.0, 1.0, (i as f64 + 0.5) * dx - gc[0]]));
                         }
                     }
@@ -1800,7 +2406,7 @@ impl super::multiphase::MultiphaseSim {
                     }
                 }
             }
-            out.push(BodyCoupling { body: k, free: b.is_free(), cells, hydro, fu, d, w, v0, contact: ck, contact_damp: cdk, applied: lfk });
+            out.push(BodyCoupling { body: k, free: b.is_free(), cells, faces, hydro, fu, d, w, v0, contact: ck, contact_damp: cdk, applied: lfk });
         }
         out
     }
@@ -2611,9 +3217,21 @@ mod tests {
             k += 1;
             if k > 60 && k < 140 {
                 let x = s.bodies[0].pos[0];
-                let pmin = s.p.iter().cloned().fold(f64::MAX, f64::min) - 101325.0;
-                let pmax = s.p.iter().cloned().fold(f64::MIN, f64::max) - 101325.0;
-                eprintln!("pas {k} dt {:.2e} x/dx {:.3} Fx {:+.3} Fy {:+.3} p [{:+.2}, {:+.2}] Pa", s.last_dt, (x / dx).fract(), s.body_force[0][0] / q, s.body_force[0][1] / q, pmin, pmax);
+                // (mailles résolues seulement — une maille entièrement couverte garde la pression qu'elle avait en se couvrant ; α de
+                // la maille du maximum)
+                let act: Vec<usize> = (0..s.p.len()).filter(|&c| !s.body_trace(c)).collect();
+                let pmin = act.iter().map(|&c| s.p[c]).fold(f64::MAX, f64::min) - 101325.0;
+                let cmax = *act.iter().max_by(|&&a, &&b| s.p[a].total_cmp(&s.p[b])).unwrap();
+                eprintln!(
+                    "pas {k} dt {:.2e} x/dx {:.3} Fx {:+.3} Fy {:+.3} p [{:+.2}, {:+.2}] Pa (α {:.4})",
+                    s.last_dt,
+                    (x / dx).fract(),
+                    s.body_force[0][0] / q,
+                    s.body_force[0][1] / q,
+                    pmin,
+                    s.p[cmax] - 101325.0,
+                    s.body_frac[cmax]
+                );
             }
         }
     }
@@ -2930,9 +3548,10 @@ mod tests {
     #[test]
     fn a_free_body_sinking_in_a_closed_tank_of_liquid_keeps_the_pressure_level() {
         // cuve fermée pleine d'eau, sans gaz : son niveau de pression ne tient qu'à la compressibilité de l'eau. Le volume que le corps
-        // balaie, anticipé par la projection, n'est pas une erreur héritée ; la pression des mailles qu'il couvre n'est pas résolue ; sa
-        // surface ne parcourt pas plus de 0.15 maille par pas. Avant ces corrections : niveau qui oscillait de ±5 kPa d'un pas à
-        // l'autre, pas refaits, puis cavité au plancher de pression et divergence (disque dans l'huile).
+        // balaie est compensé face par face par le fluide qu'il porte (`carry_fluid`) et anticipé par la projection, ce n'est pas une
+        // erreur de fermeture ; la pression des mailles qu'il couvre n'est pas résolue ; sa surface ne parcourt pas plus de 0.15 maille
+        // par pas. Avant ces corrections : niveau qui oscillait de ±5 kPa d'un pas à l'autre, pas refaits, puis cavité au plancher de
+        // pression et divergence (disque dans l'huile).
         let mut s = scene(
             "départ scénario \"cuve vide\" grille 60 x 100 maille 2 mm
              remplir partout avec \"eau\" à 20 °C
@@ -3082,62 +3701,74 @@ mod tests {
     fn a_block_of_another_contact_group_falls_through_the_one_below() {
         // les deux blocs de l'essai précédent, le petit dans le groupe de contact 2, dans une cuve FERMÉE : il traverse le grand et se
         // pose au sol, dans lui. Les mailles où ils se recouvrent comptent leur union une fois : la place qu'ils occupent diminue de
-        // celle du petit bloc (6 cm², 2.2 % de l'air), l'air, dont la masse est gardée, se détend. (Le petit bloc est décalé de
-        // 0.1 mm des lignes de la grille : ses côtés pile sur deux lignes, il recevait en entrant à plat dans le grand bloc un coup
-        // de pression asymétrique de l'air pincé entre leurs faces, un couple vingt fois plus fort, et retombait sur un coin — TODO.md)
-        let mut s = scene(
-            "départ scénario \"cuve vide\" grille 40 x 30 maille 5 mm
-             bord haut mur
-             corps rect (0.06, 0.0015) (0.14, 0.0215) \"acier\" libre
-             corps rect (0.0851, 0.03) (0.1151, 0.05) \"acier\" libre groupe 2
+        // celle du petit bloc (6 cm², 2.2 % de l'air), l'air, dont la masse est gardée, se détend. Deux départs : le petit bloc
+        // décalé de 0.1 mm des lignes de la grille, puis ses côtés pile sur deux lignes — sa face du bas rejoint alors celle du grand
+        // bloc d'un coup sur toute sa largeur, et l'air pincé entre elles, enfermé dans des mailles presque fermées, lui donnait un
+        // coup de pression asymétrique (couple de 0.4 à 3.6 N·m/m en un pas) : il basculait, retombait sur un coin
+        // (`carry_fluid`, mailles presque fermées)
+        for x0 in [0.0851f64, 0.085] {
+            let mut s = scene(&format!(
+                "départ scénario \"cuve vide\" grille 40 x 30 maille 5 mm
+                 bord haut mur
+                 corps rect (0.06, 0.0015) (0.14, 0.0215) \"acier\" libre
+                 corps rect ({x0}, 0.03) ({}, 0.05) \"acier\" libre groupe 2
 ",
-        );
-        assert!(s.bodies[1].contact_groups == 0b10 && !s.bodies[0].touches(&s.bodies[1]));
-        let air = |s: &crate::simulation::multi::multiphase::MultiphaseSim| s.mass.iter().map(|m| m.iter().sum::<f64>()).sum::<f64>();
-        let probe = s.idx(20, 25);
-        let (m0, p0) = (air(&s), s.p[probe]);
-        let (mut vmax_late, mut worst_union) = (0.0f64, 0.0f64);
-        while s.time < 1.0 && !s.diverged {
-            s.step();
-            if s.time > 0.7 {
-                vmax_late = s.bodies.iter().map(|b| b.vel[0].hypot(b.vel[1])).fold(vmax_late, f64::max);
+                x0 + 0.03
+            ));
+            assert!(s.bodies[1].contact_groups == 0b10 && !s.bodies[0].touches(&s.bodies[1]));
+            let air = |s: &crate::simulation::multi::multiphase::MultiphaseSim| s.mass.iter().map(|m| m.iter().sum::<f64>()).sum::<f64>();
+            let probe = s.idx(20, 25);
+            let (m0, p0) = (air(&s), s.p[probe]);
+            let (mut vmax_late, mut worst_union, mut tilt, mut landed) = (0.0f64, 0.0f64, 0.0f64, false);
+            while s.time < 1.0 && !s.diverged {
+                s.step();
+                // (bascule pendant la traversée, avant qu'il touche le sol : un rebond sur un coin le fait ensuite tourner)
+                landed |= s.bodies[1].pos[1] < 0.0125;
+                if !landed {
+                    tilt = tilt.max(s.bodies[1].angle.to_degrees().abs());
+                }
+                if s.time > 0.7 {
+                    vmax_late = s.bodies.iter().map(|b| b.vel[0].hypot(b.vel[1])).fold(vmax_late, f64::max);
+                }
+                let (pa, pb) = (s.bodies[0].world_vertices(), s.bodies[1].world_vertices());
+                let union = polygon_area(&pa).abs() + polygon_area(&pb).abs() - polygon_area(&clip_convex(&pa, &pb)).abs();
+                let covered = s.body_frac.iter().sum::<f64>() * s.dx * s.dx;
+                worst_union = worst_union.max((covered - union).abs());
             }
-            let (pa, pb) = (s.bodies[0].world_vertices(), s.bodies[1].world_vertices());
-            let union = polygon_area(&pa).abs() + polygon_area(&pb).abs() - polygon_area(&clip_convex(&pa, &pb)).abs();
-            let covered = s.body_frac.iter().sum::<f64>() * s.dx * s.dx;
-            worst_union = worst_union.max((covered - union).abs());
+            assert!(!s.diverged && s.state_is_sane());
+            let (a, b) = (&s.bodies[0], &s.bodies[1]);
+            let dm = (air(&s) - m0).abs() / m0;
+            let ratio = s.p[probe] / p0;
+            // détente de l'air : entre l'isotherme V0/V1 et l'adiabatique (V0/V1)^1.4
+            let (v0, v1): (f64, f64) = (0.03 - 2.2e-3, 0.03 - 1.6e-3);
+            eprintln!(
+                "bloc d'un autre groupe (bord gauche à {x0} m) : en bas y {:.5} et {:.5} (0.01), x {:.5}, angles {:.2}° et {:.2}°, rotation \
+                 jusqu'à {tilt:.2}° en traversant ; aire couverte à {worst_union:.1e} m² de l'union, masse d'air à {dm:.1e}, pression × {ratio:.5} \
+                 (isotherme {:.5}, adiabatique {:.5}) ; vitesse ≤ {vmax_late:.2e} m/s après 0.7 s ; {} pas, {} refaits",
+                a.pos[1],
+                b.pos[1],
+                b.pos[0],
+                a.angle.to_degrees(),
+                b.angle.to_degrees(),
+                v0 / v1,
+                (v0 / v1).powf(1.4),
+                s.step_count,
+                s.rollbacks
+            );
+            // les deux blocs reposent au sol, dans la peau de contact
+            let gap = (CONTACT_SKIN - CONTACT_PENETRATION) * s.dx;
+            assert!((a.pos[1] - 0.01 - gap).abs() < 0.2 * s.dx && (b.pos[1] - 0.01 - gap).abs() < 0.2 * s.dx, "au sol : {} et {}", a.pos[1], b.pos[1]);
+            // (il tombe de 2.8 cm et rebondit sur le fond : un bloc seul s'y décale de 1.4 mm ; ici, l'air qu'aspire la place libérée
+            // le pousse un peu plus)
+            assert!((b.pos[0] - x0 - 0.015).abs() < 2.0 * s.dx && a.angle.abs() < 0.02 && b.angle.abs() < 0.02, "le petit bloc glisse ou bascule");
+            // (en traversant le grand bloc, il reste à plat)
+            assert!(tilt < 1.0, "le petit bloc bascule en traversant le grand : {tilt}°");
+            assert!((a.pos[0] - 0.1).abs() < 0.2 * s.dx, "le grand bloc glisse : x = {}", a.pos[0]);
+            assert!(vmax_late < 5e-3, "les blocs bougent encore : {vmax_late} m/s");
+            assert!(worst_union < 1e-12, "aire couverte : {worst_union} m² de plus ou de moins que l'union");
+            assert!(dm < 1e-12, "masse d'air : écart relatif {dm}");
+            assert!(ratio > (v0 / v1).powf(1.4) - 1e-3 && ratio < v0 / v1 + 1e-3, "pression × {ratio}");
         }
-        assert!(!s.diverged && s.state_is_sane());
-        let (a, b) = (&s.bodies[0], &s.bodies[1]);
-        let dm = (air(&s) - m0).abs() / m0;
-        let ratio = s.p[probe] / p0;
-        // détente de l'air : entre l'isotherme V0/V1 et l'adiabatique (V0/V1)^1.4
-        let (v0, v1): (f64, f64) = (0.03 - 2.2e-3, 0.03 - 1.6e-3);
-        eprintln!(
-            "bloc d'un autre groupe : en bas y {:.5} et {:.5} (0.01), x {:.5}, angles {:.2}° et {:.2}° ; aire couverte à {worst_union:.1e} m² de \
-             l'union, masse d'air à {dm:.1e}, pression × {ratio:.5} (isotherme {:.5}, adiabatique {:.5}) ; vitesse ≤ {vmax_late:.2e} m/s \
-             après 0.7 s ; {} pas, {} refaits",
-            a.pos[1],
-            b.pos[1],
-            b.pos[0],
-            a.angle.to_degrees(),
-            b.angle.to_degrees(),
-            v0 / v1,
-            (v0 / v1).powf(1.4),
-            s.step_count,
-            s.rollbacks
-        );
-        // les deux blocs reposent au sol, dans la peau de contact
-        let gap = (CONTACT_SKIN - CONTACT_PENETRATION) * s.dx;
-        assert!((a.pos[1] - 0.01 - gap).abs() < 0.2 * s.dx && (b.pos[1] - 0.01 - gap).abs() < 0.2 * s.dx, "au sol : {} et {}", a.pos[1], b.pos[1]);
-        // (il tombe de 2.8 cm et rebondit sur le fond : un bloc seul s'y décale de 1.4 mm ; ici, l'air qu'aspire la place libérée
-        // le pousse un peu plus)
-        assert!((b.pos[0] - 0.1001).abs() < 2.0 * s.dx && a.angle.abs() < 0.02 && b.angle.abs() < 0.02, "le petit bloc glisse ou bascule");
-        assert!((a.pos[0] - 0.1).abs() < 0.2 * s.dx, "le grand bloc glisse : x = {}", a.pos[0]);
-        assert!(vmax_late < 5e-3, "les blocs bougent encore : {vmax_late} m/s");
-        assert!(worst_union < 1e-12, "aire couverte : {worst_union} m² de plus ou de moins que l'union");
-        assert!(dm < 1e-12, "masse d'air : écart relatif {dm}");
-        assert!(ratio > (v0 / v1).powf(1.4) - 1e-3 && ratio < v0 / v1 + 1e-3, "pression × {ratio}");
     }
 
     #[test]

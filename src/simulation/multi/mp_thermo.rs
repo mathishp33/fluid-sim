@@ -877,13 +877,18 @@ impl MultiphaseSim {
         Some(0.5 * (a + b))
     }
 
-    /// Travail de pression : e −= dt · p · ∇·u (u^{n+1}, p^{n+1})
+    /// Travail de pression : e −= dt · p · ∇·u (u^{n+1}, p^{n+1}). Corps en mouvement : `p_before`, pression d'avant la projection,
+    /// pour la place qu'ils balaient ; `body_room`, place qu'ils ont rendue au fluide pendant le pas au-delà de celle que la
+    /// projection précédente avait prévue (fraction de maille, voir `step_raw`)
     /// (en parallèle : chaque cellule ne dépend que d'elle-même ; énergies de groupe mises à jour puis températures, comme `cell_sync`)
-    pub(crate) fn pressure_work(&mut self, dt: f64) {
+    pub(crate) fn pressure_work(&mut self, dt: f64, p_before: Option<&[f64]>, body_room: Option<&[f64]>) {
         let (nx, ny) = (self.nx, self.ny);
         let ng = self.groups.len();
-        // corps en mouvement : débit du fluide qui leur est collé (voir `body_attached_flux`)
-        let attached = self.body_attached_flux();
+        // corps en mouvement : divergence de la vitesse du mélange fluide + corps (voir `body_mixture_extra`)
+        let extra = self.body_mixture_extra();
+        // (et place que prend l'union de corps qui se recouvrent là où l'un passe le bord de l'autre, `body_overlap_source`)
+        let overlap = self.body_overlap_source();
+        let dx2 = self.dx * self.dx;
         let ep = SyncPtr(self.e.as_mut_ptr());
         let tp = SyncPtr(self.temp.as_mut_ptr());
         let egp: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
@@ -894,16 +899,27 @@ impl MultiphaseSim {
             let mut tgn = [0.0f64; MAX_PHASES];
             for i in 0..nx {
                 let c = this.idx(i, j);
-                if this.is_solid(c) || this.pinned(c) {
+                // (maille entièrement couverte par les corps : sa trace de fluide n'est pas résolue. Là où deux corps se recouvrent, la
+                // part des corps du mélange n'y est pas rigide — la partie commune n'a pas de vitesse, `for_face_shares` — et la fausse
+                // compression chauffait sans fin la trace d'air d'un bloc entré dans un autre)
+                if this.is_solid(c) || this.pinned(c) || this.body_trace(c) {
                     continue;
                 }
                 // dt·∇·u = variation relative de volume du pas : au-delà de ±50 % la cellule est quasi vide / en cavitation violente,
                 // où p·∇·u n'a plus de sens physique (et divise par une capacité calorifique qui tend vers 0)
                 // (+ divergence du flux de percolation : le fluide des pores se détend ou se comprime aussi)
                 let dq = if this.percolation { this.divergence_of(&this.q_u, &this.q_v, i, j) } else { 0.0 };
-                // (corps en mouvement : débit relatif, le volume qu'ils balaient porte son travail dans `push_fluid`)
-                let da = attached.as_ref().map_or(0.0, |(eu, ev)| this.divergence_of(eu, ev, i, j));
-                let d = (dt * (this.divergence_of(&this.u, &this.v, i, j) - da + dq)).clamp(-0.5, 0.5) / dt;
+                // (corps en mouvement : divergence du mélange, la compression du fluide une fois ôtée la place que les corps prennent ou
+                // rendent — le travail d'un piston sur le gaz qu'il comprime)
+                let mut da = extra.as_ref().map_or(0.0, |(eu, ev)| this.divergence_of(eu, ev, i, j)) - overlap.as_ref().map_or(0.0, |o| o[c] / dx2);
+                // (et l'écart entre la place qu'ils ont rendue pendant ce pas et celle que la projection précédente avait prévue)
+                if let Some(r) = body_room {
+                    if r[c] != 0.0 {
+                        da += r[c] / dt;
+                    }
+                }
+                let raw = this.divergence_of(&this.u, &this.v, i, j) + da + dq;
+                let d = (dt * raw).clamp(-0.5, 0.5) / dt;
                 // au plus −50 % / +100 % de T par pas, et pas de refroidissement sous T_PW_MIN : une cellule presque vide (liquide
                 // arraché, poche de gaz raréfiée par un écoulement violent) a une capacité calorifique quasi nulle et p·∇·u y donnerait des
                 // températures absurdes (< 50 K → pas refusé à tout dt). L'énergie ainsi écrêtée est négligeable (capacité ~0).
@@ -920,7 +936,17 @@ impl MultiphaseSim {
                 let ksum: f64 = (0..ng).map(|g| ks[g].max(0.0)).sum();
                 let asum: f64 = (0..ng).map(|g| this.group_alpha(g, c)).sum::<f64>().max(1e-300);
                 let pc = this.p[c].max(0.0);
-                let de_tot = -dt * pc * d;
+                // (place que les corps balaient, da : à la pression moyenne du pas, ½ (p avant + p après la projection). La projection
+                // l'anticipe — p^{n+1} est la pression une fois le corps passé — et le travail au seul p^{n+1} (Euler implicite)
+                // chauffait trop le gaz qu'un piston comprime à grands pas. Le reste, le fluide redistribué entre les mailles, garde
+                // p^{n+1}, comme sans corps)
+                let de_tot = match p_before {
+                    Some(pb) if da != 0.0 && raw != 0.0 => {
+                        let db = da * d / raw;
+                        -dt * pc * (d - db) - dt * 0.5 * (pb[c].max(0.0) + pc) * db
+                    }
+                    _ => -dt * pc * d,
+                };
                 // part due au changement de phase du pas (−p·ΔV_pc) : revient au groupe du liquide qui a changé d'état, partagée comme
                 // la chaleur latente (liquide C_l, autres χ·C_g, voir `transfer`) — répartie par compressibilité, le p·ΔV d'une vapeur
                 // qui se condense chauffait l'air voisin (air d'une cellule air + eau porté à 5000 K, huile à 2000 K sur l'eau chaude).

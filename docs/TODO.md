@@ -17,29 +17,25 @@ EXPERIENCES.md (protocoles).
   à un bord.
 
 ### Solides mobiles (voir SOLID.md ; étapes 0 à 4 et chaleur faites)
-- [M] Une physique des corps meilleure (aujourd'hui médiocre) : traînée d'un corps en mouvement trop forte (disque tiré à Re = 20 :
-  2.68 au lieu de 2.05), disque libre qui sédimente 23 % trop lentement, bruit de pression dans l'eau (ci-dessous) — piste commune :
-  le bilan de volume d'une maille balayée (SOLID.md § 8).
+- [M] Une physique des corps meilleure, suites du bilan de volume des mailles balayées (refait le 2026-12-03, SOLID.md § 8 : disque
+  tiré à Re = 20 à C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre pour 2.05, disque qui suit le courant sans force, plus de
+  bruit de pression) : le disque libre sédimente maintenant 7 % trop VITE, sa traînée rejoint celle d'un disque fixe à la même
+  maille (1.89 au lieu de 2.05 : le non-glissement étalé sur une maille) — piste : le frottement près du bord ; il dérive de 1.1 mm
+  sur 28 cm en tournant à 0.25 rad/s (cause à trouver) ; la projection prévoit la place que les corps balaieront au pas suivant avec
+  le pas courant, d'où une masse ajoutée apparente de 1.16 quand le pas grandit au démarrage et de 1.42 au premier pas d'un
+  mouvement imposé (1 attendu) ; à grands pas, écart de température entre les rangées du gaz qu'un piston comprime (537 et 569 K).
 - [M] GPU : les scènes avec des corps se calculent sur le CPU. Porter fractions et ouvertures des faces, couplage monolithique
   pression–corps, fluide balayé, contacts et chaleur des corps (fin de l'étape 5) ; accord CPU / GPU.
 - [M] Convection naturelle autour d'un corps sous-résolue à 10 mailles par diamètre (h ≈ 250 W/(m²·K) pour ≈ 1400 selon
   Churchill–Chu) : mesurer à 20 mailles, revoir les ouvertures prudentes des faces pour le fluide chauffé au contact.
 - [M] Rebond dans un liquide selon le nombre de Stokes (Gondret et al. 2002) : à mesurer ; le film entre deux surfaces n'est pas
   résolu (pas de lubrification).
-- [M] Bruit de pression des corps en mouvement dans l'eau : une fonction de la place du corps dans sa maille (±10 ½ρU²d sur un
-  disque qui suit le courant), ni le routage du fluide balayé ni l'ouverture des faces ; anticiper le volume balayé par un corps
-  imposé le divise par cinq mais le compte en partie deux fois (traînée à Re = 20 : 3.44 au lieu de 2.68) — refaire le bilan de
-  volume d'une maille balayée (SOLID.md § 8), qui expliquerait aussi le disque libre qui sédimente 23 % trop lentement ; niveau de
-  pression d'une cuve fermée pleine de liquide qui oscille de quelques kPa sous un corps libre ; masse ajoutée apparente jusqu'à
-  1.4 quand le pas double au démarrage.
 - [M] Grains : leur sédimentation ignore les corps (la fermeture les pousse hors du corps, mais ils n'y voient pas une paroi).
-- [M] Groupes de contact (faits, SOLID.md § 8), suites : la vitesse donnée au fluide d'une maille couverte par deux corps qui
-  bougent différemment (celle du corps qui la couvre le plus) ; la chaleur entre deux corps qui se recouvrent ; la lame de liquide
-  prise entre deux corps qui se traversent à plat — un bloc qui tombe dans l'eau sur un bloc d'un autre groupe s'arrête dessus,
-  le liquide ne s'échappe que par les côtés (dans l'air, il le traverse) ; l'engrenage composé (deux roues sur un même axe, dont
-  le fluide voit maintenant l'union) est à essayer ; le coup de pression asymétrique de l'air pincé quand un corps dont les côtés
-  tombent pile sur des lignes de la grille entre à plat dans un autre (bloc de 3 × 2 cm : couple vingt fois plus fort que décalé
-  de 0.1 mm, il retombe sur un coin et peut basculer), cause à trouver.
+- [M] Groupes de contact (faits, SOLID.md § 8), suites : la chaleur entre deux corps qui se recouvrent ; la lame de liquide prise
+  entre deux corps qui se traversent à plat — un bloc qui tombe dans l'eau sur un bloc d'un autre groupe s'arrête dessus, le
+  liquide ne s'échappe que par les côtés (dans l'air, il le traverse) ; l'engrenage composé (deux roues sur un même axe, dont le
+  fluide voit maintenant l'union) est à essayer. (Corrigés le 2026-12-03 : la vitesse du fluide d'une face couverte par deux corps
+  qui bougent différemment, l'air pincé entre un corps aligné sur la grille et celui où il entre à plat.)
 - [M] Corps sur mesure : formes composées de formes simples, par union et par différence — extruder un disque dans un rect (rect
   percé), anneau, L, bras percé à ses charnières, roue à rayons : `corps rect (0.1, 0.1) (0.3, 0.2) moins disque (0.2, 0.15)
   rayon 0.03 "acier"`. Aujourd'hui un corps est convexe (disque, rect, polygone convexe : `Shape`, mp_bodies.rs). Pistes : fraction

@@ -359,7 +359,7 @@ impl MultiphaseSim {
         let dt = self.dt_force.unwrap_or_else(|| self.choose_dt());
         // erreur de fermeture héritée (Σ m/ρ(p, T) − 1 avec les masses du début du pas), sous-relaxée dans l'équation de pression
         let n = self.nx * self.ny;
-        let err0: Vec<f64> = super::mp_par::collect(n, super::mp_par::MIN_HEAVY, |c| {
+        let mut err0: Vec<f64> = super::mp_par::collect(n, super::mp_par::MIN_HEAVY, |c| {
             if self.is_solid(c) || self.pinned(c) { 0.0 } else { self.cell_volume(c, self.p[c]) - 1.0 }
         });
         self.probe("début");
@@ -373,6 +373,9 @@ impl MultiphaseSim {
         // débit du fluide collé aux corps en mouvement (position du début du pas) : le transport des masses ne voit que le débit relatif
         // (voir `body_attached_flux`)
         let attached = self.body_attached_flux();
+        // place que la projection précédente a prévu que les corps rendraient au fluide pendant ce pas (`body_planned_room`), et dont
+        // elle a compté le travail
+        let planned = if mixture.is_some() { self.body_planned_room(self.last_dt) } else { None };
         // 2. prédiction de vitesse
         let (mut us, mut vs);
         if self.conservative_momentum {
@@ -417,10 +420,11 @@ impl MultiphaseSim {
             us = a;
             vs = b;
         }
-        // corps à mouvement imposé ou libres (mp_bodies.rs) : ils avancent pendant que le fluide est transporté (les flux de ce pas ont
-        // été calculés par la projection précédente pour faire place au volume qu'ils balaient)
+        // corps à mouvement imposé ou libres (mp_bodies.rs) : ils avancent pendant que le fluide est transporté, et portent le fluide
+        // qui avance avec eux (`carry_fluid`) ; `carried` : leur vitesse moyenne sur le pas aux faces qu'ils portaient au début du pas
+        let mut carried = None;
         if let Some((wu, wv)) = mixture {
-            self.move_bodies(self.time, self.time + dt);
+            carried = self.move_bodies(self.time, self.time + dt);
             // débits déduits des vitesses du mélange avec la nouvelle position des corps : prédits (us, vs) et courants (dont la vitesse
             // du mélange sert au frottement des corps ; la divergence de la vitesse qui a transporté les masses, `un`, `vn`, est à part)
             self.mixture_to_flux(&mut us, &mut vs);
@@ -496,20 +500,57 @@ impl MultiphaseSim {
             lap(&mut prof, P_FORCES);
         }
         let (mut ua, mut va) = match &self.adv_vel { Some((a, b)) => (a.clone(), b.clone()), None => (un.clone(), vn.clone()) };
-        // (divergence de la vitesse qui a transporté les masses : débit relatif aux corps en mouvement)
+        // (divergence de la vitesse qui a transporté les masses, corps en mouvement : débit relatif u − A V plus fluide porté, au débit
+        // du mélange u − A V + V̄ moins l'aire des corps qui passe chaque face — et cette aire est exactement la place qu'ils prennent
+        // ou rendent aux mailles)
         if let Some((eu, ev)) = &attached {
             ua.iter_mut().zip(eu).for_each(|(x, e)| *x -= *e);
             va.iter_mut().zip(ev).for_each(|(x, e)| *x -= *e);
         }
+        if let Some((cu, cv, unseen)) = &carried {
+            ua.iter_mut().zip(cu).for_each(|(x, c)| *x += *c);
+            va.iter_mut().zip(cv).for_each(|(x, c)| *x += *c);
+            // (place prise par les corps que les faces n'ont pas vue passer — matière d'un corps qui passe le bord d'un autre — : elle
+            // change l'erreur de fermeture sans divergence, comptée comme héritée du début du pas)
+            for (c, u) in unseen.iter().enumerate() {
+                if !self.is_solid(c) && !self.pinned(c) {
+                    err0[c] += *u;
+                }
+            }
+        }
+        // corps en mouvement : place qu'ils ont réellement rendue au fluide de chaque maille pendant ce pas (part des corps de la
+        // vitesse qui a transporté les masses, place que les faces n'ont pas vue passer), moins celle que la projection précédente
+        // avait prévue et dont elle a déjà compté le travail : `pressure_work` compte celui de l'écart. Sans cela, le pas qui change
+        // et le corps qui accélère laissaient sans travail une partie de la place balayée (gaz qu'un piston comprime trop chaud)
+        let body_room: Option<Vec<f64>> = planned.map(|plan| {
+            (0..n)
+                .map(|c| {
+                    if self.is_solid(c) || self.pinned(c) {
+                        return 0.0;
+                    }
+                    let (i, j) = (c % self.nx, c / self.nx);
+                    let mut real = 0.0;
+                    if let Some((eu, ev)) = &attached {
+                        real -= dt * self.divergence_of(eu, ev, i, j);
+                    }
+                    if let Some((cu, cv, unseen)) = &carried {
+                        real += dt * self.divergence_of(cu, cv, i, j) - unseen[c];
+                    }
+                    real - plan[c]
+                })
+                .collect()
+        });
         // solides lisses (bords coupés, frontière immergée, mp_ib.rs) : leur vraie paroi imposée à la vitesse prédite
         self.apply_smooth_forcing(dt, &mut us, &mut vs);
+        // corps en mouvement : pression d'avant la projection, pour le travail de la place qu'ils balaient (`pressure_work`)
+        let p_before = if self.has_moving_bodies() { Some(self.p.clone()) } else { None };
         self.last_pressure_iters = self.solve_pressure(dt, &us, &vs, &ua, &va, &err0);
         // clapets anti-retour : fermés là où la projection inverse l'écoulement, avant le travail de pression
         self.close_reversed_check_valves();
         self.probe("pression");
         lap(&mut prof, P_PRESSURE);
         // 7. travail de pression et état final
-        self.pressure_work(dt);
+        self.pressure_work(dt, p_before.as_deref(), body_room.as_deref());
         self.probe("travail de pression");
         self.fill_cavities();
         self.probe("cavités");

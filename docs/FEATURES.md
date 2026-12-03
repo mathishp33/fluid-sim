@@ -125,9 +125,14 @@ détail dans les documents de conception et l'historique git.
   union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à
   la pression du fluide le plus proche et hors du bilan de volume. Un bloc du groupe 2 traverse un bloc posé au fond d'une cuve
   d'air fermée et se pose au sol, dans lui : masse d'air gardée à 1e-14 près, l'air se détend de la place rendue (pression
-  × 0.9726, entre l'isotherme 0.9789 et l'adiabatique 0.9706). Deux pendules lâchés à ±40° se croisent et remontent à 40.4° (de
+  × 0.9707, l'adiabatique 0.9706 ; l'isotherme 0.9789). Deux pendules lâchés à ±40° se croisent et remontent à 40.3° (de
   groupes différents) ou se heurtent vers 22° (du même groupe) ; exemple `experiences/pendules_croises.exp` (composant
   `pendule.exp`), outil de la fenêtre d'expérience (contour coloré par groupe) ; état version 26.
+- Bilan de volume des mailles balayées par les corps (2026-12-03, SOLID.md § 8) : le fluide qui avance avec un corps passe chaque
+  face avec lui, moins l'aire exacte du corps qui la traverse pendant le pas ; la projection tient la divergence du mélange fluide +
+  corps. Disque tiré à Re = 20 : C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre (2.68 et 1.61 avant ; Dennis & Chang 2.05) ;
+  disque qui suit le courant sans force (−12 à +10 ½ρU²d avant) ; cuve fermée d'eau où coule un disque à ±1 kPa (±26 kPa) ; un
+  bloc aligné sur la grille traverse à plat un bloc d'un autre groupe.
 
 ## Expériences et interface
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir

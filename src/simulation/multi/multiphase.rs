@@ -73,6 +73,12 @@ pub struct MultiphaseSim {
     /// corps qui couvre le plus chaque maille (−1 : aucun ; recalculé depuis la position des corps)
     #[serde(skip)]
     pub(crate) body_owner: Vec<i32>,
+    /// mailles où plusieurs corps sont présents : fraction de chacun (`for_face_shares`)
+    #[serde(skip)]
+    pub(crate) body_shared: super::mp_bodies::SharedCells,
+    /// polygone de chaque corps à la position de `body_frac`
+    #[serde(skip)]
+    pub(crate) body_polys: Vec<Vec<[f64; 2]>>,
     /// force du fluide sur chaque corps à la dernière projection : (Fx, Fy) en N/m et couple autour du centre de masse en N
     #[serde(skip)]
     pub body_force: Vec<[f64; 3]>,
@@ -85,10 +91,6 @@ pub struct MultiphaseSim {
     pub body_contact: Vec<[f64; 3]>,
     #[serde(skip)]
     pub body_applied: Vec<[f64; 3]>,
-    /// volume (fraction de maille) que les corps libres ont déplacé dans chaque maille pendant ce pas (`push_fluid`) ; vide sans
-    /// corps libre
-    #[serde(skip)]
-    pub(crate) push_src: Vec<f64>,
     /// ressorts des contacts en cours des corps libres (mp_contacts.rs)
     #[serde(skip)]
     pub(crate) contact_springs: Vec<super::mp_contacts::ContactSpring>,
@@ -369,11 +371,12 @@ impl MultiphaseSim {
             body_vel_u: vec![],
             body_vel_v: vec![],
             body_owner: vec![],
+            body_shared: Default::default(),
+            body_polys: vec![],
             body_force: vec![],
             body_force_visc: vec![],
             body_contact: vec![],
             body_applied: vec![],
-            push_src: vec![],
             contact_springs: vec![],
             mechanisms: vec![],
             rho_mix: vec![1.0; n],

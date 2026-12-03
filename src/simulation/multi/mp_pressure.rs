@@ -713,15 +713,24 @@ impl MultiphaseSim {
         let mut skel_pending = skel.iter().any(|&s| s);
         let total = |pk: &[f64], sig: &[f64]| -> Vec<f64> { pk.iter().zip(sig).map(|(a, b)| a + b).collect() };
         // corps rigides (mp_bodies.rs) : force du fluide sur chacun ; corps libres résolus avec la pression (terme de rang faible
-        // (dt/dx²) J W Jᵀ dans la matrice, volume qu'ils balaieront au pas suivant dans le second membre)
+        // (dt/dx²) F W Fᵀ dans la matrice, volume qu'ils apportent aux mailles à leur vitesse de fin de pas dans le second membre)
         if self.has_bodies() && self.body_owner.len() != n {
             self.update_body_fractions();
         }
         let couplings: Vec<BodyCoupling> = if self.has_bodies() { self.body_couplings(dt) } else { vec![] };
-        let psrc: Vec<f64> = if self.push_src.len() == n { self.push_src.clone() } else { vec![] };
-        // débit du fluide collé aux corps en mouvement, position après leur pas : la divergence qui compte pour le pas suivant est celle
-        // du débit relatif (voir `body_attached_flux`)
-        let attached = self.body_attached_flux();
+        // corps en mouvement : la divergence qui compte pour le pas suivant est celle de la vitesse du MÉLANGE fluide + corps,
+        // u + (1 − A) V_corps (`body_mixture_extra`, position après leur pas) — le transport porte exactement ce débit, moins l'aire
+        // des corps qui passe chaque face (`carry_fluid`). Vitesse des corps libres : celle du début de la projection (celle de us,
+        // fixe pendant les itérations), l'écart à leur vitesse de fin de pas passant par leurs sensibilités J (ci-dessous)
+        let extra = self.body_mixture_extra();
+        // (corps qui se recouvrent : place que prend leur union là où la matière de l'un passe le bord de l'autre, que les faces ne
+        // voient pas, `body_overlap_source` ; celle des corps libres au-delà de leur vitesse du début de la projection passe par leurs
+        // sensibilités)
+        let overlap = self.body_overlap_source();
+        let v_ref: Vec<[f64; 3]> = couplings.iter().map(|c| {
+            let b = &self.bodies[c.body];
+            [b.vel[0], b.vel[1], b.omega]
+        }).collect();
         let dx2 = self.dx * self.dx;
         let act: Vec<bool> = (0..n).map(|m| !self.is_solid(m) && !self.pinned(m) && !self.body_trace(m)).collect();
         let lowrank = if couplings.iter().any(|c| c.free) {
@@ -730,7 +739,7 @@ impl MultiphaseSim {
                     .iter()
                     .filter(|c| c.free)
                     .map(|c| {
-                        let cells: Vec<(usize, [f64; 3])> = c.cells.iter().filter(|(m, _)| act[*m]).cloned().collect();
+                        let cells: Vec<(usize, [f64; 3])> = c.faces.iter().filter(|(m, _)| act[*m]).cloned().collect();
                         let s: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|q| dt / dx2 * c.w[r][q]));
                         (cells, s)
                     })
@@ -771,18 +780,8 @@ impl MultiphaseSim {
                 });
             }
             let st = self.build_stencil(&kappa, dt, darcy.as_ref());
-            // corps libres : le fluide qu'ils entraînent va à la vitesse que leur donne la pression p_k (pas celle du pas précédent : la
-            // couche entraînée en retard sur un corps qui accélère agissait comme une inertie de plus)
-            if lowrank.is_some() {
-                let pt = total(&pk, &sig);
-                for c in couplings.iter().filter(|c| c.free) {
-                    let v = c.velocity(&pt, dt);
-                    let b = &mut self.bodies[c.body];
-                    b.vel = [v[0], v[1]];
-                    b.omega = v[2];
-                }
-                self.update_body_face_velocities();
-            }
+            // (vitesses de face A (w* − dt ∇p/ρ) : la part A (1 − A) V de `face_velocities` y compense celle que `mixture_to_flux` a
+            // ôtée de us, à la même vitesse des corps)
             let (ut, vt) = self.face_velocities(us, vs, &total(&pk, &sig), dt);
             let qt = darcy.as_ref().map(|df| self.darcy_flux(df, &pk));
             let mut b = vec![0.0; n];
@@ -794,8 +793,11 @@ impl MultiphaseSim {
                         continue;
                     }
                     let mut d_new = self.divergence_of(&ut, &vt, i, j);
-                    if let Some((eu, ev)) = &attached {
-                        d_new -= self.divergence_of(eu, ev, i, j);
+                    if let Some((eu, ev)) = &extra {
+                        d_new += self.divergence_of(eu, ev, i, j);
+                    }
+                    if let Some(o) = &overlap {
+                        d_new -= o[c] / dx2;
                     }
                     let mut d_old = self.divergence_of(un, vn, i, j);
                     if let Some((qu, qv)) = &qt {
@@ -808,25 +810,25 @@ impl MultiphaseSim {
                     // précédent) : corriger err0 lui-même recorrigeait cette part déjà en route — e_{n+2} = e_{n+1} − e_n, oscillateur
                     // neutre de période 6 pas (barrage : ε jusqu'à 45 % dans l'eau pure, pression de 1.9 kPa à 93 bar, vapeur à
                     // l'impact). Sur f = err0 − dt·∇·u^n : f_{n+1} = f_n − corr, sans oscillation.
-                    // corps libres : le volume qu'ils viennent de déplacer dans la maille était anticipé par la projection précédente (ses
-                    // flux lui ont fait place) ; ce n'est pas une erreur héritée — sans cela, au-delà de CLOSURE_SMALL, sa correction partielle
-                    // se reportait sur la compression : niveau de pression d'une cuve fermée d'huile qui oscillait de ±5 kPa puis s'effondrait
-                    let e0 = err0[c] + psrc.get(c).copied().unwrap_or(0.0);
+                    // (corps en mouvement : ∇·u^n est la divergence du mélange qui a transporté les masses, voir `step_raw` ; la place
+                    // qu'ils ont prise ou rendue n'y entre pas, le transport l'a compensée face par face)
+                    let e0 = err0[c];
                     let f = e0 - dt * d_old;
 let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum(), relax, small);
                     // SAFETY : la cellule c n'est écrite que par sa ligne
                     unsafe { *bp.at(c) = (vol[c] - 1.0 - (e0 - corr)) / dt - (d_new - d_old) }
                 }
             });
-            // corps libres : le volume que chacun balaiera au pas suivant, à la vitesse de la pression p_k (la correction δp y entre par
-            // le terme de rang faible)
+            // corps libres : le volume que chacun apporte aux mailles à la vitesse que lui donne la pression p_k, au-delà de celui de sa
+            // vitesse du début de la projection (déjà dans `extra`) ; la correction δp y entre par le terme de rang faible
             if lowrank.is_some() {
                 let pt = total(&pk, &sig);
-                for c in couplings.iter().filter(|c| c.free) {
+                for (ci, c) in couplings.iter().enumerate().filter(|(_, c)| c.free) {
                     let vk = c.velocity(&pt, dt);
-                    for (m, j) in &c.cells {
+                    let dv: [f64; 3] = std::array::from_fn(|r| vk[r] - v_ref[ci][r]);
+                    for (m, j) in &c.faces {
                         if act[*m] {
-                            b[*m] += (j[0] * vk[0] + j[1] * vk[1] + j[2] * vk[2]) / dx2;
+                            b[*m] += (j[0] * dv[0] + j[1] * dv[1] + j[2] * dv[2]) / dx2;
                         }
                     }
                 }
@@ -894,7 +896,9 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
         }
         self.last_newton_iters = newton;
         self.pressure_clamped = clamped;
-        // corps : vitesse des corps libres pour le pas suivant (le fluide qu'ils entraînent la prend aussi), force du fluide sur chacun
+        // vitesses de face finales, avec la vitesse des corps du début de la projection (voir plus haut)
+        let (uf, vf) = self.face_velocities(us, vs, &total(&pk, &sig), dt);
+        // corps : vitesse des corps libres pour le pas suivant, force du fluide sur chacun
         if !couplings.is_empty() {
             let pt = total(&pk, &sig);
             let mut forces = vec![[0.0; 3]; self.bodies.len()];
@@ -922,7 +926,6 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
                 self.update_body_face_velocities();
             }
         }
-        let (uf, vf) = self.face_velocities(us, vs, &total(&pk, &sig), dt);
         self.u = uf;
         self.v = vf;
         self.sigma = sig;

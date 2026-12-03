@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-02.
+tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 
 ## 1. Défauts connus
 
@@ -41,12 +41,15 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-02.
 ### Corps rigides
 - **Convection naturelle sous-résolue autour d'un corps** à 10 mailles par diamètre : échange thermique 3 à 6 fois trop faible
   (h ≈ 250 W/(m²·K) pour ≈ 1400).
-- **Traînée d'un corps en mouvement** approchée à 10 mailles par diamètre (+30 % à Re 20), frottement trop faible à 20 mailles.
-- **Bruit de pression des corps en mouvement dans l'eau** : force d'un disque qui suit le courant qui varie de ±10 ½ρU²d selon sa
-  place dans sa maille (le volume balayé chassé en un pas : ρ U dx / dt de pression) ; pas le routage du fluide balayé ni l'ouverture
-  des faces ; l'anticiper le divise par cinq mais le compte en partie deux fois (SOLID.md § 8).
-- **Niveau de pression d'une cuve fermée pleine de liquide** qui oscille de quelques kPa sous un corps libre.
-- **Masse ajoutée apparente jusqu'à 1.4 au démarrage**, quand le pas double d'un pas à l'autre.
+- **Traînée d'un corps à 10 mailles par diamètre** : un disque fixe traîne 8 % trop peu à Re 20 (non-glissement étalé sur une
+  maille), un disque tiré autant (1.93 pour 1.89, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 7 % trop vite,
+  et dérive de 1.1 mm sur 28 cm en tournant à 0.25 rad/s (cause à trouver).
+- **Masse ajoutée apparente trop forte quand le pas change** : la projection prévoit la place que les corps balaieront au pas
+  suivant avec le pas courant — 1.16 au démarrage d'un disque lâché dont le pas grandit, 1.42 au premier pas d'un mouvement imposé
+  (1 attendu ; 0.97 à 1.08 ensuite).
+- **Écart de température entre les rangées du gaz qu'un piston comprime à grands pas** : vilebrequin en 49 pas, 537 et 569 K près
+  du piston (551 et 553 K à pas de 0.1 ms).
+- **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
 - **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
 - **Formes convexes seulement** ; un corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
 
@@ -62,6 +65,32 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-02.
 - **Suite de tests longue** (~65 min sur la machine de développement) : essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Corps : bilan de volume des mailles balayées (2026-12-03)
+- **Bruit de pression des corps en mouvement dans l'eau, traînée fausse, sédimentation trop lente** : un disque qui suit le courant
+  (où toute force est un défaut) recevait de −12 à +10 ½ρU²d d'un pas à l'autre selon sa place dans sa maille ; un disque tiré à
+  Re = 20 traînait C_D 2.68 à 10 mailles par diamètre et 1.61 à 20 (2.05) ; un disque libre sédimentait 23 % trop lentement ; le
+  niveau de pression d'une cuve fermée d'eau où coule un disque oscillait de ±26 kPa → le fluide balayé dans une maille passait
+  aussitôt à UNE voisine (`push_fluid`) : juste en somme, faux maille par maille, la projection corrigeait l'écart à chaque pas →
+  le fluide qui avance avec le corps passe chaque face, moins l'aire exacte du corps qui la traverse pendant le pas
+  (`carry_fluid`) ; la projection tient la divergence du mélange fluide + corps : C_D 2.06 et 2.11 (1.93 dans un domaine ouvert,
+  comme un disque fixe), disque qui suit le courant à moins de 0.001 ½ρU²d, cuve fermée à ±1 kPa, saut de pression d'une sonde
+  près d'un disque tiré 9.87 → 0.23 Pa.
+- **Fausse source où deux corps de groupes différents se croisent** (15 % d'une maille par pas, pointes de 50 kPa dans l'air entre
+  deux pendules) : le mélange d'une face partagée prenait la vitesse du seul corps qui couvrait le plus la maille la plus couverte →
+  chaque corps prend sa part au prorata de la longueur de la face qu'il couvre seul (`for_face_shares`), la place que prend l'union
+  où un corps passe le bord d'un autre entre dans la projection (`body_overlap_source`).
+- **Masse emportée trop faible dans les mailles coupées** : le balayage PLIC lisait la masse volumique de la donneuse en m/α avec α
+  rapporté au fluide de la maille, et comptait en fractions de maille (une maille à moitié couverte que l'écoulement traverse
+  gardait la moitié de ce qui y entrait) → α de travail α (1 − α_c) ; disque fixe à Re = 20 : C_D 1.83 → 1.89.
+- **Bloc aligné sur la grille qui basculait en entrant à plat dans un bloc d'un autre groupe** (couple de 0.4 à 3.6 N·m/m en un pas,
+  16°, il retombait sur un coin) : l'air pincé entre leurs faces restait dans des mailles presque fermées (2.5 bar) → une maille
+  dont la place de fluide passe sous 0.1 % donne le fluide qui n'a pas pu en sortir à sa voisine du côté du fluide : il traverse
+  à plat (0.04°).
+- **Travail de la place balayée** : au seul p^{n+1}, que la projection anticipe, le gaz qu'un vilebrequin comprime en 49 pas
+  chauffait trop (p × 9.80 pour 9.52 adiabatique) → pression moyenne du pas, plus l'écart entre la place balayée et celle que la
+  projection précédente avait prévue (`body_planned_room`) : × 9.42 ; plus de travail dans les mailles entièrement couvertes, dont
+  la trace chauffait sans fin dans un bloc entré dans un autre.
 
 ### Mesures (2026-12-02)
 - **Force sur un solide en mailles trop faible** (`force x | y sur <zone>`) : un cylindre de mailles adhérentes à Re = 20 traînait

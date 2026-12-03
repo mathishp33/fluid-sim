@@ -264,12 +264,16 @@ dans l'air pour une fente A = 1e-5, un piston à 5 cm/s, des mailles de 1 cm et 
 - **Ouvertures exactes, essayées et écartées.** On a d'abord essayé la part exacte de chaque face hors du corps (segment découpé par
   le corps). Mais une petite maille dont une face reste grande ouverte voit passer plus de fluide qu'elle n'en contient : erreurs de
   fermeture jusqu'à 6 % autour d'un disque fixe. On garde donc 1 − α.
-- **Déplacement direct du fluide balayé.** Le fluide qu'un corps balaie dans une maille passe aussitôt (masses et énergies, comme en
-  redistribution des « petites mailles » des méthodes à mailles coupées) à la maille voisine du côté opposé au corps (−∇α). Une maille
-  qu'il découvre prend le sien à cette voisine. La projection n'a plus qu'à évacuer, par des faces bien ouvertes, l'excédent ou le
-  manque de cette voisine : au plus le volume balayé en un pas.
-- **Travail du corps.** Le déplacement ne porte pas de travail : on ajoute p·Δα à l'énergie de la maille voisine, réparti entre ses
-  groupes comme le travail de pression. Sans cela, le gaz qu'un piston comprime ne chauffait que de 5 % au lieu de 15 %.
+- **Fluide porté par les faces (depuis le 2026-12-03).** Le fluide qui avance avec le corps passe chaque face au débit du mélange
+  fluide + corps, moins l'aire exacte du corps qui la traverse pendant le pas (`carry_fluid`, § 8 « Bilan de volume des mailles
+  balayées ») : la place que le corps prend ou rend à une maille est compensée face par face, et la projection ne tient que la
+  divergence de la vitesse du mélange. Une maille que les corps ferment presque entièrement donne le fluide qui n'a pas pu en sortir
+  à sa voisine du côté du fluide. (Avant, le fluide balayé dans une maille passait aussitôt à UNE voisine, celle du côté opposé au
+  corps, comme en redistribution des « petites mailles » des méthodes à mailles coupées : juste en somme, faux maille par maille,
+  d'où un bruit de pression sur les corps en mouvement.)
+- **Travail du corps.** La place que le corps balaie travaille avec la compression du fluide (`pressure_work`), à la pression
+  moyenne du pas, ½ (p avant + p après la projection), plus l'écart entre la place balayée pendant le pas et celle que la
+  projection précédente avait prévue. Sans travail, le gaz qu'un piston comprime ne chauffait que de 5 % au lieu de 15 %.
 - **Entraînement.** Sur une face bordée par une maille couverte, le fluide est entraîné à la vitesse du corps :
   vitesse débitante A (u* − dt/ρ ∇p) + A (1 − A) V_corps (non-glissement étalé sur une maille).
 - **Pas de temps.** La vitesse de surface des corps entre dans le CFL.
@@ -278,26 +282,30 @@ dans l'air pour une fente A = 1e-5, un piston à 5 cm/s, des mailles de 1 cm et 
 convenait plus : la projection ne voit pas l'intérieur des corps (ouvertures 1 − α). La vitesse d'un corps libre est donc une inconnue
 de la projection, comme chez Batty et al. (2007) et Gibou & Min (2012).
 - **Volume balayé anticipé.** Le volume que le corps balaiera au pas suivant, dt J·V, entre dans le bilan des mailles. J est la
-  sensibilité du volume de chaque maille au mouvement du corps, routée vers la maille qui recevra le fluide déplacé (comme
-  `push_fluid`).
-- **Force de pression.** −Σ p_m J_m (travail virtuel, symétrique du bilan), plus l'écart hydrostatique ρ_m g·(x − x_m) entre le
-  centre de la maille m et le bord, intégré exactement le long du bord : la poussée d'Archimède est exacte où que soit le corps dans
-  ses mailles.
+  sensibilité de la divergence du mélange fluide + corps à la vitesse du corps, sur les faces dont il porte une part
+  (`body_face_sensitivities` ; avant le 2026-12-03, celle du volume de chaque maille, routée vers la maille qui recevait le fluide
+  déplacé).
+- **Force de pression.** −Σ p_m J_bord,m : chaque morceau du bord (normale × longueur, et son moment) compte pour la maille m du
+  côté du fluide (travail virtuel), plus l'écart hydrostatique ρ_m g·(x − x_m) entre le centre de cette maille et le bord, intégré
+  exactement le long du bord : la poussée d'Archimède est exacte où que soit le corps dans ses mailles. (Une force comptée par les
+  faces, J_bord = J, système exactement symétrique, s'écartait de 2.4 % de la force exacte du bord : un corps aussi dense que l'eau
+  recevait un coup au premier pas.)
 - **Système résolu.** Matrice A + (dt/dx²) J W Jᵀ (W : mobilité du corps dans ses mouvements permis), symétrique définie positive,
-  de rang 3 par corps en plus ; le gradient conjugué la résout avec quelques itérations de plus. La masse ajoutée est implicite : un
-  corps quatre fois plus léger que l'eau (liège) est stable, alors que le couplage explicite, essayé en comparaison, diverge.
+  de rang 3 par corps en plus ; le gradient conjugué la résout avec quelques itérations de plus, et les itérations de Newton
+  rattrapent l'écart entre J et J_bord. La masse ajoutée est implicite : un corps quatre fois plus léger que l'eau (liège) est
+  stable, alors que le couplage explicite, essayé en comparaison, diverge.
 - **Frottement.** Les contraintes visqueuses sont calculées sur la vitesse du MÉLANGE fluide + corps des faces, u + (1 − A) V_corps
   (l'intérieur d'un corps qui bouge n'est pas un fluide au repos), et intégrées sur la part du corps des faces qu'il porte ; leur
   dépendance linéaire en V est implicite. Un premier essai faisait payer au corps la quantité de mouvement que la projection donne au
   fluide qu'il entraîne : c'était compter deux fois l'inertie de ce fluide, déjà dans la masse ajoutée (C_a mesuré 1.4 à 1.9).
 - **Conditions de pas.** La surface d'un corps libre parcourt au plus 0.15 maille par pas. Près d'un corps qui bouge, la viscosité
   reste explicite : la viscosité implicite ne voit pas sa vitesse, et un disque dans l'huile faisait exploser les pas plus longs.
-- **Fluide collé au corps (tout corps en mouvement, imposé ou libre).** Aux faces qu'un corps en mouvement porte, le débit A V_corps
-  du fluide qui avance avec lui est porté par le déplacement géométrique (`push_fluid`). Le transport des masses et les bilans de
-  volume (divergence de la projection, travail de pression) ne voient que le débit relatif u − A V_corps (`body_attached_flux`).
-  Avant, ce fluide sortait deux fois de la maille qu'il quitte, une fois transporté et une fois déplacé, et la projection le freinait
-  devant le corps. Révélateur : un disque qui avance à la vitesse du courant, où toute force est un défaut, avait le fluide qui le
-  borde à 0.8 V et une traînée de 2.4 ½ρU²d.
+- **Fluide collé au corps (tout corps en mouvement, imposé ou libre).** Le transport des masses ne voit que le débit relatif
+  u − A V_corps (`body_attached_flux`) ; le fluide qui avance avec le corps passe ensuite les faces avec lui (`carry_fluid` depuis
+  le 2026-12-03, le déplacement géométrique `push_fluid` jusque-là), et les bilans de volume (divergence de la projection, travail
+  de pression) voient la vitesse du mélange. Avant la correction du 2026-11-25, ce fluide sortait deux fois de la maille qu'il
+  quitte, une fois transporté et une fois déplacé, et la projection le freinait devant le corps. Révélateur : un disque qui avance
+  à la vitesse du courant, où toute force est un défaut, avait le fluide qui le borde à 0.8 V et une traînée de 2.4 ½ρU²d.
 - **Quantité de mouvement du mélange.** Le transport de la quantité de mouvement porte la vitesse du mélange w = u + (1 − A) V_corps,
   régulière (rigide dans les corps) ; le débit s'en déduit ensuite avec la position des corps après leur pas (`mixture_to_flux`). Le
   débit, nul dans le corps et réduit à A V au bord, ne se transporte pas comme une vitesse.
@@ -358,15 +366,15 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
 
 ## 7. Étapes et validation
 
-| Étape             | Contenu                                                                                                                                                                                                                                      | Validation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-|-------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 0 (faite)         | préparer (§ 8) : géométrie exacte, fractions, contraintes, fermeture, état, rendu ; aucun résultat changé                                                                                                                                    | Σ α dx² = aire (1e-12) quels que soient la position et l'angle ; empreintes physiques des 18 scénarios identiques au bit près                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| 1 (faite)         | corps fixes : poser un corps chasse le fluide (trace dans les mailles couvertes) ; ouvertures des faces dans la projection, le transport, la percolation, la conduction et la diffusion ; commande `corps`, outil de la fenêtre d'expérience | fermeture à 1e-9 après la pose ; eau au repos autour de deux corps : 1.8e-7 m/s, pression à 3 mPa près ; canal autour d'un disque : débit identique entrée / disque / sortie, passages à 0.284 m/s (0.273 attendus), rien n'entre dans le corps ; barrage contre un muret et un disque : masse d'eau à 4e-16, aucun pas refait                                                                                                                                                                                                                                                                                                                                                       |
-| 2 (faite)         | mouvement imposé : vitesse et rotation constantes, oscillation sinusoïdale, pivot ; fluide balayé déplacé, travail p·dV, entraînement                                                                                                        | piston dans un tube d'air fermé : γ = 1.4014 par la pression et 1.3990 par la température (attendu : 1.40), masse de gaz à 2e-7 ; disque tiré dans l'eau : la pression d'une sonde saute de 1.5 Pa au plus quand il traverse les mailles, masse d'eau à 2e-16 ; palette sur pivot : eau brassée à 0.11 m/s près des bouts (ω r = 0.11) ; lois intégrées exactement (une oscillation revient pile à son départ)                                                                                                                                                                                                                                                                       |
-| 3 (faite)         | mouvement libre + masque de DDL et pivot ; couplage monolithique pression–corps ; force du fluide sur tout corps (mesurable)                                                                                                                 | corps de la densité de l'eau immobile (2 µm en 1 s, force du fluide = poids à 6 chiffres) ; chute dans l'air : vitesse à 0.1 % ; masse ajoutée d'un disque lâché ou accéléré dans l'eau : C_a = 0.94 à 1.04 (1 attendu) ; flotteurs : tirant d'eau à 0.7 mm près (bois 0.6, liège 0.24), oscillation qui s'amortit ; pendule dans l'air : période à 0.03 % ; clapet flottant redressé à la verticale ; traînée d'un disque FIXE à Re 20 / 40 : −11 % / −9 % de Dennis & Chang (1970) ; disque TIRÉ à Re 20 : C_D 2.68 à 10 mailles par diamètre, 1.61 à 20 (Dennis & Chang : 2.05), pression à 20 mailles 1.26 (≈ 1.24) ; disque qui sédimente dans l'huile : vitesse limite à −23 % |
-| 4 (faite)         | contacts contre les bords, les solides fixes et les autres corps ; ressort par contact, peau de contact ; restitution et frottement par corps                                                                                                | rebond d'un disque d'acier dans l'air : e = 0.803 (0.8 visé) ; choc frontal de deux disques : restitution 0.777 (0.8), quantité de mouvement à 0.1 % ; disque posé au fond d'une cuve d'eau : 2.6e-6 m/s ; bloc lâché penché sur une étagère solide : à plat (0.00°), immobile ; petit bloc lâché sur un grand : empilement immobile (1e-5 m/s) et à plat ; aucun pas refait. Pas fait : rebond dans un liquide selon le nombre de Stokes (Gondret et al. 2002, sphères)                                                                                                                                                                                                             |
-| 5 (chaleur faite) | chaleur des corps (une température par corps), GPU, protocole                                                                                                                                                                                | corps chaud aligné sur la grille et même carré en mailles solides d'acier, dans l'eau sans pesanteur : refroidissements identiques à 0.4 % près pendant 10 s, énergie conservée à 3e-4 de la chaleur échangée ; disque d'acier à 80 °C dans l'eau sous la pesanteur : l'eau chauffée monte, énergie à 3e-5. GPU, accord CPU / GPU : à faire                                                                                                                                                                                                                                                                                                                                          |
-| plus tard         | fonte d'un bloc de glace, combustion d'une bûche, liaisons, butées, ressorts, formes non convexes                                                                                                                                            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Étape             | Contenu                                                                                                                                                                                                                                      | Validation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+|-------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 0 (faite)         | préparer (§ 8) : géométrie exacte, fractions, contraintes, fermeture, état, rendu ; aucun résultat changé                                                                                                                                    | Σ α dx² = aire (1e-12) quels que soient la position et l'angle ; empreintes physiques des 18 scénarios identiques au bit près                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 1 (faite)         | corps fixes : poser un corps chasse le fluide (trace dans les mailles couvertes) ; ouvertures des faces dans la projection, le transport, la percolation, la conduction et la diffusion ; commande `corps`, outil de la fenêtre d'expérience | fermeture à 1e-9 après la pose ; eau au repos autour de deux corps : 1.8e-7 m/s, pression à 3 mPa près ; canal autour d'un disque : débit identique entrée / disque / sortie, passages à 0.284 m/s (0.273 attendus), rien n'entre dans le corps ; barrage contre un muret et un disque : masse d'eau à 4e-16, aucun pas refait                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| 2 (faite)         | mouvement imposé : vitesse et rotation constantes, oscillation sinusoïdale, pivot ; fluide balayé déplacé, travail p·dV, entraînement                                                                                                        | piston dans un tube d'air fermé : γ = 1.4014 par la pression et 1.3990 par la température (attendu : 1.40), masse de gaz à 2e-7 ; disque tiré dans l'eau : la pression d'une sonde saute de 1.5 Pa au plus quand il traverse les mailles, masse d'eau à 2e-16 ; palette sur pivot : eau brassée à 0.11 m/s près des bouts (ω r = 0.11) ; lois intégrées exactement (une oscillation revient pile à son départ)                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| 3 (faite)         | mouvement libre + masque de DDL et pivot ; couplage monolithique pression–corps ; force du fluide sur tout corps (mesurable)                                                                                                                 | corps de la densité de l'eau immobile (2 µm en 1 s, force du fluide = poids à 6 chiffres) ; chute dans l'air : vitesse à 0.1 % ; masse ajoutée d'un disque lâché ou accéléré dans l'eau : C_a = 0.97 à 1.08 (1 attendu ; 1.16 quand le pas grandit au démarrage, 1.4 au premier pas d'un mouvement imposé) ; flotteurs : tirant d'eau à 0.7 mm près (bois 0.6, liège 0.24), oscillation qui s'amortit ; pendule dans l'air : période à 0.03 % ; clapet flottant redressé à la verticale ; traînée d'un disque FIXE à Re 20 / 40 : −8 % / −7 % de Dennis & Chang (1970) ; disque TIRÉ à Re 20 : C_D 2.06 à 10 mailles par diamètre, 2.11 à 20 (Dennis & Chang : 2.05) ; disque qui suit le courant : force < 0.001 ½ρU²d ; disque qui sédimente dans l'huile : vitesse limite à +7 % (bilan de volume refait le 2026-12-03 ; avant : C_D 2.68 et 1.61, ±10 ½ρU²d, −23 %) |
+| 4 (faite)         | contacts contre les bords, les solides fixes et les autres corps ; ressort par contact, peau de contact ; restitution et frottement par corps                                                                                                | rebond d'un disque d'acier dans l'air : e = 0.803 (0.8 visé) ; choc frontal de deux disques : restitution 0.777 (0.8), quantité de mouvement à 0.1 % ; disque posé au fond d'une cuve d'eau : 2.6e-6 m/s ; bloc lâché penché sur une étagère solide : à plat (0.00°), immobile ; petit bloc lâché sur un grand : empilement immobile (1e-5 m/s) et à plat ; aucun pas refait. Pas fait : rebond dans un liquide selon le nombre de Stokes (Gondret et al. 2002, sphères)                                                                                                                                                                                                                                                                                                                                                                                                |
+| 5 (chaleur faite) | chaleur des corps (une température par corps), GPU, protocole                                                                                                                                                                                | corps chaud aligné sur la grille et même carré en mailles solides d'acier, dans l'eau sans pesanteur : refroidissements identiques à 0.4 % près pendant 10 s, énergie conservée à 3e-4 de la chaleur échangée ; disque d'acier à 80 °C dans l'eau sous la pesanteur : l'eau chauffée monte, énergie à 3e-5. GPU, accord CPU / GPU : à faire                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| plus tard         | fonte d'un bloc de glace, combustion d'une bûche, liaisons, butées, ressorts, formes non convexes                                                                                                                                            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## 8. Ce qui est fait : étapes 0 (préparer l'architecture sans changer un résultat), 1 (corps fixes), 2 (mouvement imposé), 3 (corps libres) et 4 (contacts)
 
@@ -416,7 +424,8 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
 - Loi `Motion::Imposed` : vitesse et rotation constantes plus une oscillation sinusoïdale de période donnée, éventuellement autour
   d'un pivot. `move_imposed` l'intègre exactement : l'oscillation revient pile à son point de départ, quel que soit le pas.
 - À chaque pas, après le transport, les corps avancent (`move_bodies`), le fluide balayé est déplacé avec le travail du corps
-  (`push_fluid`, § 6.2), et la vitesse du corps aux faces bordées par une maille couverte sert à l'entraînement dans la projection.
+  (`push_fluid`, § 6.2 ; depuis le 2026-12-03, porté par les faces, voir « Bilan de volume des mailles balayées » plus bas), et la
+  vitesse du corps aux faces bordées par une maille couverte sert à l'entraînement dans la projection.
   Le retour arrière du filet de sécurité remet les corps à leur place.
 - Commande `corps … vitesse (vx, vy) | rotation ω | oscillation (vx, vy) période T | oscillation rotation ω période T | pivot (x, y)`
   (EXPERIENCES.md). Exemples : `experiences/piston.exp` (adiabatique), `experiences/vagues.exp` (batteur à vagues). État complet en
@@ -424,7 +433,7 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
 - Depuis l'étape 3, la force du fluide sur un corps imposé est calculée et mesurable, et le mouvement imposé profite des corrections
   du fluide collé au corps (§ 6.2). Effets : disque tiré dans l'eau, saut de pression d'un pas 9.9 Pa au lieu de 1.5 (le routage du
   fluide balayé vers une seule voisine fait encore du bruit, § 8) ; palette 0.119 m/s au lieu de 0.114 ; piston identique au bit
-  près.
+  près. Depuis le bilan de volume du 2026-12-03 : saut de 0.23 Pa, palette 0.118 m/s.
 
 **Étape 3 (corps libres, faite le 2026-11-25).**
 - Corps `Motion::Free` : axes bloqués un par un (`Dof`), pivot, masse volumique propre (`rho`, état complet en version 14).
@@ -442,8 +451,9 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
     héritée et seulement en partie corrigé au-delà de 10 % : le niveau oscillait de ±5 kPa ;
   - la pression des mailles ENTIÈREMENT couvertes, qui ne tient qu'à la trace de fluide, bondissait au moindre écart de volume et
     tombait au plancher ; la cavité, comblée de gaz, partait dans le sillage et le calcul divergeait.
-  Corrigés : `push_src`, et `body_trace` (pression non résolue, reprise de la voisine quand le corps découvre la maille). Il reste
-  un niveau qui oscille de quelques kPa dans une cuve fermée pleine de liquide, sans effet sur les forces.
+  Corrigés : `push_src`, et `body_trace` (pression non résolue, reprise de la voisine quand le corps découvre la maille). Il restait
+  un niveau qui oscillait de quelques kPa dans une cuve fermée pleine de liquide (±26 kPa au départ dans l'eau) ; depuis le
+  2026-12-03, la place balayée est compensée face par face, ce n'est plus une erreur de fermeture (`push_src` disparaît) : ±1 kPa.
 - Validations : § 7. Diagnostics (`--ignored`) : `added_mass_of_a_disc_diag`, `imposed_acceleration_force_diag`,
   `drag_of_a_fixed_disc_diag`, `towed_drag_resolution_diag`, `co_moving_disc_diag`, `settling_disc_diag`.
 - **Traînée d'un corps EN MOUVEMENT (corrigée le 2026-11-25).** Dans la première version, même disque, Re = 20, 10 mailles par
@@ -458,7 +468,8 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   mouvement dans l'eau (force d'un disque qui suit le courant qui varie de plusieurs ½ρU²d d'un pas à l'autre). Répartir le volume
   balayé entre les voisines, au prorata du débit collé qui sort par chaque face, améliorait la traînée (2.36) mais cassait un
   flotteur à la ligne d'eau (mailles mêlées d'eau et d'air) : écarté. Diagnostic : `co_moving_disc_diag` (disque qui suit le
-  courant), `co_moving_steps_diag` (le même, pas à pas).
+  courant), `co_moving_steps_diag` (le même, pas à pas). Depuis le 2026-12-03 (« Bilan de volume des mailles balayées », plus bas) :
+  frottement 0.74 à 20 mailles, plus de bruit.
 - Ce bruit, examiné le 2026-11-27 : ce n'est pas du hasard mais une fonction de la place du disque dans sa maille (dans l'eau, à
   10 mailles par diamètre : ≈ −10 ½ρU²d quand son centre est à 0.1–0.2 maille, +8 à 0.45 maille, et ainsi à chaque maille
   traversée), avec des pressions de ±100 Pa, de l'ordre de ρ U dx / dt — le volume que le corps vient de balayer, chassé en un pas.
@@ -470,9 +481,11 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
     +1 ½ρU²d, cinq fois moins. Mais une partie du volume est alors comptée deux fois : le disque qui suit le courant subit en moyenne
     −1 ½ρU²d, et la traînée du disque tiré à Re = 20 passe de 2.68 à 3.44 : écarté. Piste : le même double compte (débit collé,
     volume anticipé, `push_src`) expliquerait le disque libre qui sédimente 23 % trop lentement ; il faut refaire le bilan de volume
-    d'une maille que le corps balaie.
+    d'une maille que le corps balaie. Fait le 2026-12-03 : voir « Bilan de volume des mailles balayées » plus bas (C_D 2.06 et 2.11
+    à 10 et 20 mailles, disque qui suit le courant à moins de 0.001 ½ρU²d, disque libre à +7 %).
 - Pas encore : grains, GPU. Au démarrage, quand le pas double d'un pas à l'autre, la masse ajoutée apparente monte jusqu'à 1.4 (la
-  correction de fermeture était prévue pour l'ancien pas).
+  correction de fermeture était prévue pour l'ancien pas ; depuis le 2026-12-03, 1.16 pour un disque lâché dont le pas grandit
+  librement, 1.42 au premier pas d'un mouvement imposé — voir « Bilan de volume des mailles balayées »).
 
 **Étape 4 (contacts, faite le 2026-11-25).**
 - `mp_contacts.rs` (§ 6.3) : détection (`contacts`) contre les bords, les solides fixes et les autres corps ; un ressort par contact
@@ -575,7 +588,7 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   - Bord d'un corps caché dans un autre : il ne balaie aucun fluide. Dans une maille entièrement couverte, hors de la résolution,
     sa pression est celle du fluide le plus proche plus l'écart hydrostatique (`refresh_hidden_pressure`) ; dans une maille où
     reste du fluide, la partie cachée d'un morceau de bord d'un corps libre (découpe de Cyrus–Beck) sort du bilan de volume — qui
-    suit alors l'union, comme `push_fluid` — et sa force reste, explicite, à la pression de sa maille. Le bord reste fermé : une
+    suit alors l'union — et sa force reste, explicite, à la pression de sa maille. Le bord reste fermé : une
     pression uniforme n'exerce aucune force.
 - Validations (mp_bodies.rs, mp_experiment_tests.rs, experiment_window.rs) :
   - aire couverte égale à l'aire de l'union à 1e-15 près (rectangle tourné, disque et carré qui se recouvrent, sept décalages) ;
@@ -590,11 +603,92 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
     à trois fois moins bruitées.
 - Limites : l'air pris entre deux corps qui se traversent se comprime ou s'échappe, mais un liquide ne passe que par les côtés —
   un bloc qui tombe à plat dans l'eau sur un bloc d'un autre groupe reste porté par la lame qu'il emprisonne et s'arrête dessus,
-  deux bras qui se croisent dans l'eau en chassent l'eau et sont très freinés. Un corps dont les côtés tombent pile sur des
-  lignes de la grille et qui entre à plat dans un autre reçoit un coup de pression asymétrique de l'air pincé entre leurs faces
-  (bloc de 3 × 2 cm : couple de 0.43 N·m/m pendant un pas, vingt fois celui du même bloc décalé de 0.1 mm). Une maille couverte
-  par deux corps qui bougent différemment prend la vitesse de celui qui la couvre le plus ; chaque corps n'échange de chaleur
-  qu'avec le fluide que touche son bord, pas avec un corps qui le recouvre.
+  deux bras qui se croisent dans l'eau en chassent l'eau et sont très freinés. Chaque corps n'échange de chaleur qu'avec le fluide
+  que touche son bord, pas avec un corps qui le recouvre. (Corrigés le 2026-12-03, « Bilan de volume des mailles balayées » : le
+  coup de pression asymétrique de l'air pincé entre les faces d'un corps dont les côtés tombent pile sur des lignes de la grille et
+  d'un autre où il entre à plat — bloc de 3 × 2 cm : couple de 0.43 N·m/m pendant un pas, vingt fois celui du même bloc décalé de
+  0.1 mm, il retombait sur un coin — ; la face d'une maille couverte par deux corps qui bougent différemment, qui prenait la
+  vitesse de celui qui la couvre le plus.)
+
+**Bilan de volume des mailles balayées (fait le 2026-12-03).**
+- Constat. Le fluide qu'un corps balayait dans une maille passait aussitôt à UNE voisine, celle du côté opposé au corps
+  (`push_fluid`, étape 2) : juste en somme, faux maille par maille, et la projection corrigeait l'écart à chaque pas. À 10 mailles
+  par diamètre, un disque qui suit le courant dans l'eau (où toute force est un défaut) recevait de −12 à +10 ½ρU²d selon sa place
+  dans sa maille, avec des pressions de ±100 Pa ; un disque tiré à Re = 20 traînait C_D = 2.68 (1.61 à 20 mailles ; Dennis &
+  Chang : 2.05) ; un disque libre sédimentait 23 % trop lentement ; le niveau de pression d'une cuve fermée d'eau où coule un
+  disque oscillait de ±26 kPa.
+- **Fluide porté par les faces** (`carry_fluid`, mp_bodies.rs). Le transport des masses fait passer le débit relatif u − A V
+  (`body_attached_flux`) ; le fluide qui avance avec le corps passe ensuite chaque face intérieure : P = dt dx V̄ − B, V̄ la vitesse
+  normale moyenne du corps sur le pas au centre de la face, B l'aire EXACTE du corps qui a passé la face pendant le pas. Les points
+  du corps qui passent le côté a → b d'une maille remplissent le quadrilatère (a, b, T b, T a), T le mouvement rigide du pas à
+  l'envers ; ces chaînes pavent la différence entre la maille et son image par T, et leur somme sur les quatre côtés est exactement
+  la place que le corps rend à la maille. Le débit total d'une face est celui du mélange fluide + corps moins celui du corps : la
+  place prise ou rendue est compensée face par face, et il ne reste au bilan de volume que la divergence de la vitesse du mélange
+  u + (1 − A) V (`body_mixture_extra`), que la projection tient. Dans un écoulement qui suit le corps, il n'y a plus rien à
+  corriger. Masses et énergies passent de la maille amont à l'autre, en proportion ; une maille ne donne pas plus que son fluide
+  moins la trace. `push_fluid`, `push_src` et le travail p·Δα ajouté à la voisine disparaissent.
+- **Mailles presque fermées.** Une maille que les corps ferment presque entièrement (place de fluide sous 0.1 %) et qui garde plus
+  du double de sa place en fluide donne l'excès à sa voisine du côté du fluide, comme une maille entièrement couverte : c'est le
+  fluide qui n'a pas pu sortir par des faces qui se fermaient. Sans cela, l'air pincé entre deux blocs de groupes différents dont
+  les faces se rejoignent d'un coup sur toute leur largeur (côtés pile sur des lignes de la grille) montait à 2.5 bar dans une
+  maille : couple de 3.6 N·m/m en un pas, bloc basculé de 16°.
+- **Projection** (mp_pressure.rs). Elle tient la divergence du mélange à la position des corps après leur pas, à leur vitesse du
+  début de la projection. Pour un corps libre, l'écart à sa vitesse de fin de pas passe par J, la sensibilité de cette divergence
+  à sa vitesse sur les faces qu'il porte (`body_face_sensitivities`), et par le terme de rang faible (dt/dx²) J W Jᵀ ; la force
+  reste celle des morceaux du bord (§ 6.2).
+- **Corps qui se recouvrent** (groupes de contact). Sur une face partagée, chaque corps prend sa part du mélange au prorata de la
+  longueur de la face qu'il couvre seul, et la partie commune n'a pas de vitesse (`for_face_shares`). Avant, la face prenait la
+  vitesse du seul corps qui couvrait le plus la plus couverte de ses deux mailles : là où deux pendules se croisaient, le mélange
+  devenait une fausse source de 15 % d'une maille par pas (pointes de 50 kPa dans l'air). La place que prend l'union là où la
+  matière d'un corps passe le bord d'un autre, que les faces ne voient pas, entre dans la projection comme une source
+  (`body_overlap_source`) et, pendant le pas, dans l'erreur de fermeture.
+- **Masse volumique des mailles coupées dans le transport** (mp_advect.rs). α est la part de chaque phase dans le FLUIDE de la
+  maille, mais le balayage PLIC compte en fractions de MAILLE et lit la masse volumique de la donneuse en m/α : dans une maille
+  couverte à α_c, une bande de fluide emportait (1 − α_c) fois trop peu de masse (une maille à moitié couverte que l'écoulement
+  traverse gardait la moitié de ce qui y entrait ; l'air pincé entre deux blocs qui se rapprochent restait sur place). α de
+  travail : α (1 − α_c). Les corps fixes en profitent aussi : disque fixe à Re = 20, C_D 1.83 → 1.89.
+- **Travail** (`pressure_work`). La place que les corps balaient travaille avec la compression du fluide, mais la projection
+  l'anticipe : p^{n+1} est la pression une fois le corps passé, au pas suivant. Elle travaille donc à la pression moyenne du pas,
+  ½ (p avant + p après la projection), et l'écart entre la place réellement balayée pendant le pas et celle que la projection
+  précédente avait prévue (pas qui change, corps qui accélère : `body_planned_room`) travaille aussi. Au seul p^{n+1} et sans
+  l'écart, le gaz qu'un vilebrequin comprime en 49 pas chauffait trop : p × 9.80 pour 9.52 adiabatique. Les mailles entièrement
+  couvertes n'ont plus de travail : leur trace n'est pas résolue, et dans un bloc entré dans un autre, une fausse compression la
+  chauffait sans fin.
+- Mesures, avant → après (10 mailles par diamètre, sauf mention) :
+  - disque qui suit le courant (`co_moving_disc_diag`, `co_moving_steps_diag`) : force moyenne −0.27 (huile) et −0.51 (eau)
+    ½ρU²d → 0.000 ; d'un pas à l'autre dans l'eau, de −12 à +10 → moins de 0.001 ; pressions de ±100 Pa → moins de 1.3 Pa (sauf
+    deux pas où une maille couverte à plus de 99.99 % monte à 17 et 40 Pa, sans force sur le disque) ;
+  - disque tiré à Re = 20 (`towed_drag_resolution_diag`, canal de 10 diamètres) : C_D 2.68 → 2.06 (frottement 0.73, pression
+    1.33) ; à 20 mailles, 1.61 → 2.11 (0.74 et 1.37) : l'écart à la maille disparaît, frottement compris ;
+  - disque fixe et disque tiré dans un domaine de 45 × 15 diamètres (`drag_of_a_fixed_disc_diag`) : à Re = 20, fixe 1.83 →
+    1.89, tiré 2.47 → 1.93 ; à Re = 40, fixe 1.38 → 1.42, tiré 2.36 → 1.47 (Dennis & Chang : 2.05 et 1.52) — le disque tiré
+    traîne maintenant comme le disque fixe, à 2.5 et 3.6 % près (+35 % et +71 % avant) ;
+  - disque qui sédimente dans l'huile (Re visé 20, cuve de 15 diamètres) : 0.109 → 0.152 m/s pour 0.142 (−23 % → +7 %) ;
+  - disque tiré dans l'eau : plus grand saut d'un pas de la pression d'une sonde, 9.87 → 0.23 Pa ;
+  - cuve fermée d'eau où coule un disque : niveau de pression à ±26 kPa puis ±8 kPa → ±1.0 kPa ; le disque y coule à 0.160 m/s au
+    lieu de 0.128 au bout de 0.6 s ;
+  - masse ajoutée d'un disque accéléré : C_a aux pas 2 à 4, 0.86–1.01 → 0.98–1.04, mais 1.42 au premier pas (0.35 avant) ; d'un
+    disque lâché, sur ses six premiers pas : 0.87 → 0.97 (ρ 500), 0.94–1.01 → 1.05–1.08 (ρ 2000), 1.16 quand le pas grandit
+    librement au démarrage (1.01 avant) ;
+  - piston dans un tube d'air : γ 1.394 / 1.392 (pression / température) → 1.402 / 1.396 au moment de la mesure — pression et
+    énergie anticipent maintenant la place du pas suivant : à la position d'un pas plus loin, 1.394 l'un et l'autre ;
+  - vilebrequin, compression à 600 tr/min : p × 9.36 → 9.42 (adiabatique 9.52) ; moteur à air comprimé : énergie cinétique
+    26.2 → 25.1 J/m en 15 ms, égale au travail du fluide à 1.2 % près (inchangé) ; temps moteur : 0.918 → 0.936 MPa à
+    l'étincelle, au plus 3.01 → 2.63 MPa (relevé toutes les 1 ms), vilebrequin relancé de 1088 → 1110 °/s ;
+  - bloc d'un autre groupe qui traverse un bloc posé dans une cuve d'air fermée : détente × 0.9726 → 0.9707 (adiabatique
+    0.9706) ; aligné sur la grille, il traverse à plat (0.04°) et se pose à 0.35 mm de son axe, au lieu de retomber sur un coin ;
+  - les autres essais des corps passent, leurs relevés bougent à peine (palette 0.119 → 0.118 m/s, tirants d'eau de 0.1 mm, à
+    0.6 mm au plus de ceux d'Archimède, pendules qui se croisent 40.4° → 40.3°).
+- Limites :
+  - la projection prévoit la place que les corps balaieront au pas suivant avec le pas courant : quand le pas change (démarrage) ou
+    au premier pas d'un mouvement, l'écart passe par la correction de fermeture — masse ajoutée apparente d'un disque lâché
+    jusqu'à 16 % trop forte, C_a = 1.42 au premier pas d'un mouvement imposé ;
+  - le disque libre sédimente 7 % trop vite : sa traînée (≈ 1.78 d'après sa vitesse, à Re 21.4) est celle d'un disque FIXE à
+    la même maille, −8 % de Dennis & Chang (non-glissement étalé sur une maille). Il dérive de 1.1 mm sur 28 cm et tourne à
+    0.25 rad/s (3.6 µm et 0.15 rad/s avant) ;
+  - à grands pas, le gaz qu'un piston comprime garde un écart de température entre ses rangées (vilebrequin en 49 pas : 537 et
+    569 K près du piston, 551 et 553 K à pas de 0.1 ms) ;
+  - les mailles couvertes à plus de 99.99 % gardent des pressions de quelques dizaines de Pa (hors résolution, sans force).
 
 ## 9. Choix (validés le 2026-11-24)
 

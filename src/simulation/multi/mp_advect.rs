@@ -566,7 +566,22 @@ impl MultiphaseSim {
         let np = self.reg.phases.len();
         let n = self.nx * self.ny;
         let mut aw: Vec<Vec<f64>> = (0..np).map(|k| self.alpha[k].clone()).collect();
-        let _ = n;
+        // corps rigides (mp_bodies.rs) : α est la part de chaque phase dans le FLUIDE de la maille (Σ α = 1), mais le balayage compte
+        // en fractions de la MAILLE — la bande u dt/dx, u le débit du fluide — et lit la masse volumique de la donneuse en m/α. Là où
+        // les corps couvrent une partie α_c de la maille, le fluide n'en occupe que 1 − α_c : α de travail ramené à la maille,
+        // α (1 − α_c), sans quoi une bande de fluide emportait la masse d'une bande de maille, (1 − α_c) fois trop peu (une maille à
+        // moitié couverte que l'écoulement traverse gardait la moitié de ce qui y entrait ; l'air pincé entre deux blocs qui se
+        // rapprochent restait sur place). Sans corps : inchangé.
+        if self.has_bodies() && self.body_frac.len() == n {
+            for c in 0..n {
+                let s = 1.0 - self.body_volume(c);
+                if s < 1.0 {
+                    for a in aw.iter_mut() {
+                        a[c] *= s;
+                    }
+                }
+            }
+        }
         self.mfx.iter_mut().for_each(|v| *v = 0.0);
         self.mfy.iter_mut().for_each(|v| *v = 0.0);
         self.m_tot_old = (0..n).map(|c| (0..np).map(|k| self.mass[k][c]).sum()).collect();
