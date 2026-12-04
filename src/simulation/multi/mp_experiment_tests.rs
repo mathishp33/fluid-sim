@@ -2572,6 +2572,152 @@ simuler 0.1 s
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// images d'un GIF : (largeur, hauteur, délai en centièmes de seconde, pixels RGB)
+fn gif_frames(path: &Path) -> Vec<(u16, u16, u16, Vec<[u8; 3]>)> {
+    let mut o = gif::DecodeOptions::new();
+    o.set_color_output(gif::ColorOutput::RGBA);
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{} : {e}", path.display()));
+    let mut d = o.read_info(file).unwrap();
+    let mut v = vec![];
+    while let Some(f) = d.read_next_frame().unwrap() {
+        v.push((f.width, f.height, f.delay, f.buffer.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect()));
+    }
+    v
+}
+
+#[test]
+fn a_protocol_reads_videos_with_their_view_and_overlays() {
+    use super::mp_experiment::VideoSpec;
+    use super::mp_view::MpDisplay;
+    let p = proto(
+        "départ scénario \"cuve vide\"
+vidéo \"flamme.gif\" 2 ms température zones cellules spéciales
+vidéo vue toutes les 0.1 s
+vidéo \"c\" 1 ms cellules zones du protocole vitesse
+soit d = 2
+vidéo \"d\" {d} ms
+à 0.5 s : vidéo \"tard\" 10 ms
+simuler 1 s
+",
+    );
+    let v: Vec<VideoSpec> = p
+        .steps
+        .iter()
+        .filter_map(|(s, _)| match s {
+            Step::Do(Action::Video(v)) => Some(v.clone()),
+            Step::Do(Action::Deferred { check, .. }) | Step::Do(Action::Periodic { action: check, .. }) => match check.as_ref() {
+                Action::Video(v) => Some(v.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let spec = |name: &str, period, display, zones, effects| VideoSpec { name: name.into(), period, display, zones, effects };
+    assert_eq!(
+        v,
+        [
+            spec("flamme", 0.002, MpDisplay::Temperature, true, true),
+            spec("vue", 0.1, MpDisplay::Phases, false, false),
+            spec("c", 0.001, MpDisplay::Velocity, true, true),
+            // (valeur calculée lue à 1 pour la vérification ; relue à chaque fois qu'elle est faite)
+            spec("d", 0.001, MpDisplay::Phases, false, false),
+            spec("tard", 0.01, MpDisplay::Phases, false, false),
+        ]
+    );
+    for (bad, what) in [
+        ("vidéo", "nom de la vidéo"),
+        ("vidéo \"x\"", "temps simulé entre deux images"),
+        ("vidéo \"x\" toutes 1 ms", "toutes les"),
+        ("vidéo \"x\" 0 s", "positif"),
+        ("vidéo \"x\" 1 cm", "unité"),
+        ("vidéo \"x\" 1 ms couleur", "affichage"),
+        ("vidéo \"x\" 1 ms phases vitesse", "en trop"),
+        ("vidéo \"../x\" 1 ms", "sans dossier"),
+        ("vidéo \"x\" 1 ms\nvidéo \"x.gif\" 2 ms vitesse", "une seule vidéo « x » par protocole (fichier x.gif ; déjà à la ligne 2)"),
+        // derrière « : » et aux valeurs calculées (actions lues à part), majuscules comprises (un seul fichier sous Windows)
+        ("vidéo \"x\" 1 ms\nà 1 s : vidéo \"x\" 2 ms", "une seule vidéo « x »"),
+        ("vidéo \"Flamme\" 1 ms\nvidéo \"flamme\" {2} ms", "même fichier flamme.gif que la vidéo « Flamme » de la ligne 2"),
+    ] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
+#[test]
+fn a_protocol_films_several_videos_at_once_without_changing_the_run() {
+    // barrage : quatre vidéos dont deux commencent plus tard ; la même expérience sans elles (un repère à leur place, même échéance)
+    let text = |videos: &str, late: &str| {
+        format!(
+            "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm
+mesurer toutes les 50 ms : T en (0.1, 0.1)
+soit d = 2
+{videos}remplir rect (0.3, 0.2) (0.35, 0.25) avec \"eau\"
+à 50 ms : {late}
+simuler 0.1 s
+"
+        )
+    };
+    let films = "vidéo \"phases\" 20 ms\nvidéo vitesse toutes les 10 ms vitesse zones cellules\nvidéo \"fine\" 0.1 ms\nvidéo \"calculée\" {d} ms\n";
+    let dir = tmp_dir("videos");
+    let mut r = Runner::new(proto(&text(films, "vidéo \"tard\" 10 ms température")), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
+    run_to_end(&mut r);
+    let log = r.log.join("\n");
+    let plain = run(&text("", "marque \"vidéo\""), None);
+    assert_eq!((r.sim.time, r.sim.steps_done()), (plain.sim.time, plain.sim.steps_done()));
+    assert!(r.rows == plain.rows && r.sim.p == plain.sim.p && r.sim.mass == plain.sim.mass, "les vidéos ont changé le calcul");
+    let steps = r.sim.steps_done();
+    // (nom, instants : départ compris ; 0.1 s n'est pas un multiple exact de 0.1 ms en binaire, mais le dernier pas y tombe à eps près)
+    for (name, dt, instants, start) in [("phases", 0.02, 6, 0.0), ("vitesse", 0.01, 11, 0.0), ("fine", 1e-4, 1001, 0.0), ("calculée", 0.002, 51, 0.0), ("tard", 0.01, 6, 0.05)] {
+        let f = gif_frames(&dir.join(format!("{name}.gif")));
+        assert!(f.iter().all(|f| (f.0, f.1) == (640, 480)), "{name}");
+        let total: usize = f.iter().map(|f| f.2 as usize).sum();
+        assert_eq!(total, 4 * instants + 100, "{name} : {} images\n{log}", f.len());
+        assert_eq!(f.last().unwrap().2 as usize % 4, 0, "{name} : la dernière image tient ses instants, plus 1 s");
+        // une image par pas au plus (plus la première) ; à 0.1 ms, bien moins d'images différentes que d'instants
+        assert!(f.len() <= steps + 1, "{name}");
+        assert!(log.contains(&format!("vidéo « {name} » : {instants} images")), "{name}\n{log}");
+        let _ = (dt, start);
+    }
+    assert!(gif_frames(&dir.join("fine.gif")).len() < 1001);
+    assert!(log.contains("vidéo « calculée » : phases, une image toutes les 0.002 s (ralenti ×20 à 25 images/s)"), "{log}");
+    assert!(log.contains("vidéo « vitesse » : vitesse avec zones et cellules spéciales, une image toutes les 0.01 s (ralenti ×4"), "{log}");
+    // zones tracées (16 pixels par maille de 1 cm, y vers le bas) : le contour gris de « remplir » (bas du rectangle en y = 0.2 m,
+    // pixel (520, 160)), la croix cyan de la mesure en (0.1, 0.1) (pixel (160, 320)) ; pas dans la vidéo sans zones
+    let first = |name: &str| gif_frames(&dir.join(format!("{name}.gif"))).remove(0).3;
+    let (zoned, bare) = (first("vitesse"), first("phases"));
+    for (col, x, y) in [(super::mp_experiment::ZONE_ACTION, 520, 160), (super::mp_experiment::ZONE_PROBE, 160, 320)] {
+        assert_eq!(zoned[y * 640 + x], col, "({x}, {y})");
+        assert_ne!(bare[y * 640 + x], col, "({x}, {y}) sans « zones »");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_video_stopped_with_the_experiment_is_a_readable_file_and_needs_a_results_folder() {
+    let text = "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm\nvidéo \"v\" 10 ms\nsimuler 50 ms\npause\nsimuler 50 ms\n";
+    let dir = tmp_dir("video-arret");
+    let mut r = Runner::new(proto(text), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
+    loop {
+        match r.advance(Duration::from_secs(3600)).clone() {
+            RunState::Running => {}
+            RunState::Paused(_) => break,
+            s => panic!("{s:?}\n{}", r.log.join("\n")),
+        }
+    }
+    r.stop();
+    // arrêtée à 50 ms : six instants (départ compris), la dernière image tenue une seconde de plus
+    let f = gif_frames(&dir.join("v.gif"));
+    assert_eq!(f.iter().map(|f| f.2 as usize).sum::<usize>(), 6 * 4 + 100, "{}", r.log.join("\n"));
+    assert!(f.len() <= 6 && f.last().unwrap().2 >= 104);
+    assert!(r.log.iter().any(|l| l.contains("vidéo « v » : 6 images, 0.24 s à 25 images/s (ralenti ×4)")), "{}", r.log.join("\n"));
+    let journal = std::fs::read_to_string(dir.join("journal.txt")).unwrap();
+    assert!(journal.contains("vidéo « v » : 6 images"), "{journal}");
+    // sans dossier de résultats : rien d'écrit, dit au journal
+    let r = run("départ scénario \"cuve vide\" grille 16 x 16\nvidéo \"v\" 1 ms\nsimuler 2 ms\n", None);
+    assert!(r.log.iter().any(|l| l.contains("vidéo « v » — pas de dossier de résultats, rien d'écrit")), "{}", r.log.join("\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 // ---------------------------------------------------------------------------------------------------------------- composants
 

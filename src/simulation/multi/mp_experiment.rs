@@ -675,6 +675,9 @@ pub enum Action {
     SaveState(String),
     /// image PNG du champ `display` dans le dossier des résultats (`nom.png`)
     SaveImage { name: String, display: super::mp_view::MpDisplay },
+    /// vidéo (GIF animé `nom.gif` dans le dossier des résultats) : une image tous les `period` s de temps simulé, de l'instant où la
+    /// ligne est atteinte à la fin de l'expérience ; plusieurs à la fois
+    Video(VideoSpec),
     Mark(String),
     /// met l'expérience en pause (fenêtre) ; ignorée en ligne de commande
     Pause,
@@ -713,6 +716,7 @@ impl Action {
                     | Action::Accelerate { .. }
                     | Action::SaveState(_)
                     | Action::SaveImage { .. }
+                    | Action::Video(_)
                     | Action::Mark(_)
                     | Action::Pause
                     | Action::When { .. }
@@ -750,6 +754,92 @@ impl Action {
             _ => None,
         }
     }
+}
+
+/// Vidéo d'un protocole : `vidéo "nom" <dt> [affichage] [zones] [cellules]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoSpec {
+    /// nom du fichier, sans dossier ni « .gif »
+    pub name: String,
+    /// temps simulé entre deux images (s)
+    pub period: f64,
+    pub display: super::mp_view::MpDisplay,
+    /// zones du protocole et contours des corps tracés (comme « Zones du protocole sur l'image » de la fenêtre)
+    pub zones: bool,
+    /// couleurs des cellules spéciales et des solides thermiques (comme « Couleurs des cellules spéciales »)
+    pub effects: bool,
+}
+
+/// couleurs des zones tracées : actions, actions à durée ou à puissance (chauffer, accélérer, chauffage), destinations des
+/// téléporteurs, relevés
+pub const ZONE_ACTION: [u8; 3] = [220, 220, 220];
+pub const ZONE_TIMED: [u8; 3] = [255, 160, 40];
+pub const ZONE_DEST: [u8; 3] = [0, 230, 255];
+pub const ZONE_PROBE: [u8; 3] = [60, 220, 230];
+
+/// Zones du protocole tracées sur l'image (fenêtre d'expérience, vidéos `zones`) : celles des actions du déroulement (gris clair ;
+/// orange pour chauffer, accélérer et chauffage), les destinations des téléporteurs, les relevés des mesures et des régulateurs
+/// (cyan). Les contours des corps, qui bougent, se tracent à part.
+pub fn protocol_zones(proto: &Protocol, dx: f64) -> Vec<(Zone, [u8; 3])> {
+    let mut v = vec![];
+    for (s, _) in &proto.steps {
+        if let Step::Do(a) = s {
+            if let Some(z) = a.zone() {
+                let timed = matches!(a, Action::Heat { .. } | Action::Accelerate { .. } | Action::HeatPower { .. });
+                v.push((z.clone(), if timed { ZONE_TIMED } else { ZONE_ACTION }));
+            }
+            let inner = match a {
+                Action::Periodic { action, .. } | Action::When { action, .. } => action.as_ref(),
+                _ => a,
+            };
+            if let Action::Teleporter { dest, radius, .. } = inner {
+                v.push((Zone::Disque { c: *dest, r: radius.max(0.5 * dx) }, ZONE_DEST));
+            }
+        }
+    }
+    let regs = proto.steps.iter().filter_map(|(s, _)| match s {
+        Step::Do(Action::Periodic { action, .. }) => match action.as_ref() {
+            Action::Regulate(r) => Some(&r.measure),
+            _ => None,
+        },
+        _ => None,
+    });
+    for m in proto.measures.iter().map(|(m, _)| m).chain(regs) {
+        match m {
+            Measure::Probe { zone, .. } | Measure::Mass { zone, .. } | Measure::SolidForce { zone, .. } => v.push((zone.clone(), ZONE_PROBE)),
+            Measure::Flux { a, b, .. } => v.push((Zone::Trait { pts: vec![*a, *b], r: 0.0 }, ZONE_PROBE)),
+            Measure::Stats | Measure::Body { .. } | Measure::Time { .. } | Measure::Var { .. } | Measure::Crank { .. } => {}
+        }
+    }
+    v
+}
+
+/// Tracés des zones et des contours des corps sur l'image de `sim` agrandie `k` fois (vidéos `zones`) : contours des rectangles,
+/// des disques (au moins 2 pixels de rayon) et des traits sans largeur, croix des points ; un trait de pinceau large teinte ses
+/// mailles, comme dans la fenêtre.
+pub fn zones_overlay(sim: &MultiphaseSim, zones: &[(Zone, [u8; 3])], k: usize) -> super::mp_video::Overlay {
+    let (nx, ny, s) = (sim.nx, sim.ny, k as f64 / sim.dx);
+    let h = (ny * k) as f64;
+    let px = |p: [f64; 2]| [p[0] * s, h - p[1] * s];
+    let mut o = super::mp_video::Overlay::default();
+    for b in &sim.bodies {
+        o.strokes.push((b.world_vertices().into_iter().map(px).collect(), true, super::mp_view::body_outline_rgb(b.contact_groups)));
+    }
+    for (z, col) in zones {
+        match z {
+            Zone::Partout => {}
+            Zone::Point(p) => {
+                let c = px(*p);
+                o.strokes.push((vec![[c[0] - 5.0, c[1]], [c[0] + 5.0, c[1]]], false, *col));
+                o.strokes.push((vec![[c[0], c[1] - 5.0], [c[0], c[1] + 5.0]], false, *col));
+            }
+            Zone::Disque { c, r } => o.strokes.push((super::mp_video::circle(px(*c), (r * s).max(2.0)), true, *col)),
+            Zone::Rect { a, b } => o.strokes.push((vec![px(*a), px([b[0], a[1]]), px(*b), px([a[0], b[1]])], true, *col)),
+            Zone::Trait { r, .. } if *r > 0.0 => o.tints.push((z.cells(nx, ny, sim.dx).into_iter().map(|(i, j)| j * nx + i).collect(), *col)),
+            Zone::Trait { pts, .. } => o.strokes.push((pts.iter().map(|&p| px(p)).collect(), false, *col)),
+        }
+    }
+    o
 }
 
 /// Mécanisme nommé sans pièce (`mécanisme "X" …`) : ses roues et ses pièces s'y ajoutent (`roue … sur "X"`, `pièce … sur "X"`).
@@ -1683,6 +1773,7 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
         | Action::Accelerate { .. }
         | Action::SaveState(_)
         | Action::SaveImage { .. }
+        | Action::Video(_)
         | Action::Mark(_)
         | Action::Pause
         | Action::When { .. }
@@ -1901,6 +1992,39 @@ struct ImageSeries {
     /// instant de la dernière image
     last: Option<f64>,
     count: usize,
+}
+
+/// vidéo d'un protocole (`vidéo …`) : GIF animé `nom.gif` dans le dossier des résultats
+struct VideoRec {
+    spec: VideoSpec,
+    line: usize,
+    path: PathBuf,
+    /// zones tracées (`zones`), relevées au départ
+    zones: Vec<(Zone, [u8; 3])>,
+    /// prochain instant d'image (None : pas commencée ; la première image est prise avant le pas suivant)
+    next: Option<f64>,
+    /// instant de la dernière image
+    last: Option<f64>,
+    /// images écrites, et instants qu'elles tiennent (une image tient plusieurs instants quand un pas en franchit plusieurs)
+    frames: usize,
+    instants: usize,
+    /// fichier, ouvert à la première image
+    out: Option<super::mp_video::GifVideo>,
+    /// fichier terminé (fin, arrêt ou erreur)
+    closed: bool,
+}
+
+/// vitesse de lecture d'une vidéo dont les images sont espacées de `period` s de temps simulé : « ralenti ×4 », « accéléré ×2.5 »
+fn pace_text(period: f64) -> String {
+    let r = super::mp_video::FPS * period;
+    let x = |v: f64| fmt_num(if v >= 10.0 { v.round() } else { (v * 10.0).round() / 10.0 });
+    if (r - 1.0).abs() < 1e-9 {
+        "en temps réel".into()
+    } else if r < 1.0 {
+        format!("ralenti ×{}", x(1.0 / r))
+    } else {
+        format!("accéléré ×{}", x(r))
+    }
 }
 
 /// nom de dossier d'un affichage (sans accent ni espace)
@@ -2452,6 +2576,8 @@ pub struct Runner {
     next_sample: Option<f64>,
     /// séries d'images à intervalles réguliers (`images toutes les …`)
     series: Vec<ImageSeries>,
+    /// vidéos (`vidéo …`), commencées ou finies
+    videos: Vec<VideoRec>,
     pub state: RunState,
     /// fin prévue (temps simulé)
     pub t_end: f64,
@@ -2523,6 +2649,7 @@ impl Runner {
             log: vec![],
             next_sample: None,
             series: vec![],
+            videos: vec![],
             state: RunState::Running,
             line: 0,
             csv: None,
@@ -3567,6 +3694,7 @@ impl Runner {
                 }
                 Action::SaveState(name) => self.save_state(name, line),
                 Action::SaveImage { name, display } => self.save_image(name, *display, line),
+                Action::Video(spec) => self.start_video(spec, line),
                 Action::Heat { zone, temp, duration } => {
                     let cells = idx_cells(&self.sim, zone);
                     self.note(format!("ligne {line} : chauffer {} à {} K{} — {} mailles", zone.label(), fmt_num(*temp), dur(*duration), cells.len()));
@@ -3649,6 +3777,103 @@ impl Runner {
         match self.write_png(&path, display) {
             Ok((w, h)) => self.note(format!("ligne {line} : image {} ({w} × {h}) : {}", display.name().to_lowercase(), path.display())),
             Err(e) => self.fail(format!("ligne {line} : sauver image : {e}")),
+        }
+    }
+
+    /// Commence une vidéo : sa première image est prise avant le pas suivant (les conditions initiales posées), puis une tous les dt
+    /// jusqu'à la fin. Une vidéo du même nom déjà commencée n'est pas reprise (ligne dans une boucle, règle qui rejoue).
+    fn start_video(&mut self, spec: &VideoSpec, line: usize) {
+        if self.videos.iter().any(|v| v.spec.name.to_lowercase() == spec.name.to_lowercase()) {
+            self.note(format!("ligne {line} : vidéo « {} » déjà commencée", spec.name));
+            return;
+        }
+        let Some(dir) = self.out_dir.clone() else {
+            self.note(format!("ligne {line} : vidéo « {} » — pas de dossier de résultats, rien d'écrit", spec.name));
+            return;
+        };
+        let path = dir.join(format!("{}.gif", spec.name));
+        let extras: Vec<&str> = [(spec.zones, "zones"), (spec.effects, "cellules spéciales")].iter().filter(|e| e.0).map(|e| e.1).collect();
+        self.note(format!(
+            "ligne {line} : vidéo « {} » : {}{}, une image toutes les {} s ({} à {} images/s) : {}",
+            spec.name,
+            spec.display.name().to_lowercase(),
+            if extras.is_empty() { String::new() } else { format!(" avec {}", extras.join(" et ")) },
+            fmt_num(spec.period),
+            pace_text(spec.period),
+            super::mp_video::FPS,
+            path.display()
+        ));
+        let zones = if spec.zones { protocol_zones(&self.proto, self.sim.dx) } else { vec![] };
+        self.videos.push(VideoRec { spec: spec.clone(), line, path, zones, next: None, last: None, frames: 0, instants: 0, out: None, closed: false });
+    }
+
+    /// Image de la vidéo k (l'état courant), qui tient `m` instants ; le fichier est créé à la première.
+    fn video_frame(&mut self, k: usize, m: usize) {
+        self.sync_host();
+        let (nx, ny) = (self.sim.nx, self.sim.ny);
+        let kk = super::mp_video::image_scale(nx, ny);
+        let mut opts = super::mp_view::RenderOpts::new(self.videos[k].spec.display, 100.0, 0.0);
+        opts.show_effects = self.videos[k].spec.effects;
+        let mut rgba = vec![];
+        super::mp_view::render_rgba(&self.sim, opts, &mut rgba);
+        let overlay = if self.videos[k].spec.zones { zones_overlay(&self.sim, &self.videos[k].zones, kk) } else { Default::default() };
+        let (t, delay) = (self.sim.time, (m * super::mp_video::FRAME_CS as usize).min(u16::MAX as usize) as u16);
+        let v = &mut self.videos[k];
+        let mut res = Ok(());
+        if v.out.is_none() {
+            match super::mp_video::GifVideo::create(&v.path, nx * kk, ny * kk) {
+                Ok(g) => v.out = Some(g),
+                Err(e) => res = Err(e),
+            }
+        }
+        if let (true, Some(g)) = (res.is_ok(), v.out.as_mut()) {
+            res = g.push(&rgba, nx, ny, kk, &overlay, delay);
+        }
+        match res {
+            Ok(()) => {
+                v.frames += 1;
+                v.instants += m;
+                v.last = Some(t);
+            }
+            Err(e) => {
+                v.closed = true;
+                let msg = format!("ligne {} : vidéo « {} » : {e}", v.line, v.spec.name);
+                self.fail(msg);
+            }
+        }
+    }
+
+    /// Termine les vidéos encore ouvertes (fin, arrêt ou échec de l'expérience) : fichiers lisibles, bilan au journal.
+    fn close_videos(&mut self) {
+        for k in 0..self.videos.len() {
+            if std::mem::replace(&mut self.videos[k].closed, true) {
+                continue;
+            }
+            let v = &mut self.videos[k];
+            let Some(mut out) = v.out.take() else { continue };
+            let msg = match out.finish() {
+                Ok(()) => {
+                    let size = std::fs::metadata(&v.path).map_or(0, |m| m.len());
+                    let held = if v.frames < v.instants {
+                        format!(" ({} différentes : des pas plus longs que l'intervalle)", v.frames)
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "ligne {} : vidéo « {} » : {} images{held}, {} s à {} images/s ({}), {:.1} Mo : {}",
+                        v.line,
+                        v.spec.name,
+                        v.instants,
+                        fmt_num(v.instants as f64 / super::mp_video::FPS),
+                        super::mp_video::FPS,
+                        pace_text(v.spec.period),
+                        size as f64 / 1e6,
+                        v.path.display()
+                    )
+                }
+                Err(e) => format!("ligne {} : vidéo « {} » : fichier mal terminé : {e}", v.line, v.spec.name),
+            };
+            self.note(msg);
         }
     }
 
@@ -3755,6 +3980,17 @@ impl Runner {
         if self.state != RunState::Running {
             return;
         }
+        // vidéos commencées depuis le pas d'avant : leur première image, l'état d'avant le pas (conditions initiales posées)
+        for k in 0..self.videos.len() {
+            if self.videos[k].next.is_none() && !self.videos[k].closed {
+                self.video_frame(k, 1);
+                let v = &mut self.videos[k];
+                v.next = Some(now + v.spec.period);
+            }
+        }
+        if self.state != RunState::Running {
+            return;
+        }
         if now >= target - eps {
             self.main.target = None;
             if let Some(mut c) = self.main.cond.take() {
@@ -3857,6 +4093,24 @@ impl Runner {
                     n += s.period;
                 }
                 s.next = Some(n);
+            }
+        }
+        // vidéos : l'image de fin de pas tient tous les instants que le pas a franchis (sans raccourcir le pas : la vidéo ne change pas
+        // le calcul)
+        for k in 0..self.videos.len() {
+            let Some(next) = self.videos[k].next else { continue };
+            if self.sim.time >= next - eps && !self.videos[k].closed {
+                let (t, period) = (self.sim.time, self.videos[k].spec.period);
+                let (mut n, mut m) = (next, 0);
+                while n <= t + eps {
+                    n += period;
+                    m += 1;
+                }
+                self.video_frame(k, m);
+                self.videos[k].next = Some(n);
+                if self.state != RunState::Running {
+                    return;
+                }
             }
         }
         if let Some(ns) = self.next_sample {
@@ -3997,6 +4251,17 @@ impl Runner {
                 self.note(msg);
             }
         }
+        // vidéos : l'état final (s'il tombe entre deux instants), puis les fichiers terminés
+        for k in 0..self.videos.len() {
+            let (t, v) = (self.sim.time, &self.videos[k]);
+            if !v.closed && v.last.map_or(true, |l| t > l + 1e-12 * (1.0 + l.abs())) {
+                self.video_frame(k, 1);
+                if self.state != RunState::Running {
+                    return;
+                }
+            }
+        }
+        self.close_videos();
         self.sync_host();
         let wall = self.wall.elapsed().as_secs_f64();
         self.note(format!("fin de l'expérience : {} pas, {:.1} s de calcul", self.sim.steps_done(), wall));
@@ -4005,6 +4270,7 @@ impl Runner {
     }
 
     fn close_files(&mut self) {
+        self.close_videos();
         if let Some(mut w) = self.csv.take() {
             let _ = w.flush();
         }
@@ -4252,6 +4518,7 @@ fn describe(a: &Action) -> String {
             format!("champ {q} ({s}) {}", zone.label())
         }
         Action::Gravity(g) => format!("gravité {} m/s²", fmt_point(*g)),
+        Action::Video(v) => format!("vidéo « {} » ({}) toutes les {} s", v.name, v.display.name().to_lowercase(), fmt_num(v.period)),
         Action::DtMax(d) => format!("pas max {} s", fmt_num(*d)),
         _ => format!("{a:?}"),
     }

@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, PointerButton, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions};
 
-use crate::simulation::multi::mp_experiment::{apply_action, fmt_num, fmt_point, initial_state, results_dir, Action, Measure, Protocol, RunState, Runner, Step, Zone};
+use crate::simulation::multi::mp_experiment::{
+    apply_action, fmt_num, fmt_point, initial_state, protocol_zones, results_dir, Action, Protocol, RunState, Runner, Step, Zone,
+};
 use crate::simulation::multi::mp_script::{insert_initial_line, parse_all, parse_all_in, zone_text};
 use crate::simulation::multi::mp_view::{cell_info, compute_stats, render_rgba, MpDisplay, MpScenario, MpStats, RenderOpts};
 use crate::simulation::multi::multiphase::MultiphaseSim;
@@ -101,8 +103,7 @@ enum BodyMode {
 
 /// couleur du contour d'un corps selon son premier groupe de contact (bleu clair : le groupe 1, celui de tous les corps sauf mention)
 fn body_outline(groups: u32) -> Color32 {
-    const COLS: [(u8, u8, u8); 6] = [(150, 190, 255), (255, 170, 80), (120, 230, 130), (240, 120, 220), (250, 230, 100), (110, 225, 230)];
-    let (r, g, b) = COLS[groups.trailing_zeros() as usize % COLS.len()];
+    let [r, g, b] = crate::simulation::multi::mp_view::body_outline_rgb(groups);
     Color32::from_rgb(r, g, b)
 }
 
@@ -216,6 +217,7 @@ ACTIONS À DURÉE
 TEMPS, MESURES, SORTIES
   simuler 1 s · simuler jusqu'à 3 s · pause · marque \"texte\" · sauver état \"nom\" · sauver image \"nom\" [température | vitesse | …]
   images toutes les 50 ms [phases | température | vitesse | …]   (série d'images PNG dans images-<affichage>/)
+  vidéo \"nom\" 10 ms [température | vitesse | …] [zones] [cellules spéciales]   (GIF animé nom.gif, une image tous les 10 ms simulés)
   simuler jusqu'à ce que max T dans partout < 400 K [ou corps 1 y < 5 cm] [au plus 10 s]   (relevé comme une mesure ; < <= > >= ; et | ou)
   attendre 0.5 s · attendre jusqu'à 2 s · attendre que T en (0.1, 0.1) > 350 K [au plus 5 s]   (comme « simuler »)
   tant que <condition> [au plus 10 s]   puis ses lignes, puis   fin   (boucle : condition relevée à chaque tour ; relevé « temps »)
@@ -802,6 +804,7 @@ impl ExperimentWindow {
                     ("sauver état", "sauver état \"etat\""),
                     ("sauver image", "sauver image \"image\" température"),
                     ("images", "images toutes les 50 ms phases"),
+                    ("vidéo", "vidéo \"film\" 10 ms température zones"),
                     ("marque", "marque \"repère\""),
                     ("pause", "pause"),
                     ("balayage", "balayage T0 = 300 K, 350 K, 400 K"),
@@ -1687,43 +1690,10 @@ impl ExperimentWindow {
                 painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, body_outline(b.contact_groups))));
             }
         }
+        // zones des actions, destinations des téléporteurs, relevés des mesures et des régulateurs (les mêmes que dans les vidéos)
         let dx = self.shown().map_or(0.01, |s| s.dx);
-        for (s, _) in &p.steps {
-            if let Step::Do(a) = s {
-                if let Some(z) = a.zone() {
-                    let col = if matches!(a, Action::Heat { .. } | Action::Accelerate { .. } | Action::HeatPower { .. }) {
-                        Color32::from_rgb(255, 160, 40)
-                    } else {
-                        Color32::from_gray(220)
-                    };
-                    self.draw_zone(painter, rect, z, col);
-                }
-                // destination d'un téléporteur
-                let inner = match a {
-                    Action::Periodic { action, .. } | Action::When { action, .. } => action.as_ref(),
-                    _ => a,
-                };
-                if let Action::Teleporter { dest, radius, .. } = inner {
-                    self.draw_zone(painter, rect, &Zone::Disque { c: *dest, r: radius.max(0.5 * dx) }, Color32::from_rgb(0, 230, 255));
-                }
-            }
-        }
-        // relevés : ceux des mesures, et les capteurs des régulateurs
-        let regs = p.steps.iter().filter_map(|(s, _)| match s {
-            Step::Do(Action::Periodic { action, .. }) => match action.as_ref() {
-                Action::Regulate(r) => Some(&r.measure),
-                _ => None,
-            },
-            _ => None,
-        });
-        for m in p.measures.iter().map(|(m, _)| m).chain(regs) {
-            match m {
-                Measure::Probe { zone, .. } | Measure::Mass { zone, .. } | Measure::SolidForce { zone, .. } => {
-                    self.draw_zone(painter, rect, zone, Color32::from_rgb(60, 220, 230))
-                }
-                Measure::Flux { a, b, .. } => self.draw_zone(painter, rect, &Zone::Trait { pts: vec![*a, *b], r: 0.0 }, Color32::from_rgb(60, 220, 230)),
-                Measure::Stats | Measure::Body { .. } | Measure::Time { .. } | Measure::Var { .. } | Measure::Crank { .. } => {}
-            }
+        for (z, [r, g, b]) in protocol_zones(p, dx) {
+            self.draw_zone(painter, rect, &z, Color32::from_rgb(r, g, b));
         }
     }
 

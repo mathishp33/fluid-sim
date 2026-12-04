@@ -138,6 +138,9 @@ détail dans les documents de conception et l'historique git.
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir
   EXPERIENCES.md) : actions à l'heure pile, mesures sans effet sur le résultat, CPU reproductible au bit près, balayages, champs de
   valeurs (CSV, PNG, formules), exemples dans `experiences/`.
+- Protocoles : `vidéo "nom" <dt> [affichage] [zones] [cellules spéciales]` (2026-12-04) : GIF animé, une image tous les dt de
+  temps simulé lue à 25 images/s, plusieurs vidéos à la fois, zones et contours des corps tracés, sans effet sur le calcul
+  (`mp_video.rs`).
 - Sauvegarde de l'ÉTAT COMPLET (`mp_state`) : exacte au bit près, versionnée ; « Géométrie seule » garde l'ancien format JSON.
 - Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
 - Fenêtre multiphasique : toutes les fonctionnalités de `main_window.rs` (cellules spéciales, solides chauffants / isothermes, bords

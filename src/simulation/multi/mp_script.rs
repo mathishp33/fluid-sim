@@ -8,7 +8,8 @@
 
 use super::mp_experiment::{
     norm, Action, BodyMotion, BodyQty, BodySpec, BoundarySpec, Calc, Clause, Cmp, CrankQty, CrankSpec, FieldQty, FieldSource, Includes, LetValue, Logic, Measure,
-    MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold, WheelOn, WheelSpec, Who, Zone,
+    MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold, VideoSpec, WheelOn, WheelSpec, Who,
+    Zone,
 };
 use std::path::Path;
 use super::mp_view::T_IGNITION;
@@ -912,6 +913,15 @@ fn push(proto: &mut Protocol, a: Action, ln: usize) {
     proto.steps.push((Step::Do(a), ln));
 }
 
+/// vidéo d'une étape, aussi derrière « à t : », « toutes les … : », « quand … : » et des valeurs calculées
+fn video_of(a: &Action) -> Option<&VideoSpec> {
+    match a {
+        Action::Video(v) => Some(v),
+        Action::Periodic { action, .. } | Action::When { action, .. } | Action::Deferred { check: action, .. } => video_of(action),
+        _ => None,
+    }
+}
+
 /// forme d'un corps : disque (x, y) rayon r, rect (x1, y1) (x2, y2), polygone (x1, y1) (x2, y2) (x3, y3)…
 fn body_shape(p: &mut P) -> R<BodySpec> {
     Ok(match p.word("la forme du corps (disque, rect, polygone)")?.as_str() {
@@ -1246,6 +1256,56 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 return p.err("une seule série d'images par affichage");
             }
             proto.images.push((period, display, ln));
+        }
+        "video" => {
+            // vidéo "nom" [toutes les] <dt> [affichage] [zones [du protocole]] [cellules [spéciales]] : GIF animé, une image tous les dt
+            // de temps simulé à partir d'ici (plusieurs vidéos à la fois)
+            const FORM: &str = "« vidéo \"nom\" <dt> [affichage] [zones] [cellules] »";
+            let name = match p.peek() {
+                Some(Tok::S(s)) | Some(Tok::W(_, s)) => s.clone(),
+                _ => return p.err(format!("il faut le nom de la vidéo : {FORM}{}", p.here())),
+            };
+            p.i += 1;
+            let name = match name.len().checked_sub(4).filter(|&n| name.is_char_boundary(n) && name[n..].eq_ignore_ascii_case(".gif")) {
+                Some(n) => name[..n].to_string(),
+                None => name,
+            };
+            if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
+                return p.err(format!("nom de vidéo « {name} » : un simple nom de fichier, sans dossier"));
+            }
+            if p.eat_w("toutes") && !p.eat_w("les") {
+                return p.err(format!("il faut « toutes les <dt> » : {FORM}"));
+            }
+            p.eat_w("chaque");
+            if !matches!(p.peek(), Some(Tok::N(_))) {
+                return p.err(format!("il faut le temps simulé entre deux images : {FORM}{}", p.here()));
+            }
+            let period = p.quantity(Dim::Time, "le temps entre deux images")?;
+            if !(period > 0.0) {
+                return p.err("le temps entre deux images d'une vidéo doit être positif");
+            }
+            let (mut display, mut zones, mut effects) = (None, false, false);
+            while let Some(w) = p.peek_w() {
+                match w {
+                    "zones" | "zone" => {
+                        p.i += 1;
+                        p.eat_w("du");
+                        p.eat_w("protocole");
+                        zones = true;
+                    }
+                    "cellules" | "cellule" => {
+                        p.i += 1;
+                        let _ = p.eat_w("speciales") || p.eat_w("speciale");
+                        effects = true;
+                    }
+                    _ if display.is_none() => display = Some(p.display()?),
+                    _ => break,
+                }
+            }
+            p.end()?;
+            // (un fichier par vidéo : vérifié sur tout le protocole, `parse_lines`)
+            let display = display.unwrap_or(super::mp_view::MpDisplay::Phases);
+            push(proto, Action::Video(VideoSpec { name, period, display, zones, effects }), ln);
         }
         "mesurer" | "mesure" => {
             // « mesurer toutes les <durée> [: <mesures>] » ; « mesurer : <mesures> » ajoute des colonnes sans fixer la période (celles
@@ -2281,7 +2341,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         o => {
             return p.err(format!(
                 "commande « {o} » inconnue (départ, mesurer, simuler, remplir, température, solide, corps, effacer, chauffer, accélérer, vitesse, \
-                 allumer, puits, émetteur, grille, vanne, pompe, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, marque, pause, \
+                 allumer, puits, émetteur, grille, vanne, pompe, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, \
+                 sauver image, images toutes les, vidéo, marque, pause, \
                  calcul, matériaux, balayage, toutes les, à, quand, réguler, chauffage, attendre, tant que … fin, répéter n fois … fin, si … sinon … fin, soit, \
                  vilebrequin, mécanisme, roue, pièce, zone \"nom\" = …, inclure, paramètre)"
             ))
@@ -2506,6 +2567,24 @@ fn parse_lines(lines: &[(usize, String)], source: String, includes: Includes, va
                     msg: "ce « fin » ferme un bloc ouvert dans un autre fichier : un bloc s'ouvre et se ferme dans le même fichier (protocole ou composant)".into(),
                 });
             }
+        }
+    }
+    // un fichier par vidéo, sur tout le protocole (une action derrière « : » ou aux valeurs calculées se lit à part) ; les noms de
+    // fichiers ne distinguent pas les majuscules (Windows)
+    let mut films: Vec<(&str, usize)> = vec![];
+    for (st, ln) in &proto.steps {
+        let Some(v) = (if let Step::Do(a) = st { video_of(a) } else { None }) else { continue };
+        match films.iter().find(|f| f.0.to_lowercase() == v.name.to_lowercase()) {
+            Some(&(o, l)) => {
+                let (at, n) = (proto.includes.place(l), &v.name);
+                let msg = if o == n {
+                    format!("une seule vidéo « {o} » par protocole (fichier {o}.gif ; déjà à la {at})")
+                } else {
+                    format!("vidéo « {n} » : même fichier {n}.gif que la vidéo « {o} » de la {at} (les noms de fichiers ne distinguent pas les majuscules)")
+                };
+                errs.push(ScriptError { line: *ln, msg });
+            }
+            None => films.push((&v.name, *ln)),
         }
     }
     // objets nommés que des lignes désignent : posés par le protocole (un état de départ enregistré peut en apporter d'autres) ; une

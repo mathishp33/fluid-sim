@@ -886,6 +886,12 @@ impl RenderOpts {
     }
 }
 
+/// Couleur du contour d'un corps (fenêtre d'expérience, vidéos `zones`), selon le premier de ses groupes de contact.
+pub fn body_outline_rgb(groups: u32) -> [u8; 3] {
+    const COLS: [[u8; 3]; 6] = [[150, 190, 255], [255, 170, 80], [120, 230, 130], [240, 120, 220], [250, 230, 100], [110, 225, 230]];
+    COLS[groups.trailing_zeros() as usize % COLS.len()]
+}
+
 fn phase_rgb(ph: &Phase) -> [f32; 3] {
     ph.color
 }

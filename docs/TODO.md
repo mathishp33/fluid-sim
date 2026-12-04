@@ -173,12 +173,9 @@ EXPERIENCES.md (protocoles).
 - [M] Évent intérieur : maille à pression imposée au milieu du domaine (cheminée, prise d'air), comme un bord ouvert.
 
 ### Fenêtre d'expérience
-- [M] Filmer une expérience : dans la fenêtre d'expérience, enregistrer une vidéo de la vue, une image tous les « dt de la vidéo »
-  de temps simulé, réglé par l'utilisateur et indépendant du pas de la simulation (qui varie, souvent bien plus court) — une image
-  toutes les 10 ms simulées lue à 25 images/s donne un ralenti ×4. Les protocoles ont déjà `images toutes les d [affichage]` (série
-  d'images PNG, même rendu que `sauver image`). À voir : le format (MP4 par ffmpeg s'il est installé, sinon GIF animé ou série de
-  PNG), ce qu'on filme (champ affiché, contours des corps, zones, temps simulé incrusté), et un pas plus long que le dt de la vidéo
-  (image répétée, ou pas raccourci pour tomber sur l'instant de l'image).
+- [M] Filmer depuis la fenêtre d'expérience : un bouton qui enregistre la vue affichée, sans écrire de ligne (les protocoles ont
+  `vidéo "nom" <dt> …` : GIF animé, FEATURES.md) ; MP4 par ffmpeg s'il est installé (fichiers bien plus petits que le GIF) ; temps
+  simulé incrusté dans l'image.
 
 ---
 

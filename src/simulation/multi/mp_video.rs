@@ -1,0 +1,392 @@
+//! Vidéos (GIF animés) d'un champ : une image tous les dt de temps simulé, lue à 25 images/s (`vidéo "nom" <dt> …` des protocoles,
+//! EXPERIENCES.md). Chaque image a sa palette de 256 couleurs : celles du champ (toutes, s'il en a assez peu ; sinon une coupe
+//! médiane, `quantize`), puis celles des tracés (contours des zones et des corps), gardées exactes. L'image est agrandie d'un
+//! facteur entier comme les images PNG (`image_scale`) ; une image qui tient plusieurs instants (pas plus long que dt) dure
+//! d'autant plus ; la dernière reste une seconde de plus avant que la vidéo ne reprenne. Le GIF se lit partout (navigateur,
+//! visionneuse, diaporama).
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::Path;
+
+/// durée d'une image à 25 images/s, en centièmes de seconde (l'unité du GIF)
+pub const FRAME_CS: u16 = 4;
+/// images par seconde à la lecture
+pub const FPS: f64 = 100.0 / FRAME_CS as f64;
+/// pause sur la dernière image avant que la vidéo ne reprenne (centièmes de seconde)
+pub const HOLD_CS: u16 = 100;
+/// opacité d'une zone large (trait de pinceau) teintée sur le champ, comme dans la fenêtre
+pub const TINT: f32 = 0.35;
+
+/// Facteur d'agrandissement (entier, au plus 16) jusqu'à ~800 pixels de côté : celui des images PNG des protocoles.
+pub fn image_scale(nx: usize, ny: usize) -> usize {
+    (800 / nx.max(ny).max(1)).clamp(1, 16)
+}
+
+/// Tracés par-dessus le champ.
+#[derive(Clone, Debug, Default)]
+pub struct Overlay {
+    /// mailles teintées à l'opacité `TINT` (indices de la grille : c = j·nx + i, j vers le haut)
+    pub tints: Vec<(Vec<usize>, [u8; 3])>,
+    /// lignes brisées en pixels de l'image agrandie (x vers la droite, y vers le bas) : points, fermée, couleur
+    pub strokes: Vec<(Vec<[f64; 2]>, bool, [u8; 3])>,
+}
+
+/// GIF animé en cours d'écriture. Une image attend la suivante (la dernière prend la pause de fin) ; `finish` termine le fichier, et à
+/// défaut l'abandon de la vidéo (`Drop`), pour qu'une expérience arrêtée laisse un fichier lisible.
+pub struct GifVideo {
+    enc: Option<gif::Encoder<BufWriter<File>>>,
+    pending: Option<gif::Frame<'static>>,
+    pub width: usize,
+    pub height: usize,
+    /// images reçues (celle qui attend comprise)
+    pub frames: usize,
+}
+
+impl GifVideo {
+    /// Crée le fichier d'une vidéo de `width` × `height` pixels, qui reprend au début quand elle est finie.
+    pub fn create(path: &Path, width: usize, height: usize) -> Result<Self, String> {
+        if width == 0 || height == 0 || width > u16::MAX as usize || height > u16::MAX as usize {
+            return Err(format!("image de {width} × {height} pixels : un GIF a de 1 à 65535 pixels de côté"));
+        }
+        let f = File::create(path).map_err(|e| format!("{} : {e}", path.display()))?;
+        let mut enc = gif::Encoder::new(BufWriter::new(f), width as u16, height as u16, &[]).map_err(|e| e.to_string())?;
+        enc.set_repeat(gif::Repeat::Infinite).map_err(|e| e.to_string())?;
+        Ok(GifVideo { enc: Some(enc), pending: None, width, height, frames: 0 })
+    }
+
+    /// Ajoute une image, de `delay` centièmes de seconde : le champ `rgba` (nx × ny pixels, ligne 0 en haut, comme
+    /// `mp_view::render_rgba`) agrandi `k` fois, avec ses tracés.
+    pub fn push(&mut self, rgba: &[u8], nx: usize, ny: usize, k: usize, overlay: &Overlay, delay: u16) -> Result<(), String> {
+        if (nx * k, ny * k) != (self.width, self.height) || rgba.len() < nx * ny * 4 {
+            return Err(format!("image de {} × {} pixels dans une vidéo de {} × {}", nx * k, ny * k, self.width, self.height));
+        }
+        let mut frame = compose(rgba, nx, ny, k, overlay);
+        frame.delay = delay;
+        if let Some(f) = self.pending.replace(frame) {
+            self.write(&f)?;
+        }
+        self.frames += 1;
+        Ok(())
+    }
+
+    /// Termine le fichier : la dernière image, avec sa pause, puis la fin du GIF. Rien à faire la seconde fois.
+    pub fn finish(&mut self) -> Result<(), String> {
+        if let Some(mut f) = self.pending.take() {
+            f.delay = f.delay.saturating_add(HOLD_CS);
+            self.write(&f)?;
+        }
+        if let Some(enc) = self.enc.take() {
+            enc.into_inner().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, f: &gif::Frame) -> Result<(), String> {
+        match self.enc.as_mut() {
+            Some(e) => e.write_frame(f).map_err(|e| e.to_string()),
+            None => Err("vidéo déjà terminée".into()),
+        }
+    }
+}
+
+impl Drop for GifVideo {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+/// Image indexée : le champ teinté et quantifié, agrandi, puis les tracés (couleurs en fin de palette).
+fn compose(rgba: &[u8], nx: usize, ny: usize, k: usize, o: &Overlay) -> gif::Frame<'static> {
+    let mut field = rgba[..nx * ny * 4].to_vec();
+    for (cells, col) in &o.tints {
+        for &c in cells.iter().filter(|&&c| c < nx * ny) {
+            let p = ((ny - 1 - c / nx) * nx + c % nx) * 4;
+            for q in 0..3 {
+                field[p + q] = ((1.0 - TINT) * field[p + q] as f32 + TINT * col[q] as f32).round() as u8;
+            }
+        }
+    }
+    let mut marks: Vec<[u8; 3]> = vec![];
+    for (_, _, c) in &o.strokes {
+        if !marks.contains(c) && marks.len() < 64 {
+            marks.push(*c);
+        }
+    }
+    let (mut palette, idx) = quantize(&field, 256 - marks.len());
+    let n_field = palette.len() / 3;
+    for m in &marks {
+        palette.extend_from_slice(m);
+    }
+    let (w, h) = (nx * k, ny * k);
+    let mut buf = vec![0u8; w * h];
+    for (row, src) in idx.chunks_exact(nx).enumerate() {
+        let line: Vec<u8> = (0..w).map(|x| src[x / k]).collect();
+        for y in row * k..(row + 1) * k {
+            buf[y * w..(y + 1) * w].copy_from_slice(&line);
+        }
+    }
+    let thick = if w.max(h) >= 400 { 2 } else { 1 };
+    for (pts, closed, col) in &o.strokes {
+        if let Some(m) = marks.iter().position(|c| c == col) {
+            polyline(&mut buf, w, h, pts, *closed, (n_field + m) as u8, thick);
+        }
+    }
+    gif::Frame::from_palette_pixels(w as u16, h as u16, buf, palette, None)
+}
+
+/// Palette (RVB, au plus `max_colors` couleurs) et indice de chaque pixel d'une image RGBA, par coupe médiane sur les couleurs
+/// DISTINCTES : la boîte de couleurs la plus étendue (sur une composante) est coupée en deux à la médiane, jusqu'à `max_colors`
+/// boîtes ; chaque couleur prend la moyenne de sa boîte, pondérée par les pixels (le fond reste juste). Une couleur rare (le petit
+/// point chaud d'un allumage) a sa boîte comme une autre ; avec assez peu de couleurs, chacune a la sienne : l'image est exacte.
+fn quantize(rgba: &[u8], max_colors: usize) -> (Vec<u8>, Vec<u8>) {
+    let key = |p: &[u8]| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+    let mut keys: Vec<u32> = rgba.chunks_exact(4).map(key).collect();
+    keys.sort_unstable();
+    // couleurs distinctes et leurs nombres de pixels
+    let mut cols: Vec<([u8; 3], u32)> = vec![];
+    for k in keys {
+        let c = [(k >> 16) as u8, (k >> 8) as u8, k as u8];
+        match cols.last_mut() {
+            Some((l, n)) if *l == c => *n += 1,
+            _ => cols.push((c, 1)),
+        }
+    }
+    // (début, fin, axe, étendue) de chaque boîte
+    let extent = |c: &[([u8; 3], u32)]| {
+        let (mut lo, mut hi) = ([255u8; 3], [0u8; 3]);
+        for (p, _) in c {
+            for q in 0..3 {
+                lo[q] = lo[q].min(p[q]);
+                hi[q] = hi[q].max(p[q]);
+            }
+        }
+        (0..3).map(|q| (q, hi[q].saturating_sub(lo[q]))).fold((0, 0), |a, b| if b.1 > a.1 { b } else { a })
+    };
+    let mut boxes = vec![];
+    if !cols.is_empty() {
+        let (axis, e) = extent(&cols);
+        boxes.push((0, cols.len(), axis, e));
+    }
+    while boxes.len() < max_colors {
+        let Some(b) = (0..boxes.len()).filter(|&b| boxes[b].3 > 0).fold(None, |a: Option<usize>, b| match a {
+            Some(a) if boxes[a].3 >= boxes[b].3 => Some(a),
+            _ => Some(b),
+        }) else {
+            break;
+        };
+        let (s, e, axis, _) = boxes[b];
+        cols[s..e].sort_unstable_by_key(|(p, _)| (p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3]));
+        let mid = s + (e - s) / 2;
+        let ((a1, e1), (a2, e2)) = (extent(&cols[s..mid]), extent(&cols[mid..e]));
+        boxes[b] = (s, mid, a1, e1);
+        boxes.push((mid, e, a2, e2));
+    }
+    let mut palette = Vec::with_capacity(boxes.len() * 3);
+    let mut index: HashMap<u32, u8> = HashMap::with_capacity(cols.len());
+    for (k, &(s, e, _, _)) in boxes.iter().enumerate() {
+        let (mut sum, mut n) = ([0u64; 3], 0u64);
+        for (p, c) in &cols[s..e] {
+            for q in 0..3 {
+                sum[q] += p[q] as u64 * *c as u64;
+            }
+            n += *c as u64;
+            index.insert(key(p), k as u8);
+        }
+        palette.extend((0..3).map(|q| ((sum[q] + n / 2) / n) as u8));
+    }
+    (palette, rgba.chunks_exact(4).map(|p| index[&key(p)]).collect())
+}
+
+/// Ligne brisée d'épaisseur `thick` pixels (couleur d'indice `id`) ; un seul point : un carré.
+fn polyline(buf: &mut [u8], w: usize, h: usize, pts: &[[f64; 2]], closed: bool, id: u8, thick: usize) {
+    match pts.len() {
+        0 => {}
+        1 => segment(buf, w, h, pts[0], pts[0], id, thick),
+        n => {
+            for s in 0..if closed { n } else { n - 1 } {
+                segment(buf, w, h, pts[s], pts[(s + 1) % n], id, thick);
+            }
+        }
+    }
+}
+
+/// Segment de a à b (pixels), coupé au bord de l'image.
+fn segment(buf: &mut [u8], w: usize, h: usize, a: [f64; 2], b: [f64; 2], id: u8, thick: usize) {
+    let Some((a, b)) = clip(a, b, [-2.0, -2.0], [w as f64 + 2.0, h as f64 + 2.0]) else { return };
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let steps = dx.abs().max(dy.abs()).ceil().max(1.0) as usize;
+    let off = (thick as f64 - 1.0) / 2.0;
+    for s in 0..=steps {
+        let t = s as f64 / steps as f64;
+        let (x0, y0) = ((a[0] + t * dx - off).floor() as i64, (a[1] + t * dy - off).floor() as i64);
+        for y in y0.max(0)..(y0 + thick as i64).min(h as i64) {
+            for x in x0.max(0)..(x0 + thick as i64).min(w as i64) {
+                buf[y as usize * w + x as usize] = id;
+            }
+        }
+    }
+}
+
+/// Partie du segment ab dans la boîte [lo, hi] (Liang–Barsky).
+fn clip(a: [f64; 2], b: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> Option<([f64; 2], [f64; 2])> {
+    if !(a.iter().chain(&b).all(|v| v.is_finite())) {
+        return None;
+    }
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for q in 0..2 {
+        for (p, r) in [(-d[q], a[q] - lo[q]), (d[q], hi[q] - a[q])] {
+            if p == 0.0 {
+                if r < 0.0 {
+                    return None;
+                }
+            } else {
+                let t = r / p;
+                if p < 0.0 {
+                    t0 = t0.max(t);
+                } else {
+                    t1 = t1.min(t);
+                }
+            }
+        }
+    }
+    (t0 <= t1).then(|| ([a[0] + t0 * d[0], a[1] + t0 * d[1]], [a[0] + t1 * d[0], a[1] + t1 * d[1]]))
+}
+
+/// Cercle (pixels) en ligne brisée fermée : un sommet tous les ~2 pixels.
+pub fn circle(c: [f64; 2], r: f64) -> Vec<[f64; 2]> {
+    let n = (std::f64::consts::PI * r).ceil().clamp(12.0, 720.0) as usize;
+    (0..n)
+        .map(|s| {
+            let a = std::f64::consts::TAU * s as f64 / n as f64;
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("fluid-sim-video-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// images d'un GIF : (largeur, hauteur, délai, pixels RGB)
+    fn decode(path: &Path) -> Vec<(u16, u16, u16, Vec<[u8; 3]>)> {
+        let mut o = gif::DecodeOptions::new();
+        o.set_color_output(gif::ColorOutput::RGBA);
+        let mut d = o.read_info(File::open(path).unwrap()).unwrap();
+        let mut v = vec![];
+        while let Some(f) = d.read_next_frame().unwrap() {
+            v.push((f.width, f.height, f.delay, f.buffer.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect()));
+        }
+        v
+    }
+
+    #[test]
+    fn a_video_keeps_few_colours_exact_and_its_strokes_in_their_own_colours() {
+        let dir = tmp("exact");
+        let path = dir.join("v.gif");
+        // 4 × 3 mailles de trois couleurs, agrandies 5 fois ; un trait rouge en travers, un contour vert fermé
+        let (nx, ny, k) = (4, 3, 5);
+        let cols = [[10u8, 20, 30], [200, 100, 0], [0, 0, 255]];
+        let rgba: Vec<u8> = (0..nx * ny)
+            .flat_map(|p| {
+                let c = cols[p % 3];
+                [c[0], c[1], c[2], 255]
+            })
+            .collect();
+        let o = Overlay {
+            tints: vec![],
+            strokes: vec![
+                (vec![[0.0, 7.5], [19.0, 7.5]], false, [255, 0, 0]),
+                (vec![[2.0, 2.0], [17.0, 2.0], [17.0, 12.0], [2.0, 12.0]], true, [0, 255, 0]),
+            ],
+        };
+        let mut v = GifVideo::create(&path, nx * k, ny * k).unwrap();
+        v.push(&rgba, nx, ny, k, &o, 4).unwrap();
+        v.push(&rgba, nx, ny, k, &Overlay::default(), 12).unwrap();
+        assert!(v.push(&rgba, nx + 1, ny, k, &o, 4).is_err(), "taille changée");
+        v.finish().unwrap();
+        let f = decode(&path);
+        assert_eq!(f.iter().map(|f| (f.0, f.1, f.2)).collect::<Vec<_>>(), [(20, 15, 4), (20, 15, 12 + HOLD_CS)]);
+        // deuxième image : le champ exact, pixel par pixel (ligne 0 en haut)
+        for y in 0..15 {
+            for x in 0..20 {
+                assert_eq!(f[1].3[y * 20 + x], cols[((y / k) * nx + x / k) % 3], "({x}, {y})");
+            }
+        }
+        // première : les tracés par-dessus, dans leurs couleurs exactes
+        assert_eq!(f[0].3[7 * 20 + 10], [255, 0, 0]);
+        assert_eq!(f[0].3[2 * 20 + 10], [0, 255, 0]);
+        assert_eq!(f[0].3[10 * 20 + 2], [0, 255, 0]);
+        assert_eq!(f[0].3[5 * 20 + 10], f[1].3[5 * 20 + 10], "hors des tracés, le champ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_video_of_many_colours_is_quantized_close_and_an_abandoned_one_is_still_readable() {
+        let dir = tmp("quant");
+        let path = dir.join("v.gif");
+        // dégradé de 64 × 64 couleurs (4096 > 256 ; vert selon la ligne de l'image, 0 en haut) teinté sur la rangée j = 10 de la
+        // grille ; vidéo abandonnée sans finish
+        let (nx, ny, k) = (64, 64, 2);
+        let mut rgba: Vec<u8> = (0..nx * ny).flat_map(|p| [(p % nx * 4) as u8, (p / nx * 4) as u8, 128, 255]).collect();
+        // un seul pixel rouge vif (le point chaud d'un allumage) : il garde sa couleur
+        rgba[(30 * nx + 30) * 4..(30 * nx + 30) * 4 + 3].copy_from_slice(&[255, 0, 0]);
+        let band: Vec<usize> = (0..nx).map(|i| 10 * nx + i).collect();
+        let o = Overlay { tints: vec![(band, [255, 255, 255])], strokes: vec![] };
+        {
+            let mut v = GifVideo::create(&path, nx * k, ny * k).unwrap();
+            v.push(&rgba, nx, ny, k, &o, 4).unwrap();
+            v.push(&rgba, nx, ny, k, &o, 4).unwrap();
+        }
+        let f = decode(&path);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[1].2, 4 + HOLD_CS);
+        let (mut worst, mut sum) = (0i32, 0i64);
+        for row in 0..ny {
+            for i in 0..nx {
+                let mut want = [(i * 4) as f32, (row * 4) as f32, 128.0];
+                if (row, i) == (30, 30) {
+                    want = [255.0, 0.0, 0.0];
+                }
+                if ny - 1 - row == 10 {
+                    for c in &mut want {
+                        *c = ((1.0 - TINT) * *c + TINT * 255.0).round();
+                    }
+                }
+                let got = f[0].3[(row * k) * nx * k + i * k];
+                for q in 0..3 {
+                    let d = (got[q] as i32 - want[q] as i32).abs();
+                    worst = worst.max(d);
+                    sum += d as i64;
+                }
+                if (row, i) == (30, 30) {
+                    assert_eq!(got, [255, 0, 0], "point chaud");
+                }
+            }
+        }
+        // (4096 couleurs du dégradé et 65 de plus pour 256 : des boîtes de 4 × 8 valeurs, à 4 près ; NeuQuant : 38 au plus, et le
+        // point chaud perdu)
+        let mean = sum as f64 / (3 * nx * ny) as f64;
+        assert!(worst <= 16 && mean < 4.0, "écart de couleur : au plus {worst}, en moyenne {mean:.2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segments_are_clipped_to_the_image() {
+        let mut buf = vec![0u8; 10 * 10];
+        segment(&mut buf, 10, 10, [-1e9, 5.0], [1e9, 5.0], 7, 1);
+        assert_eq!(buf.iter().filter(|&&b| b == 7).count(), 10);
+        segment(&mut buf, 10, 10, [-50.0, -50.0], [-40.0, 60.0], 8, 2);
+        assert!(!buf.contains(&8));
+        assert_eq!(clip([f64::NAN, 0.0], [1.0, 1.0], [0.0, 0.0], [1.0, 1.0]), None);
+    }
+}
