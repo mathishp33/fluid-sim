@@ -12,7 +12,7 @@ EXPERIENCES.md (protocoles).
 
 ### Bords du domaine
 - [M] Plus de types de bords : périodiques, sortie convective. Existent : bord ouvert à pression imposée (hydrostatique de
-  l'ambiant, colonne compressible : le vent parasite des côtés ouverts est corrigé, 7.6e-8 m/s après 5 s au lieu de 4 mm/s), entrées
+  l'ambiant, colonne compressible : le vent parasite des côtés ouverts est corrigé), entrées
   et sorties à vitesse imposée, parois adhérentes et mobiles ; une couche éponge (cellules spéciales) absorbe les ondes qui arrivent
   à un bord.
 
