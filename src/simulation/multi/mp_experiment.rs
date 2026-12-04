@@ -245,6 +245,9 @@ pub enum Measure {
     Probe { q: Quantity, reduce: Reduce, zone: Zone, label: Option<String> },
     /// masse d'un fluide pur dans une zone (kg par mètre de profondeur)
     Mass { fluid: String, zone: Zone, label: Option<String> },
+    /// position (m) du front d'un fluide pur dans une zone, vers la droite (`dir` 0), la gauche (1), le haut (2) ou le bas (3) :
+    /// le point le plus avancé de sa ligne α = ½ (`front_value`)
+    Front { fluid: String, dir: usize, zone: Zone, label: Option<String> },
     /// position, vitesse ou force du fluide sur un corps rigide (par son rang dans l'ordre de pose, ou par son nom)
     Body { who: Who, q: BodyQty, label: Option<String> },
     /// force du fluide (composante x : 0, y : 1) sur les mailles solides de la zone, par mètre de profondeur
@@ -808,7 +811,9 @@ pub fn protocol_zones(proto: &Protocol, dx: f64) -> Vec<(Zone, [u8; 3])> {
     });
     for m in proto.measures.iter().map(|(m, _)| m).chain(regs) {
         match m {
-            Measure::Probe { zone, .. } | Measure::Mass { zone, .. } | Measure::SolidForce { zone, .. } => v.push((zone.clone(), ZONE_PROBE)),
+            Measure::Probe { zone, .. } | Measure::Mass { zone, .. } | Measure::Front { zone, .. } | Measure::SolidForce { zone, .. } => {
+                v.push((zone.clone(), ZONE_PROBE))
+            }
             Measure::Flux { a, b, .. } => v.push((Zone::Trait { pts: vec![*a, *b], r: 0.0 }, ZONE_PROBE)),
             Measure::Stats | Measure::Body { .. } | Measure::Time { .. } | Measure::Var { .. } | Measure::Crank { .. } => {}
         }
@@ -1389,7 +1394,10 @@ pub fn check_names(proto: &Protocol, sim: &MultiphaseSim) -> Vec<(usize, String)
         }
     };
     let measure = |m: &Measure, line: usize, errs: &mut Vec<(usize, String)>| match m {
-        Measure::Probe { q: Quantity::Fraction(f), .. } | Measure::Mass { fluid: f, .. } | Measure::Flux { fluid: Some(f), .. } => fluid(f, line, true, errs),
+        Measure::Probe { q: Quantity::Fraction(f), .. }
+        | Measure::Mass { fluid: f, .. }
+        | Measure::Front { fluid: f, .. }
+        | Measure::Flux { fluid: Some(f), .. } => fluid(f, line, true, errs),
         _ => {}
     };
     for (m, line) in &proto.measures {
@@ -1986,6 +1994,8 @@ enum ProbeKind {
     /// valeur interpolée en un point ; `cells` : la maille qui le contient
     Point(QtyR, [f64; 2]),
     Mass(usize),
+    /// front d'un fluide pur (son indice) dans une direction (0 : +x, 1 : −x, 2 : +y, 3 : −y)
+    Front(usize, usize),
     Time,
     Var(usize),
     /// mécanisme : nommé, ou de rang donné parmi tous (true) ou parmi les vilebrequins (false)
@@ -2173,6 +2183,39 @@ impl Cond {
 /// son forçage (la quantité de mouvement que sa frontière immergée retire au fluide, mp_ib.rs). Les faces entre deux mailles solides
 /// et contre le bord du domaine ne reçoivent rien (un solide collé au bord est plaqué contre lui par la pression du fluide de l'autre
 /// côté). La force suit le bilan de quantité de mouvement d'une boîte qui entoure l'obstacle à 1–3 % près.
+/// Position (m, abscisse ou ordonnée) du front d'un fluide pur `k` parmi les mailles `cells`, dans la direction `dir` (0 : +x,
+/// 1 : −x, 2 : +y, 3 : −y) : le point le plus avancé de sa ligne α = ½, entre une maille où α ≥ ½ et sa voisine dans la
+/// direction, par interpolation linéaire de α entre leurs centres. Une paroi, un solide ou le bord du domaine comptent pour
+/// α = 0 : une maille pleine contre une paroi met le front sur la paroi. NaN si aucune maille n'atteint ½.
+pub(crate) fn front_value(sim: &MultiphaseSim, k: usize, dir: usize, cells: &[usize]) -> f64 {
+    let (nx, ny, dx) = (sim.nx as i64, sim.ny as i64, sim.dx);
+    let a = &sim.alpha[k];
+    let (di, dj) = [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)][dir];
+    let sign = if dir % 2 == 0 { 1.0 } else { -1.0 };
+    let mut best = f64::NAN;
+    for &c in cells {
+        if sim.is_solid(c) || !(a[c] >= 0.5) {
+            continue;
+        }
+        let (i, j) = ((c as i64) % nx, (c as i64) / nx);
+        let (ni, nj) = (i + di, j + dj);
+        let an = if ni < 0 || nj < 0 || ni >= nx || nj >= ny {
+            0.0
+        } else {
+            let n = sim.idx(ni as usize, nj as usize);
+            if sim.is_solid(n) { 0.0 } else { a[n] }
+        };
+        let centre = if dir < 2 { (i as f64 + 0.5) * dx } else { (j as f64 + 0.5) * dx };
+        // part de la maille au-delà du centre jusqu'à α = ½ (au plus une demi-maille : la face)
+        let s = if an < 0.5 { (a[c] - 0.5) / (a[c] - an) } else { 0.0 };
+        let p = centre + sign * s * dx;
+        if best.is_nan() || sign * p > sign * best {
+            best = p;
+        }
+    }
+    best
+}
+
 pub(crate) fn solid_force(sim: &MultiphaseSim, cells: &[usize]) -> [f64; 2] {
     let (nx, ny, dx) = (sim.nx, sim.ny, sim.dx);
     let (gx, gy) = (sim.gravity[0], sim.gravity[1]);
@@ -2433,6 +2476,7 @@ impl Probe {
         match self.kind {
             ProbeKind::Flux { .. } => unreachable!(),
             ProbeKind::Mass(k) => self.cells.iter().map(|&c| sim.mass[k][c]).sum::<f64>() * a2,
+            ProbeKind::Front(k, dir) => front_value(sim, k, dir, &self.cells),
             ProbeKind::Time => sim.time,
             ProbeKind::Var(k) => vals.get(k + 1).copied().unwrap_or(f64::NAN),
             ProbeKind::Crank(..) | ProbeKind::Body(..) => unreachable!(),
@@ -2896,6 +2940,17 @@ impl Runner {
                     _ => ProbeKind::Q(qr, *reduce),
                 };
                 (Probe { kind, cells, fluid_only: q.fluid_only() }, name, q.unit(*reduce).to_string())
+            }
+            Measure::Front { fluid, dir, zone, label } => {
+                let k = find_phase(&self.sim, fluid)?;
+                let cells: Vec<usize> = zone.cells(nx, ny, dx).into_iter().map(|(i, j)| self.sim.idx(i, j)).collect();
+                if cells.is_empty() {
+                    return Err(format!("la zone « {} » est hors du domaine", zone.label()));
+                }
+                let side = ["à droite", "à gauche", "en haut", "en bas"][*dir];
+                let within = if *zone == Zone::Partout { String::new() } else { format!(" dans {}", zone.label()) };
+                let name = label.clone().unwrap_or_else(|| format!("front {fluid} {side}{within}"));
+                (Probe { kind: ProbeKind::Front(k, *dir), cells, fluid_only: true }, name, "m".to_string())
             }
             Measure::Mass { fluid, zone, label } => {
                 let k = find_phase(&self.sim, fluid)?;

@@ -229,6 +229,12 @@ mesurer toutes les 10 ms : stats, T en (0.2, 0.1), moyenne p dans rect (0, 0) (0
   - `moyenne | max | min | somme <grandeur> dans <zone>` : la somme est une intégrale (× dx², par mètre de profondeur) ;
     les grandeurs du fluide ignorent les mailles solides, T les compte ;
   - `masse "fluide" [dans <zone>]` : en kg par mètre de profondeur ;
+  - `front "fluide" [vers [la] droite | gauche | [le] haut | bas] [dans <zone>]` : position (m, abscisse ou ordonnée) du point le
+    plus avancé de la ligne α = ½ d'un fluide pur, vers la droite par défaut : entre une maille où sa fraction atteint ½ et sa
+    voisine dans la direction, par interpolation linéaire de la fraction entre leurs centres ; une paroi, un solide ou le bord du
+    domaine comptent pour une fraction nulle (une maille pleine contre une paroi met le front sur la paroi). NaN si aucune maille
+    de la zone n'atteint ½. Front d'un barrage (`experiences/martin_moyce.exp`), d'une coulée, d'un remplissage
+    (`simuler jusqu'à ce que front "eau" vers le haut > 8 cm`) ;
   - `temps` : le temps simulé (s), surtout pour les conditions (`tant que temps < 2 s`, `quand temps > 1 s et …`) ;
   - `<variable>` : la valeur d'une variable (`soit`), sans unité ;
   - `corps n x | y | angle | vx | vy | rotation | fx | fy | couple | température` : position (m), angle (°), vitesse (m/s, °/s) du

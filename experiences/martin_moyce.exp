@@ -1,0 +1,14 @@
+# Rupture de barrage de Martin & Moyce (1952) : une colonne d'eau de largeur a = 2¼ po (5.715 cm) et de hauteur 2a s'effondre
+# sur un fond sec, dans l'air. On relève le front de l'eau (le point le plus avancé de la ligne α = ½) : en Z = front / a selon
+# T = t √(2g/a), à comparer aux mesures de Martin & Moyce (voir docs/MESURES.md). T = 3.33 tombe à t = 0.18 s.
+# Maille a/24 ; domaine 5.25 a × 2.5 a, fermé.
+#   fluid-sim experience experiences/martin_moyce.exp
+
+départ scénario "cuve vide" grille 126 x 60 maille 2.38125 mm gravité 9.81
+
+remplir rect (0, 0) (5.715 cm, 11.43 cm) avec "eau"
+
+mesurer toutes les 1 ms : front "eau" comme "front"
+
+vidéo "effondrement" 5 ms
+simuler 0.2 s

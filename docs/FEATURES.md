@@ -147,6 +147,9 @@ détail dans les documents de conception et l'historique git.
   (`mp_video.rs`). Bandeau de légende sous l'image (2026-12-04) : temps simulé, grandeur affichée et barre de couleurs avec
   ses bornes et son unité, couleurs exactes (`sans légende` l'enlève).
 - Protocoles : deux mesures du même nom refusées, avec la ligne de l'autre (2026-12-04), comme deux vidéos du même nom.
+- Protocoles : mesure `front "fluide" [vers droite | gauche | haut | bas] [dans <zone>]` (2026-12-04) : point le plus avancé
+  de la ligne α = ½ d'un fluide, interpolé dans la maille ; rupture de barrage de Martin & Moyce (1952) dans
+  `experiences/martin_moyce.exp`, comparée à l'expérience dans MESURES.md.
 - Sauvegarde de l'ÉTAT COMPLET (`mp_state`) : exacte au bit près, versionnée ; « Géométrie seule » garde l'ancien format JSON.
 - Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
 - Fenêtre multiphasique : toutes les fonctionnalités de `main_window.rs` (cellules spéciales, solides chauffants / isothermes, bords

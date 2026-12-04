@@ -1538,6 +1538,104 @@ fn two_measures_of_the_same_name_are_refused_with_the_other_line() {
 }
 
 #[test]
+fn the_front_of_a_fluid_is_the_furthest_point_of_its_half_fraction_line() {
+    // cuve de 10 × 10 mailles de 1 cm, relevé au départ : bords d'un bloc d'eau sur des faces (le front y est), dans les quatre
+    // directions ; contre une paroi (sur la paroi) ; deux blocs, un seul dans la zone ; bord au milieu d'une maille (α = ½ au
+    // centre : le front y est), aux 7/10 d'une maille (interpolé entre les centres : à moins d'une demi-maille) ; pas d'eau : NaN
+    let front = |fill: &str, m: &str| {
+        let text = format!("départ scénario \"cuve vide\" grille 10 x 10 maille 1 cm\n{fill}mesurer toutes les 1 ms : {m}\nsimuler 1 ms\n");
+        let r = run(&text, None);
+        (r.rows[0][2], r.columns[2].clone())
+    };
+    let block = "remplir rect (0.03, 0.02) (0.07, 0.05) avec \"eau\"\n";
+    for (m, want, name) in [
+        ("front \"eau\"", 0.07, "front eau à droite (m)"),
+        ("front \"eau\" vers la droite", 0.07, "front eau à droite (m)"),
+        ("front \"eau\" vers la gauche", 0.03, "front eau à gauche (m)"),
+        ("front \"eau\" vers le haut", 0.05, "front eau en haut (m)"),
+        ("front \"eau\" vers bas", 0.02, "front eau en bas (m)"),
+    ] {
+        let (v, col) = front(block, m);
+        assert!((v - want).abs() < 1e-12 && col == name, "{m} : {v} {col}");
+    }
+    let two = "remplir rect (0, 0) (0.03, 0.03) avec \"eau\"\nremplir rect (0.06, 0) (0.1, 0.03) avec \"eau\"\n";
+    assert!((front(two, "front \"eau\"").0 - 0.1).abs() < 1e-12);
+    let (v, col) = front(two, "front \"eau\" dans rect (0, 0) (0.05, 0.1)");
+    assert!((v - 0.03).abs() < 1e-12 && col == "front eau à droite dans rect (0, 0) (0.05, 0.1) (m)", "{v} {col}");
+    assert!((front(two, "front \"eau\" vers la gauche dans rect (0.05, 0) (0.1, 0.1)").0 - 0.06).abs() < 1e-12);
+    assert!(front("", "front \"eau\"").0.is_nan());
+    // (`remplir` remplit des mailles entières : fractions posées à la main) une seule maille d'eau, (5, 0), entre deux mailles
+    // d'air : α = ½ met le front en son centre, 0.7 aux 2/7 de sa demi-maille, 1 sur sa face ; sous ½, pas de front
+    let mut s = build_scenario(MpScenario::Empty, 10, 10, 0.01, 9.81);
+    let k = s.reg.phases.iter().position(|p| p.name == "eau").unwrap();
+    let cells: Vec<usize> = (0..100).collect();
+    for (alpha, want) in [(0.5, 0.055), (0.7, 0.055 + 0.2 / 0.7 * 0.01), (1.0, 0.06), (0.4, f64::NAN)] {
+        let c = s.idx(5, 0);
+        s.alpha[k][c] = alpha;
+        let v = super::mp_experiment::front_value(&s, k, 0, &cells);
+        assert!((v - want).abs() < 1e-12 || (v.is_nan() && want.is_nan()), "α = {alpha} : {v}");
+        let left = super::mp_experiment::front_value(&s, k, 1, &cells);
+        assert!((left - (0.11 - want)).abs() < 1e-12 || (left.is_nan() && want.is_nan()), "α = {alpha} vers la gauche : {left}");
+    }
+    for (bad, what) in [("front", "le fluide"), ("front \"eau\" vers devant", "direction « devant » du front : droite, gauche, haut ou bas")] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\nmesurer toutes les 1 ms : {bad}\n")).unwrap_err();
+        assert!(e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
+#[test]
+fn a_dam_break_front_runs_like_martin_and_moyce_with_the_known_lead() {
+    // Martin & Moyce (1952) : colonne d'eau de largeur a = 2¼ po et de hauteur 2a (n² = 2) qui s'effondre sur un fond sec ; front
+    // Z = x/a selon T = t √(2g/a), série du tableau 2 (a = 2¼ po) telle que la reprennent les validations numériques. Maille a/12
+    // (experiences/martin_moyce.exp est à a/24 ; de a/12 à a/48 l'avance bouge de moins de 0.06 en T) : même vitesse du front en
+    // fin de course (dZ/dT 1.32 pour 1.33), mais le front simulé passe chaque position 0.14 à 0.23 plus tôt en T (+5 à +15 % en
+    // Z) — l'avance connue des calculs sur cette expérience (ouverture de la vanne, frottement du fond)
+    let a: f64 = 0.05715;
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 63 x 30 maille {} mm gravité 9.81\nremplir rect (0, 0) ({a}, {}) avec \"eau\"\n\
+         mesurer toutes les 1 ms : front \"eau\"\nsimuler jusqu'à ce que front \"eau\" > {} cm au plus 0.3 s\n",
+        a / 12.0 * 1e3,
+        2.0 * a,
+        4.5 * a * 100.0
+    );
+    let r = run(&text, None);
+    let k = (2.0 * 9.81 / a).sqrt();
+    let (ts, zs): (Vec<f64>, Vec<f64>) = r.rows.iter().map(|row| (row[0] * k, row[2] / a)).unzip();
+    // T simulé où le front passe Z, interpolé entre deux relevés
+    let t_at = |z: f64| {
+        let i = zs.iter().position(|&v| v >= z).unwrap_or_else(|| panic!("Z = {z} jamais atteint : {zs:?}"));
+        ts[i - 1] + (z - zs[i - 1]) / (zs[i] - zs[i - 1]) * (ts[i] - ts[i - 1])
+    };
+    let mm = [
+        (0.41, 1.11),
+        (0.84, 1.22),
+        (1.19, 1.44),
+        (1.43, 1.67),
+        (1.63, 1.89),
+        (1.83, 2.11),
+        (1.98, 2.33),
+        (2.20, 2.56),
+        (2.32, 2.78),
+        (2.51, 3.00),
+        (2.65, 3.22),
+        (2.83, 3.44),
+        (2.98, 3.67),
+        (3.11, 3.89),
+        (3.33, 4.11),
+    ];
+    // (au premier point, T = 0.41, le front simulé est encore juste derrière : 0.08 plus tard)
+    for (t, z) in &mm[1..] {
+        let lead = t_at(*z) - t;
+        assert!((-0.26..=-0.12).contains(&lead), "Z = {z} : T simulé {:.3} pour {t}", t_at(*z));
+    }
+    let slope = 2.0 / (t_at(4.0) - t_at(2.0));
+    assert!((slope / (2.0 / 1.5) - 1.0).abs() < 0.03, "pente {slope}");
+    // arrêt sur le seuil : dernier relevé juste au-delà de 4.5 a
+    let last = *zs.last().unwrap();
+    assert!((4.5..4.6).contains(&last), "{last}");
+}
+
+#[test]
 fn a_point_probe_interpolates_between_the_neighbouring_cells() {
     // champs linéaires : l'interpolation bilinéaire les rend exactement, entre les centres des mailles pour T, entre les faces pour
     // les vitesses ; au centre d'une maille, sa valeur ; à moins d'une demi-maille du bord, la rangée de mailles la plus proche

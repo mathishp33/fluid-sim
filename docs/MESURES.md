@@ -20,6 +20,8 @@ Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'ar
 | Pulsation du ballottement d'une surface libre                      | ω²                                  | g k tanh(k h)                                                      | +1 %          | mode fondamental                                                                                    |
 | Saut de pression d'une goutte (Laplace)                            | Δp                                  | σ / R                                                              | 0.1 %         | goutte au repos                                                                                     |
 | Pression de l'eau d'un barrage qui frappe la paroi                 | 1.010–1.132 bar                     | 1.1–1.4 bar (mesures de cette taille : 0.1–0.4 bar de surpression) | dans la plage | barrage 74 × 120, jusqu'à 0.8 s ; aucune vapeur (avant la correction de fermeture : jusqu'à 93 bar) |
+| Front d'un barrage qui s'effondre (Martin & Moyce 1952) : vitesse en fin de course | dZ/dT = 1.32 entre Z = 2 et 4 | 1.33 (expérience) | −1 % | colonne a × 2a, a = 2¼ po, fond sec, dans l'air ; Z = front / a, T = t √(2g/a) ; 1.32 de a/12 à a/48 ; `experiences/martin_moyce.exp`, `a_dam_break_front_runs_like_martin_and_moyce_…` |
+| Front de ce barrage : instant de passage                            | 0.14 à 0.23 plus tôt en T (+5 à +15 % en Z) | série de Martin & Moyce, a = 2¼ po | avance connue | sauf au premier point (T = 0.41 : 0.08 plus tard) ; même avance de a/12 à a/48 (à 0.06 près) : celle que les calculs ont sur cette expérience (ouverture de la vanne, frottement du fond). Série reprise des validations qui la citent, pas relue sur le scan du tableau 2 |
 | Erreur de remplissage de l'eau pure (barrage)                      | ≤ 0.28 %                            | 0                                                                  | —             | même calcul                                                                                         |
 | Masse d'eau d'un barrage, d'une éclaboussure                       | conservée                           | —                                                                  | exact         |                                                                                                     |
 
@@ -148,7 +150,6 @@ avec un résultat identique au bit près quel que soit le nombre de fils.
 
 ## À mesurer
 
-- Front du barrage face aux expériences de Martin & Moyce (1952).
 - Rebond d'une sphère dans un liquide selon le nombre de Stokes (Gondret et al. 2002).
 - Convection naturelle autour d'un corps chaud à 20 mailles par diamètre (Churchill–Chu).
 - Lit fluidisé : expansion de Richardson–Zaki au-delà de U_mf.

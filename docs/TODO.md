@@ -206,7 +206,7 @@ EXPERIENCES.md (protocoles).
   corps et parois très conducteurs), …
 
 ### Mesures à compléter (voir MESURES.md, « À mesurer »)
-- [M] Front du barrage face aux expériences de Martin & Moyce (1952) ; lit fluidisé face à l'expansion de Richardson–Zaki.
+- [M] Lit fluidisé face à l'expansion de Richardson–Zaki. (Front du barrage face à Martin & Moyce : fait, MESURES.md § 1.)
 
 ### Autre
 - [M] FLIP/PIC ?

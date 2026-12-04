@@ -535,6 +535,7 @@ impl<'a> P<'a> {
                 Dim::Plain
             }
             Measure::Time { .. } => Dim::Time,
+            Measure::Front { .. } => Dim::Length,
             Measure::Var { .. } => Dim::Plain,
             Measure::Crank { q, .. } => match q {
                 CrankQty::Angle => Dim::Angle,
@@ -689,7 +690,7 @@ impl<'a> P<'a> {
         })
     }
     fn measure(&mut self) -> R<Measure> {
-        let w = self.word("une mesure (stats, T en (x, y), moyenne T dans <zone>, masse \"fluide\", corps 1 y, force x sur <zone>, débit à travers ligne …)")?;
+        let w = self.word("une mesure (stats, T en (x, y), moyenne T dans <zone>, masse \"fluide\", front \"fluide\", corps 1 y, force x sur <zone>, débit à travers ligne …)")?;
         let reduce = match w.as_str() {
             "moyenne" => Some(Reduce::Mean),
             "max" | "maximum" => Some(Reduce::Max),
@@ -706,6 +707,24 @@ impl<'a> P<'a> {
                 let fluid = self.string("le fluide")?;
                 let zone = if self.eat_w("dans") { self.zone()? } else { Zone::Partout };
                 Measure::Mass { fluid, zone, label: None }
+            }
+            ("front", _) => {
+                // front "fluide" [vers [la] droite | gauche | [le] haut | bas] [dans <zone>] : vers la droite par défaut
+                let fluid = self.string("le fluide")?;
+                let dir = if self.eat_w("vers") {
+                    let _ = self.eat_w("la") || self.eat_w("le");
+                    match self.word("la direction du front (droite, gauche, haut ou bas)")?.as_str() {
+                        "droite" => 0,
+                        "gauche" => 1,
+                        "haut" => 2,
+                        "bas" => 3,
+                        o => return self.err(format!("direction « {o} » du front : droite, gauche, haut ou bas")),
+                    }
+                } else {
+                    0
+                };
+                let zone = if self.eat_w("dans") { self.zone()? } else { Zone::Partout };
+                Measure::Front { fluid, dir, zone, label: None }
             }
             ("force", _) => {
                 let axis = match self.word("la composante de la force (x ou y)")?.as_str() {
@@ -795,6 +814,7 @@ impl<'a> P<'a> {
             match &mut m {
                 Measure::Probe { label, .. }
                 | Measure::Mass { label, .. }
+                | Measure::Front { label, .. }
                 | Measure::Body { label, .. }
                 | Measure::SolidForce { label, .. }
                 | Measure::Flux { label, .. }
