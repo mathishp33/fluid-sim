@@ -75,7 +75,7 @@ quand vilebrequin $NOM angle > 180 et temps_moteur > 2 et temps_moteur < 4
 	soit temps_moteur = 0
 fin
 
-mesurer : vilebrequin $NOM rotation comme "$NOM rotation", vilebrequin $NOM tours comme "$NOM tours", vilebrequin $NOM puissance comme "$NOM puissance", p en zone "$NOM.culasse" comme "$NOM chambre", max T dans zone "$NOM.chambre" comme "$NOM T chambre", vilebrequin $NOM angle comme "$NOM rotation"
+mesurer : vilebrequin $NOM rotation comme "$NOM rotation", vilebrequin $NOM tours comme "$NOM tours", vilebrequin $NOM puissance comme "$NOM puissance", p en zone "$NOM.culasse" comme "$NOM chambre", max T dans zone "$NOM.chambre" comme "$NOM T chambre", vilebrequin $NOM angle comme "$NOM angle"
 
 mesurer toutes les 2 ms
 
