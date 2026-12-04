@@ -1258,9 +1258,9 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             proto.images.push((period, display, ln));
         }
         "video" => {
-            // vidéo "nom" [toutes les] <dt> [affichage] [zones [du protocole]] [cellules [spéciales]] : GIF animé, une image tous les dt
-            // de temps simulé à partir d'ici (plusieurs vidéos à la fois)
-            const FORM: &str = "« vidéo \"nom\" <dt> [affichage] [zones] [cellules] »";
+            // vidéo "nom" [toutes les] <dt> [affichage] [zones [du protocole]] [cellules [spéciales]] [sans légende] : GIF animé,
+            // une image tous les dt de temps simulé à partir d'ici (plusieurs vidéos à la fois), bandeau de légende sous l'image
+            const FORM: &str = "« vidéo \"nom\" <dt> [affichage] [zones] [cellules] [sans légende] »";
             let name = match p.peek() {
                 Some(Tok::S(s)) | Some(Tok::W(_, s)) => s.clone(),
                 _ => return p.err(format!("il faut le nom de la vidéo : {FORM}{}", p.here())),
@@ -1284,9 +1284,16 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             if !(period > 0.0) {
                 return p.err("le temps entre deux images d'une vidéo doit être positif");
             }
-            let (mut display, mut zones, mut effects) = (None, false, false);
+            let (mut display, mut zones, mut effects, mut legend) = (None, false, false, true);
             while let Some(w) = p.peek_w() {
                 match w {
+                    "sans" => {
+                        p.i += 1;
+                        if !(p.eat_w("legende") || p.eat_w("legendes")) {
+                            return p.err(format!("« sans légende » : {FORM}{}", p.here()));
+                        }
+                        legend = false;
+                    }
                     "zones" | "zone" => {
                         p.i += 1;
                         p.eat_w("du");
@@ -1305,7 +1312,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             // (un fichier par vidéo : vérifié sur tout le protocole, `parse_lines`)
             let display = display.unwrap_or(super::mp_view::MpDisplay::Phases);
-            push(proto, Action::Video(VideoSpec { name, period, display, zones, effects }), ln);
+            push(proto, Action::Video(VideoSpec { name, period, display, zones, effects, legend }), ln);
         }
         "mesurer" | "mesure" => {
             // « mesurer toutes les <durée> [: <mesures>] » ; « mesurer : <mesures> » ajoute des colonnes sans fixer la période (celles

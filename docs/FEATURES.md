@@ -144,7 +144,9 @@ détail dans les documents de conception et l'historique git.
   valeurs (CSV, PNG, formules), exemples dans `experiences/`.
 - Protocoles : `vidéo "nom" <dt> [affichage] [zones] [cellules spéciales]` (2026-12-04) : GIF animé, une image tous les dt de
   temps simulé lue à 25 images/s, plusieurs vidéos à la fois, zones et contours des corps tracés, sans effet sur le calcul
-  (`mp_video.rs`).
+  (`mp_video.rs`). Bandeau de légende sous l'image (2026-12-04) : temps simulé, grandeur affichée et barre de couleurs avec
+  ses bornes et son unité, couleurs exactes (`sans légende` l'enlève).
+- Protocoles : deux mesures du même nom refusées, avec la ligne de l'autre (2026-12-04), comme deux vidéos du même nom.
 - Sauvegarde de l'ÉTAT COMPLET (`mp_state`) : exacte au bit près, versionnée ; « Géométrie seule » garde l'ancien format JSON.
 - Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
 - Fenêtre multiphasique : toutes les fonctionnalités de `main_window.rs` (cellules spéciales, solides chauffants / isothermes, bords

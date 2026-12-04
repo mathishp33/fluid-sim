@@ -768,6 +768,8 @@ pub struct VideoSpec {
     pub zones: bool,
     /// couleurs des cellules spéciales et des solides thermiques (comme « Couleurs des cellules spéciales »)
     pub effects: bool,
+    /// bandeau sous l'image : temps simulé, grandeur affichée et barre de couleurs (sauf « sans légende »)
+    pub legend: bool,
 }
 
 /// couleurs des zones tracées : actions, actions à durée ou à puissance (chauffer, accélérer, chauffage), destinations des
@@ -812,6 +814,39 @@ pub fn protocol_zones(proto: &Protocol, dx: f64) -> Vec<(Zone, [u8; 3])> {
         }
     }
     v
+}
+
+/// Bandeau d'une image de vidéo : le temps simulé (avec autant de décimales que le temps entre deux images), la grandeur affichée
+/// et sa barre de couleurs (`mp_view::color_scale`, mêmes échelles que l'image), bornes à trois chiffres.
+pub fn video_legend(sim: &MultiphaseSim, opts: super::mp_view::RenderOpts, period: f64) -> super::mp_video::Legend {
+    let decimals = (0..=6).find(|&d| (period * 10f64.powi(d) - (period * 10f64.powi(d)).round()).abs() < 1e-6).unwrap_or(6) as usize;
+    let left = format!("t = {:.*} s", decimals, sim.time);
+    match super::mp_view::color_scale(sim, opts, super::mp_video::LEGEND_COLORS) {
+        None => {
+            let right = if opts.display == super::mp_view::MpDisplay::Flame { "flamme" } else { "phases" };
+            super::mp_video::Legend { left, right: right.into(), bar: None }
+        }
+        Some(c) => {
+            let hi = if c.unit.is_empty() { short_num(c.hi) } else { format!("{} {}", short_num(c.hi), c.unit) };
+            let caption = if c.log { format!("{} (log)", c.caption) } else { c.caption.to_string() };
+            super::mp_video::Legend { left, right: caption, bar: Some((c.colors, short_num(c.lo), hi)) }
+        }
+    }
+}
+
+/// nombre à trois chiffres significatifs (« 1234 », « 0.0123 », « 1.23e5 » hors de 0.01 … 1e5)
+fn short_num(x: f64) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return if x.is_finite() { "0".into() } else { format!("{x}") };
+    }
+    let a = x.abs();
+    if !(1e-2..1e5).contains(&a) {
+        return format!("{x:.2e}");
+    }
+    let d = (2 - a.log10().floor() as i32).max(0) as usize;
+    let s = format!("{x:.d$}");
+    let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    if s == "-0" { "0".into() } else { s }
 }
 
 /// Tracés des zones et des contours des corps sur l'image de `sim` agrandie `k` fois (vidéos `zones`) : contours des rectangles,
@@ -2772,10 +2807,25 @@ impl Runner {
 
     fn compile_measures(&mut self) -> Result<(), String> {
         let ms = self.proto.measures.clone();
+        // nom de chaque colonne (sans l'unité ; « T » n'est pas « t ») et sa ligne : deux mesures du même nom sont refusées, leurs
+        // colonnes ne se distingueraient que par l'unité, ou pas du tout
+        let mut named: Vec<(String, usize)> = vec![("t".into(), 0), ("pas".into(), 0)];
+        let mut lines = vec![0, 0];
         for (m, line) in ms {
             match self.make_probe(&m).map_err(|e| format!("ligne {line} : {e}"))? {
                 None => self.stats = true,
                 Some((probe, name, unit)) => {
+                    let key = name.trim().to_string();
+                    if let Some(&(_, other)) = named.iter().find(|(k, _)| *k == key) {
+                        let first = match other {
+                            0 => " (le temps et les pas ont leurs colonnes)".to_string(),
+                            o if o == line => " sur cette ligne".to_string(),
+                            o => format!(" (l'autre à la {})", self.proto.includes.place(o)),
+                        };
+                        return Err(format!("ligne {line} : deux mesures nommées « {name} »{first} : nommer l'une d'elles avec « comme \"…\" »"));
+                    }
+                    named.push((key, line));
+                    lines.push(line);
                     self.columns.push(if unit.is_empty() { name } else { format!("{name} ({unit})") });
                     self.probes.push(probe);
                 }
@@ -2783,6 +2833,19 @@ impl Runner {
         }
         if self.stats {
             let c = stats_columns(&self.sim);
+            // (nom d'un en-tête « nom (unité) »)
+            fn bare(s: &str) -> &str {
+                match s.rfind(" (") {
+                    Some(i) if s.ends_with(')') => s[..i].trim(),
+                    _ => s.trim(),
+                }
+            }
+            if let Some(k) = self.columns.iter().position(|h| c.iter().any(|s| bare(s) == bare(h))) {
+                return Err(format!(
+                    "ligne {} : la mesure « {} » porte le nom d'une colonne de « stats » : la nommer autrement avec « comme \"…\" »",
+                    lines[k], self.columns[k]
+                ));
+            }
             self.columns.extend(c);
         }
         Ok(())
@@ -3816,12 +3879,16 @@ impl Runner {
         opts.show_effects = self.videos[k].spec.effects;
         let mut rgba = vec![];
         super::mp_view::render_rgba(&self.sim, opts, &mut rgba);
-        let overlay = if self.videos[k].spec.zones { zones_overlay(&self.sim, &self.videos[k].zones, kk) } else { Default::default() };
+        let mut overlay = if self.videos[k].spec.zones { zones_overlay(&self.sim, &self.videos[k].zones, kk) } else { Default::default() };
+        if self.videos[k].spec.legend {
+            overlay.legend = Some(video_legend(&self.sim, opts, self.videos[k].spec.period));
+        }
+        let band = overlay.legend.as_ref().map_or(0, |l| super::mp_video::legend_height(nx * kk, l.bar.is_some()));
         let (t, delay) = (self.sim.time, (m * super::mp_video::FRAME_CS as usize).min(u16::MAX as usize) as u16);
         let v = &mut self.videos[k];
         let mut res = Ok(());
         if v.out.is_none() {
-            match super::mp_video::GifVideo::create(&v.path, nx * kk, ny * kk) {
+            match super::mp_video::GifVideo::create(&v.path, nx * kk, ny * kk + band) {
                 Ok(g) => v.out = Some(g),
                 Err(e) => res = Err(e),
             }

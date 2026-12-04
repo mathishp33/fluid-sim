@@ -937,12 +937,20 @@ fn signed_rgb(v: f64, max_abs: f64) -> [f32; 3] {
     if x < 0.0 { [0.0, -x, -x] } else { [x, 0.0, 0.0] }
 }
 
-/// Rend la simulation en RGBA (nx×ny, ligne 0 = HAUT du domaine : l'axe y est inversé par rapport aux indices j).
-pub fn render_rgba(sim: &MultiphaseSim, o: RenderOpts, out: &mut Vec<u8>) {
+/// Échelles automatiques d'une image (`render_rgba`, `color_scale`) : pression (|p − 1 atm| max), masse volumique (min, max),
+/// vitesse, dégagement de chaleur, divergence et vorticité par maille (maxima).
+struct AutoScales {
+    pmax: f64,
+    rmin: f64,
+    rmax: f64,
+    smax: f64,
+    qmax: f64,
+    dmax: f64,
+    wmax: f64,
+}
+
+fn auto_scales(sim: &MultiphaseSim, o: &RenderOpts) -> AutoScales {
     let (nx, ny) = (sim.nx, sim.ny);
-    out.resize(nx * ny * 4, 255);
-    let vapor_ids: Vec<usize> = sim.reg.changes.iter().map(|c| c.vapor).collect();
-    // échelles automatiques
     let mut pmax = o.p_scale;
     if pmax <= 0.0 {
         pmax = (0..nx * ny).filter(|&c| !sim.is_solid(c)).map(|c| (sim.p[c] - P_ATM).abs()).fold(1.0, f64::max);
@@ -966,6 +974,70 @@ pub fn render_rgba(sim: &MultiphaseSim, o: RenderOpts, out: &mut Vec<u8>) {
             }
         }
     }
+    AutoScales { pmax, rmin, rmax, smax, qmax, dmax, wmax }
+}
+
+/// Barre de couleurs d'un affichage : la grandeur, ses bornes (à gauche et à droite) et les couleurs de gauche à droite.
+#[derive(Clone, Debug)]
+pub struct ColorScale {
+    /// grandeur affichée (« p − 1 atm », « T » …)
+    pub caption: &'static str,
+    pub lo: f64,
+    pub hi: f64,
+    /// unité des bornes, vide pour une fraction
+    pub unit: &'static str,
+    /// échelle logarithmique entre lo et hi
+    pub log: bool,
+    pub colors: Vec<[u8; 3]>,
+}
+
+/// Barre de couleurs de l'image que rend `render_rgba` avec les mêmes options (mêmes échelles automatiques), en `n` couleurs ;
+/// None pour les affichages sans échelle (phases, flamme).
+pub fn color_scale(sim: &MultiphaseSim, o: RenderOpts, n: usize) -> Option<ColorScale> {
+    let n = n.max(2);
+    let s = auto_scales(sim, &o);
+    let ramp = |f: &dyn Fn(f64) -> [f32; 3]| -> Vec<[u8; 3]> {
+        (0..n)
+            .map(|k| {
+                let c = f(k as f64 / (n - 1) as f64);
+                [0, 1, 2].map(|q| (c[q].clamp(0.0, 1.0) * 255.0) as u8)
+            })
+            .collect()
+    };
+    let grey = |x: f64| [x as f32; 3];
+    let (caption, lo, hi, unit, log, colors) = match o.display {
+        MpDisplay::Phases | MpDisplay::Flame => return None,
+        MpDisplay::Pressure => ("p - 1 atm", -s.pmax, s.pmax, "Pa", false, ramp(&|x| signed_rgb(2.0 * x - 1.0, 1.0))),
+        MpDisplay::Temperature => {
+            let ts = o.t_scale.max(1e-3);
+            ("T", sim.t_ambient - ts, sim.t_ambient + ts, "K", false, ramp(&|x| temp_rgb(2.0 * x - 1.0)))
+        }
+        MpDisplay::Velocity => ("vitesse (teinte : direction)", 0.0, s.smax, "m/s", false, ramp(&grey)),
+        MpDisplay::Density => {
+            let (lo, hi) = if s.rmax > s.rmin { (s.rmin, s.rmax) } else { (s.rmax, s.rmax) };
+            ("masse volumique", lo, hi, "kg/m3", true, ramp(&grey))
+        }
+        MpDisplay::Vapor => ("vapeur", 0.0, 1.0, "", false, ramp(&grey)),
+        MpDisplay::Divergence => ("divergence", -s.dmax, s.dmax, "1/s", false, ramp(&|x| signed_rgb(2.0 * x - 1.0, 1.0))),
+        MpDisplay::Vorticity => {
+            let w = s.wmax / sim.dx;
+            ("vorticite", -w, w, "1/s", false, ramp(&|x| signed_rgb(2.0 * x - 1.0, 1.0)))
+        }
+        MpDisplay::HeatRelease => {
+            let q = s.qmax.max(1e-30);
+            ("chaleur degagee", q * 1e-6, q, "W/m3", true, ramp(&|x| [x as f32, (x * x) as f32, (x * x * x * 0.5) as f32]))
+        }
+    };
+    Some(ColorScale { caption, lo, hi, unit, log, colors })
+}
+
+/// Rend la simulation en RGBA (nx×ny, ligne 0 = HAUT du domaine : l'axe y est inversé par rapport aux indices j).
+pub fn render_rgba(sim: &MultiphaseSim, o: RenderOpts, out: &mut Vec<u8>) {
+    let (nx, ny) = (sim.nx, sim.ny);
+    out.resize(nx * ny * 4, 255);
+    let vapor_ids: Vec<usize> = sim.reg.changes.iter().map(|c| c.vapor).collect();
+    // échelles automatiques
+    let AutoScales { pmax, rmin, rmax, smax, qmax, dmax, wmax } = auto_scales(sim, &o);
     for j in 0..ny {
         for i in 0..nx {
             let c = sim.idx(i, j);

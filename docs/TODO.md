@@ -173,8 +173,7 @@ EXPERIENCES.md (protocoles).
 
 ### Fenêtre d'expérience
 - [M] Filmer depuis la fenêtre d'expérience : un bouton qui enregistre la vue affichée, sans écrire de ligne (les protocoles ont
-  `vidéo "nom" <dt> …` : GIF animé, FEATURES.md) ; MP4 par ffmpeg s'il est installé (fichiers bien plus petits que le GIF) ; temps
-  simulé incrusté dans l'image.
+  `vidéo "nom" <dt> …` : GIF animé, FEATURES.md) ; MP4 par ffmpeg s'il est installé (fichiers bien plus petits que le GIF).
 
 ---
 

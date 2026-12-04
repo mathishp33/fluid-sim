@@ -12,6 +12,7 @@ use super::mp_fields::{read_csv, Formula};
 use super::mp_script::{insert_initial_line, parse, parse_all, parse_all_in, zone_text};
 use super::mp_view::{brush_cells, build_scenario, MpScenario};
 use super::multiphase::{Bc, MultiphaseSim};
+use super::mp_video::legend_height;
 
 fn proto(text: &str) -> super::mp_experiment::Protocol {
     match parse_all(text) {
@@ -1512,6 +1513,31 @@ simuler 0.2 s
 }
 
 #[test]
+fn two_measures_of_the_same_name_are_refused_with_the_other_line() {
+    // deux colonnes du même nom ne se distingueraient que par l'unité (ou pas du tout) : refusées comme deux vidéos du même nom
+    let start = "départ scénario \"cuve vide\" grille 10 x 10 maille 1 cm\n";
+    let err = |measures: &str| {
+        Runner::new(proto(&format!("{start}{measures}simuler 1 ms\n")), Path::new("."), None, Some(false)).err().unwrap_or_else(|| panic!("{measures}"))
+    };
+    for (measures, what) in [
+        ("mesurer toutes les 1 ms : p en (0.05, 0.05) comme \"a\", T en (0.02, 0.02) comme \"a\"\n", "ligne 2 : deux mesures nommées « a » sur cette ligne"),
+        ("mesurer toutes les 1 ms : p en (0.05, 0.05) comme \"a\"\nmesurer : T en (0.02, 0.02) comme \"a\"\n", "ligne 3 : deux mesures nommées « a » (l'autre à la ligne 2)"),
+        // noms par défaut identiques
+        ("mesurer toutes les 1 ms : p en (0.05, 0.05), p en (0.05, 0.05)\n", "deux mesures nommées"),
+        ("mesurer toutes les 1 ms : p en (0.05, 0.05) comme \"t\"\n", "(le temps et les pas ont leurs colonnes)"),
+        ("mesurer toutes les 1 ms : p en (0.05, 0.05) comme \"pas\"\n", "(le temps et les pas ont leurs colonnes)"),
+        ("mesurer toutes les 1 ms : stats, p en (0.05, 0.05) comme \"dt\"\n", "ligne 2 : la mesure « dt (Pa) » porte le nom d'une colonne de « stats »"),
+        ("mesurer toutes les 1 ms : p en (0.05, 0.05) comme \"p max\"\nmesurer : stats\n", "ligne 2 : la mesure « p max (Pa) »"),
+    ] {
+        let e = err(measures);
+        assert!(e.contains(what) && e.contains("comme"), "{measures} : {e}");
+    }
+    // majuscules comprises : la température « T » n'est pas le temps « t »
+    let r = run(&format!("{start}mesurer toutes les 1 ms : stats, T en (0.05, 0.05) comme \"T\", p en (0.05, 0.05) comme \"P max\"\nsimuler 1 ms\n"), None);
+    assert!(r.columns.iter().any(|c| c == "T (K)") && r.columns.iter().any(|c| c == "P max (Pa)"), "{:?}", r.columns);
+}
+
+#[test]
 fn a_point_probe_interpolates_between_the_neighbouring_cells() {
     // champs linéaires : l'interpolation bilinéaire les rend exactement, entre les centres des mailles pour T, entre les faces pour
     // les vitesses ; au centre d'une maille, sa valeur ; à moins d'une demi-maille du bord, la rangée de mailles la plus proche
@@ -2613,7 +2639,7 @@ simuler 1 s
             _ => None,
         })
         .collect();
-    let spec = |name: &str, period, display, zones, effects| VideoSpec { name: name.into(), period, display, zones, effects };
+    let spec = |name: &str, period, display, zones, effects| VideoSpec { name: name.into(), period, display, zones, effects, legend: true };
     assert_eq!(
         v,
         [
@@ -2633,6 +2659,8 @@ simuler 1 s
         ("vidéo \"x\" 1 cm", "unité"),
         ("vidéo \"x\" 1 ms couleur", "affichage"),
         ("vidéo \"x\" 1 ms phases vitesse", "en trop"),
+        ("vidéo \"x\" 1 ms sans", "« sans légende »"),
+        ("vidéo \"x\" 1 ms sans zones", "« sans légende »"),
         ("vidéo \"../x\" 1 ms", "sans dossier"),
         ("vidéo \"x\" 1 ms\nvidéo \"x.gif\" 2 ms vitesse", "une seule vidéo « x » par protocole (fichier x.gif ; déjà à la ligne 2)"),
         // derrière « : » et aux valeurs calculées (actions lues à part), majuscules comprises (un seul fichier sous Windows)
@@ -2658,7 +2686,7 @@ simuler 0.1 s
 "
         )
     };
-    let films = "vidéo \"phases\" 20 ms\nvidéo vitesse toutes les 10 ms vitesse zones cellules\nvidéo \"fine\" 0.1 ms\nvidéo \"calculée\" {d} ms\n";
+    let films = "vidéo \"phases\" 20 ms\nvidéo vitesse toutes les 10 ms vitesse zones cellules\nvidéo \"fine\" 0.1 ms\nvidéo \"calculée\" {d} ms sans légende\n";
     let dir = tmp_dir("videos");
     let mut r = Runner::new(proto(&text(films, "vidéo \"tard\" 10 ms température")), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
     run_to_end(&mut r);
@@ -2670,7 +2698,10 @@ simuler 0.1 s
     // (nom, instants : départ compris ; 0.1 s n'est pas un multiple exact de 0.1 ms en binaire, mais le dernier pas y tombe à eps près)
     for (name, dt, instants, start) in [("phases", 0.02, 6, 0.0), ("vitesse", 0.01, 11, 0.0), ("fine", 1e-4, 1001, 0.0), ("calculée", 0.002, 51, 0.0), ("tard", 0.01, 6, 0.05)] {
         let f = gif_frames(&dir.join(format!("{name}.gif")));
-        assert!(f.iter().all(|f| (f.0, f.1) == (640, 480)), "{name}");
+        // bandeau de légende sous l'image : temps seul (phases), temps et barre de couleurs (vitesse, température),
+        // aucun (« sans légende »)
+        let band = match name { "calculée" => 0, "vitesse" | "tard" => legend_height(640, true), _ => legend_height(640, false) };
+        assert!(f.iter().all(|f| (f.0 as usize, f.1 as usize) == (640, 480 + band)), "{name}");
         let total: usize = f.iter().map(|f| f.2 as usize).sum();
         assert_eq!(total, 4 * instants + 100, "{name} : {} images\n{log}", f.len());
         assert_eq!(f.last().unwrap().2 as usize % 4, 0, "{name} : la dernière image tient ses instants, plus 1 s");
@@ -2690,6 +2721,13 @@ simuler 0.1 s
         assert_eq!(zoned[y * 640 + x], col, "({x}, {y})");
         assert_ne!(bare[y * 640 + x], col, "({x}, {y}) sans « zones »");
     }
+    // bandeau : fond noir ; la barre de « tard » (température ; à 640 de large, 2 pixels par point de police : marge 6,
+    // ligne 14) va du froid au chaud, d'une couleur à l'autre
+    assert_eq!(bare[481 * 640 + 1], [0, 0, 0]);
+    let late = first("tard");
+    let y = 480 + 6 + 14 + 6 + 6;
+    let (cold, hot) = (late[y * 640 + 7], late[y * 640 + 632]);
+    assert!(cold != [0, 0, 0] && hot != [0, 0, 0] && cold != hot, "{cold:?} {hot:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

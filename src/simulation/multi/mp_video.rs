@@ -31,6 +31,37 @@ pub struct Overlay {
     pub tints: Vec<(Vec<usize>, [u8; 3])>,
     /// lignes brisées en pixels de l'image agrandie (x vers la droite, y vers le bas) : points, fermée, couleur
     pub strokes: Vec<(Vec<[f64; 2]>, bool, [u8; 3])>,
+    /// bandeau sous le champ (`legend_height` pixels de plus)
+    pub legend: Option<Legend>,
+}
+
+/// Bandeau de légende sous le champ, blanc sur noir : une ligne de texte (à gauche, à droite), puis s'il y a lieu une barre de
+/// couleurs et ses bornes sous ses deux bouts. Police de 5 × 7 pixels (`glyph`), agrandie deux fois dès 400 pixels de large.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Legend {
+    /// texte à gauche (« t = 0.125 s »)
+    pub left: String,
+    /// texte à droite (la grandeur affichée)
+    pub right: String,
+    /// couleurs de la barre de gauche à droite (au plus `LEGEND_COLORS`), borne de gauche, borne de droite
+    pub bar: Option<(Vec<[u8; 3]>, String, String)>,
+}
+
+/// couleurs au plus d'une barre de légende (gardées exactes dans la palette de chaque image)
+pub const LEGEND_COLORS: usize = 48;
+const LEGEND_BG: [u8; 3] = [0, 0, 0];
+const LEGEND_FG: [u8; 3] = [255, 255, 255];
+
+/// agrandissement de la police et des marges du bandeau pour une image de `w` pixels de large
+fn legend_scale(w: usize) -> usize {
+    if w >= 400 { 2 } else { 1 }
+}
+
+/// Hauteur (pixels) du bandeau de légende d'une image de `w` pixels de large, avec ou sans barre de couleurs.
+pub fn legend_height(w: usize, bar: bool) -> usize {
+    let f = legend_scale(w);
+    let (m, row) = (3 * f, 7 * f);
+    if bar { m + row + m + 6 * f + m + row + m } else { m + row + m }
 }
 
 /// GIF animé en cours d'écriture. Une image attend la suivante (la dernière prend la pause de fin) ; `finish` termine le fichier, et à
@@ -57,10 +88,11 @@ impl GifVideo {
     }
 
     /// Ajoute une image, de `delay` centièmes de seconde : le champ `rgba` (nx × ny pixels, ligne 0 en haut, comme
-    /// `mp_view::render_rgba`) agrandi `k` fois, avec ses tracés.
+    /// `mp_view::render_rgba`) agrandi `k` fois, avec ses tracés et son bandeau de légende (`legend_height` pixels sous le champ).
     pub fn push(&mut self, rgba: &[u8], nx: usize, ny: usize, k: usize, overlay: &Overlay, delay: u16) -> Result<(), String> {
-        if (nx * k, ny * k) != (self.width, self.height) || rgba.len() < nx * ny * 4 {
-            return Err(format!("image de {} × {} pixels dans une vidéo de {} × {}", nx * k, ny * k, self.width, self.height));
+        let band = overlay.legend.as_ref().map_or(0, |l| legend_height(nx * k, l.bar.is_some()));
+        if (nx * k, ny * k + band) != (self.width, self.height) || rgba.len() < nx * ny * 4 {
+            return Err(format!("image de {} × {} pixels dans une vidéo de {} × {}", nx * k, ny * k + band, self.width, self.height));
         }
         let mut frame = compose(rgba, nx, ny, k, overlay);
         frame.delay = delay;
@@ -114,7 +146,10 @@ fn compose(rgba: &[u8], nx: usize, ny: usize, k: usize, o: &Overlay) -> gif::Fra
             marks.push(*c);
         }
     }
-    let (mut palette, idx) = quantize(&field, 256 - marks.len());
+    // couleurs du bandeau : fond, texte, barre (exactes, en fin de palette)
+    let bar: &[[u8; 3]] = o.legend.as_ref().and_then(|l| l.bar.as_ref()).map_or(&[], |b| &b.0[..b.0.len().min(LEGEND_COLORS)]);
+    let n_legend = if o.legend.is_some() { 2 + bar.len() } else { 0 };
+    let (mut palette, idx) = quantize(&field, 256 - marks.len() - n_legend);
     let n_field = palette.len() / 3;
     for m in &marks {
         palette.extend_from_slice(m);
@@ -133,7 +168,145 @@ fn compose(rgba: &[u8], nx: usize, ny: usize, k: usize, o: &Overlay) -> gif::Fra
             polyline(&mut buf, w, h, pts, *closed, (n_field + m) as u8, thick);
         }
     }
-    gif::Frame::from_palette_pixels(w as u16, h as u16, buf, palette, None)
+    let mut height = h;
+    if let Some(l) = &o.legend {
+        let first = (palette.len() / 3) as u8;
+        for c in [LEGEND_BG, LEGEND_FG].iter().chain(bar) {
+            palette.extend_from_slice(c);
+        }
+        let band = legend_band(l, w, bar.len(), first);
+        height += band.len() / w;
+        buf.extend_from_slice(&band);
+    }
+    gif::Frame::from_palette_pixels(w as u16, height as u16, buf, palette, None)
+}
+
+/// Pixels (indices de palette) du bandeau de légende, `w` de large : fond `first`, texte `first + 1`, barre de `n_bar` couleurs
+/// à partir de `first + 2`.
+fn legend_band(l: &Legend, w: usize, n_bar: usize, first: u8) -> Vec<u8> {
+    let f = legend_scale(w);
+    let h = legend_height(w, l.bar.is_some());
+    let (m, row) = (3 * f, 7 * f);
+    let (bg, fg) = (first, first + 1);
+    let mut b = vec![bg; w * h];
+    text(&mut b, w, h, m as i64, m as i64, &l.left, f, fg);
+    let rw = text_width(&l.right, f);
+    text(&mut b, w, h, w as i64 - m as i64 - rw as i64, m as i64, &l.right, f, fg);
+    if let (Some((_, lo, hi)), true) = (&l.bar, n_bar > 0) {
+        let y0 = m + row + m;
+        let (x0, x1) = (m, w.saturating_sub(m).max(m + 1));
+        for x in x0..x1 {
+            let c = ((x - x0) * n_bar / (x1 - x0)).min(n_bar - 1);
+            for y in y0..y0 + 6 * f {
+                b[y * w + x] = first + 2 + c as u8;
+            }
+        }
+        let y = (y0 + 6 * f + m) as i64;
+        text(&mut b, w, h, m as i64, y, lo, f, fg);
+        let hw = text_width(hi, f);
+        text(&mut b, w, h, w as i64 - m as i64 - hw as i64, y, hi, f, fg);
+    }
+    b
+}
+
+/// largeur en pixels d'un texte de la police 5 × 7 agrandie `f` fois (un pixel d'espace entre deux caractères)
+fn text_width(s: &str, f: usize) -> usize {
+    (6 * s.chars().count()).saturating_sub(1) * f
+}
+
+/// Écrit `s` en (x, y) (coin haut gauche), dans la police 5 × 7 agrandie `f` fois ; ce qui sort de l'image est coupé.
+fn text(buf: &mut [u8], w: usize, h: usize, x: i64, y: i64, s: &str, f: usize, id: u8) {
+    for (n, ch) in s.chars().enumerate() {
+        let Some(g) = glyph(ch) else { continue };
+        let cx = x + (6 * n * f) as i64;
+        for (r, bits) in g.iter().enumerate() {
+            for col in 0..5 {
+                if bits >> (4 - col) & 1 == 0 {
+                    continue;
+                }
+                for dy in 0..f {
+                    for dx in 0..f {
+                        let (px, py) = (cx + (col * f + dx) as i64, y + (r * f + dy) as i64);
+                        if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                            buf[py as usize * w + px as usize] = id;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Caractère de la police 5 × 7 (sept lignes de cinq bits, le bit fort à gauche) : chiffres, minuscules (les lettres accentuées
+/// sans leur accent), quelques majuscules (les autres en minuscules) et ponctuation ; None pour un blanc.
+fn glyph(c: char) -> Option<[u8; 7]> {
+    let c = match c {
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'à' | 'â' => 'a',
+        'î' | 'ï' => 'i',
+        'ô' => 'o',
+        'ù' | 'û' => 'u',
+        'ç' => 'c',
+        '−' | '–' => '-',
+        '×' => 'x',
+        '³' => '3',
+        '²' => '2',
+        c if c.is_uppercase() && !matches!(c, 'K' | 'P' | 'T' | 'W') => c.to_lowercase().next().unwrap_or(c),
+        c => c,
+    };
+    Some(match c {
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        'a' => [0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F],
+        'b' => [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1E],
+        'c' => [0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E],
+        'd' => [0x01, 0x01, 0x0D, 0x13, 0x11, 0x11, 0x0F],
+        'e' => [0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E],
+        'f' => [0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08],
+        'g' => [0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'h' => [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11],
+        'i' => [0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E],
+        'j' => [0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C],
+        'k' => [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12],
+        'l' => [0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'm' => [0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11],
+        'n' => [0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11],
+        'o' => [0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E],
+        'p' => [0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10],
+        'q' => [0x00, 0x00, 0x0D, 0x13, 0x0F, 0x01, 0x01],
+        'r' => [0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10],
+        's' => [0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E],
+        't' => [0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06],
+        'u' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D],
+        'v' => [0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'w' => [0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A],
+        'x' => [0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11],
+        'y' => [0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E],
+        'z' => [0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08],
+        '-' => [0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '/' => [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
+        _ => return None,
+    })
 }
 
 /// Palette (RVB, au plus `max_colors` couleurs) et indice de chaque pixel d'une image RGBA, par coupe médiane sur les couleurs
@@ -308,6 +481,7 @@ mod tests {
                 (vec![[0.0, 7.5], [19.0, 7.5]], false, [255, 0, 0]),
                 (vec![[2.0, 2.0], [17.0, 2.0], [17.0, 12.0], [2.0, 12.0]], true, [0, 255, 0]),
             ],
+            legend: None,
         };
         let mut v = GifVideo::create(&path, nx * k, ny * k).unwrap();
         v.push(&rgba, nx, ny, k, &o, 4).unwrap();
@@ -341,7 +515,7 @@ mod tests {
         // un seul pixel rouge vif (le point chaud d'un allumage) : il garde sa couleur
         rgba[(30 * nx + 30) * 4..(30 * nx + 30) * 4 + 3].copy_from_slice(&[255, 0, 0]);
         let band: Vec<usize> = (0..nx).map(|i| 10 * nx + i).collect();
-        let o = Overlay { tints: vec![(band, [255, 255, 255])], strokes: vec![] };
+        let o = Overlay { tints: vec![(band, [255, 255, 255])], strokes: vec![], legend: None };
         {
             let mut v = GifVideo::create(&path, nx * k, ny * k).unwrap();
             v.push(&rgba, nx, ny, k, &o, 4).unwrap();
@@ -378,6 +552,77 @@ mod tests {
         let mean = sum as f64 / (3 * nx * ny) as f64;
         assert!(worst <= 16 && mean < 4.0, "écart de couleur : au plus {worst}, en moyenne {mean:.2}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legend_band_holds_the_time_and_an_exact_colour_bar_under_the_field() {
+        let dir = tmp("legende");
+        let path = dir.join("v.gif");
+        // champ gris de 50 × 40 mailles agrandi 10 fois (500 pixels de large : police agrandie deux fois) ; barre de 48 couleurs
+        let (nx, ny, k) = (50, 40, 10);
+        let rgba: Vec<u8> = (0..nx * ny).flat_map(|_| [90u8, 90, 90, 255]).collect();
+        let bar: Vec<[u8; 3]> = (0..LEGEND_COLORS).map(|c| [(c * 5) as u8, 0, 255 - (c * 5) as u8]).collect();
+        let legend = Legend { left: "t = 0.125 s".into(), right: "T".into(), bar: Some((bar.clone(), "193".into(), "393 K".into())) };
+        let o = Overlay { legend: Some(legend), ..Default::default() };
+        let (w, band) = (nx * k, legend_height(nx * k, true));
+        assert_eq!(band, 3 * 2 + 7 * 2 + 3 * 2 + 6 * 2 + 3 * 2 + 7 * 2 + 3 * 2);
+        let mut v = GifVideo::create(&path, w, ny * k + band).unwrap();
+        v.push(&rgba, nx, ny, k, &o, 4).unwrap();
+        // sans légende, la taille ne va plus
+        assert!(v.push(&rgba, nx, ny, k, &Overlay::default(), 4).is_err());
+        v.finish().unwrap();
+        let f = decode(&path).remove(0);
+        assert_eq!((f.0 as usize, f.1 as usize), (w, ny * k + band));
+        let px = |x: usize, y: usize| f.3[y * w + x];
+        assert_eq!(px(250, 200), [90, 90, 90], "le champ");
+        // barre : rangée du milieu, de gauche à droite, les couleurs exactes dans l'ordre
+        let y_bar = ny * k + 6 + 14 + 6 + 6;
+        let seen: Vec<[u8; 3]> = (6..w - 6).map(|x| px(x, y_bar)).fold(vec![], |mut s, c| {
+            if s.last() != Some(&c) {
+                s.push(c);
+            }
+            s
+        });
+        assert_eq!(seen, bar);
+        // texte blanc sur fond noir : le temps en haut à gauche, la grandeur à droite, les bornes sous la barre
+        let white = |x0: usize, x1: usize, y0: usize, y1: usize| (x0..x1).flat_map(|x| (y0..y1).map(move |y| (x, y))).filter(|&(x, y)| px(x, y) == [255, 255, 255]).count();
+        let top = ny * k + 6;
+        assert!(white(6, 6 + text_width("t = 0.125 s", 2), top, top + 14) > 60);
+        assert!(white(w - 6 - 10, w - 6, top, top + 14) >= 10, "« T » à droite");
+        let low = y_bar - 6 + 12 + 6;
+        assert!(white(6, 60, low, low + 14) > 20 && white(w - 80, w - 6, low, low + 14) > 30, "bornes");
+        assert_eq!(px(w / 2, top + 13), [0, 0, 0], "fond noir entre les textes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_character_of_a_legend_has_a_glyph() {
+        // ce qu'écrivent les légendes : temps, grandeurs, unités et nombres
+        for s in [
+            "t = 0.0125 s",
+            "p - 1 atm",
+            "T",
+            "vitesse (teinte : direction)",
+            "masse volumique (log)",
+            "vapeur",
+            "divergence",
+            "vorticite",
+            "chaleur degagee (log)",
+            "phases",
+            "flamme",
+            "-1.23e5 Pa",
+            "393 K",
+            "m/s",
+            "kg/m3",
+            "W/m3",
+            "1/s",
+        ] {
+            let missing: Vec<char> = s.chars().filter(|&c| c != ' ' && glyph(c).is_none()).collect();
+            assert!(missing.is_empty(), "« {s} » : {missing:?}");
+        }
+        assert_eq!(glyph('é'), glyph('e'));
+        assert_eq!(glyph('A'), glyph('a'));
+        assert_ne!(glyph('T'), glyph('t'));
     }
 
     #[test]
