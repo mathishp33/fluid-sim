@@ -21,9 +21,11 @@ EXPERIENCES.md (protocoles).
   coupées (2026-12-04, SOLID.md § 8 : disque fixe à Re = 20 à C_D 1.99 pour 2.05, disque tiré à 1.96, masse ajoutée d'un disque
   lâché stable d'un pas à l'autre) : le disque libre sédimente 3.7 % trop vite (traînée 1.91 d'après sa vitesse) — piste : le
   frottement près du bord, ou les faces surtout couvertes, qui gardent le non-glissement étalé sur une maille ; la masse ajoutée
-  du premier pas, 0.91 pour 1 (la force prend la pression de la maille voisine, une demi-maille au-delà du bord) — piste :
-  prolonger cette pression jusqu'au bord par son gradient ; à grands pas, écart de température entre les rangées du gaz qu'un
-  piston comprime (537 et 569 K).
+  du premier pas, 0.91 pour 1 (la force prend la pression de la maille voisine, une demi-maille au-delà du bord). La prolonger
+  jusqu'au bord (essai du 2026-12-04, écarté, SOLID.md § 8) donne 1.04 au premier pas et une traînée plus juste (C_D 2.02,
+  sédimentation à +2.0 %), mais découvre la croissance apparente du corps aux pas suivants (C_a 1.08 à 1.15 au lieu de 0.95 à
+  0.99) : les deux sont à reprendre ensemble, avec les faces surtout couvertes ; à grands pas, écart de température entre les
+  rangées du gaz qu'un piston comprime (537 et 569 K).
 - [M] GPU : les scènes avec des corps se calculent sur le CPU. Porter fractions et ouvertures des faces, couplage monolithique
   pression–corps, fluide balayé, contacts et chaleur des corps (fin de l'étape 5) ; accord CPU / GPU.
 - [M] Convection naturelle autour d'un corps sous-résolue à 10 mailles par diamètre (h ≈ 250 W/(m²·K) pour ≈ 1400 selon

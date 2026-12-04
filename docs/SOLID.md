@@ -809,6 +809,33 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   - moteur 4 temps (`experiences/vrai_moteur_4_temps.exp`, sur une copie, 5 s) : 11 839 pas, 41.9 tours, rotation entre 1761 et
     3600 °/s ; 9 pas refaits (7 avant), tous à 180°, quand une lumière s'ouvre ou se ferme.
 
+**Pression prolongée jusqu'au bord (essai du 2026-12-04, écarté).**
+- Essai. Chaque morceau du bord prend la pression p_m de la maille voisine du côté du fluide (`push_target`), plus l'écart
+  hydrostatique. La partie dynamique de cette pression a été prolongée jusqu'au morceau par l'écart avec la maille suivante du
+  même côté, m2 = m − e (e : de m vers la maille du morceau) : p(x) ≈ p_m + ρ_m g·(x − x_m) + s (p_m − p_m2 − ρ_f g·e dx),
+  s = (x − x_m)·e / dx, ρ_f celle de leur face (au repos la parenthèse est nulle, la poussée d'Archimède reste exacte). Variante :
+  vers la pression de la maille coupée elle-même, p_m + s (p_c − p_m − ρ_f g·e dx).
+- Masse ajoutée (`added_mass_of_a_disc_diag`, `imposed_acceleration_force_diag` ; 10 mailles par diamètre, pas de 0.25 ms) :
+  - disque lâché : 0.91 au premier pas, puis 0.95 à 0.99 → 1.04, puis 1.08 à 1.15 (variante : 1.06, puis 1.10 à 1.17) ;
+  - à 20 mailles par diamètre : 0.96, puis 0.98 à 1.01 → 1.03, puis 1.06 à 1.08 ;
+  - disque accéléré (mouvement imposé), du 2e au 8e pas : 0.95 → 1.08 à 1.09 (0.98 à 1.00 → 1.06 à 1.09 à 20 mailles) ;
+  - référence : 1.01, cylindre dans une cuve de 15 diamètres.
+- Traînée (10 mailles par diamètre) :
+  - disque fixe : C_D 1.99 → 2.02 à Re = 20 (2.05), 1.51 → 1.50 à Re = 40 (1.52) ;
+  - disque tiré : 1.96 → 2.02 et 1.49 → 1.51 ;
+  - disque qui sédimente : vitesse limite à +3.7 % → +2.0 %.
+- Deux erreurs se compensaient :
+  - au premier pas, la pression est prise trop loin du bord : C_a ≈ R/(R + dx/2) ;
+  - aux pas suivants, le fluide des faces surtout couvertes (A < ½, qui gardent le rappel vers le corps) suit le corps, qui paraît
+    grossir, et C_a croît.
+- Prolonger la pression ôte la première erreur et laisse la seconde : +8 à +10 % au lieu de −3 à −5 %, et +7 % à 20 mailles par
+  diamètre où l'on était juste. La pente de la pression entre les deux mailles du bord est d'ailleurs plus raide que celle de
+  l'écoulement potentiel (en 1/r) : le prolongement dépasse déjà au premier pas, avant que le corps ne grossisse, et la variante
+  plus encore.
+- Écarté : la masse ajoutée y perd plus (8 %, à toute résolution) que la traînée n'y gagne (2 à 3 %). L'essai
+  `a_disc_dropped_in_water_keeps_its_added_mass_…` échoue (C_a jusqu'à 1.15). À reprendre avec la croissance apparente du corps
+  (faces A < ½), les deux ensemble.
+
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone).
