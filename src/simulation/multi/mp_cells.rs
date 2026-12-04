@@ -60,10 +60,15 @@ pub enum MpEffect {
     /// sens permis s'ouvre quand la pression d'amont dépasse celle d'aval, poids du fluide déduit, de plus de `crack` Pa (seuil
     /// d'ouverture), et se ferme quand l'écoulement s'y inverse. Son fluide reste et la traverse.
     CheckValve { sx: i8, sy: i8, crack: f64 },
+    /// ventilateur : force ρ `rate` ((ux, uy) − u) par unité de volume, EXPLICITE — en régime établi, le saut de pression à travers
+    /// la zone est exactement ρ σ L (|v| − u) (`fan_rate`, mp_experiment.rs), quel que soit le pas ; le pas est borné à 1/σ
+    /// (`fan_dt_bound`). La composante transverse est ramenée à 0 au même taux (un redresseur).
+    Fan { rate: f64, ux: f64, uy: f64 },
 }
 
 impl MpEffect {
-    pub const KINDS: [&'static str; 9] = ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet"];
+    pub const KINDS: [&'static str; 10] =
+        ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur"];
     pub fn kind_name(&self) -> &'static str {
         match self {
             MpEffect::Sink { .. } => "Puits",
@@ -75,6 +80,7 @@ impl MpEffect {
             MpEffect::Pump { .. } => "Pompe",
             MpEffect::Sponge { .. } => "Éponge",
             MpEffect::CheckValve { .. } => "Clapet",
+            MpEffect::Fan { .. } => "Ventilateur",
         }
     }
     /// clapet anti-retour vers (dx, dy) (signes des composantes ; (0, 0) : aucun) au seuil d'ouverture `crack` (Pa)
@@ -703,32 +709,39 @@ impl MultiphaseSim {
         }
     }
 
-    // ---------------------------------------------------------------- couches éponges
+    // ---------------------------------------------------------------- couches éponges, ventilateurs
     /// Ajoute aux faces d'une couche éponge dt × (−σ (u − u_cible)), implicite : −σ dt (u − u_cible) / (1 + σ dt), avec u la vitesse
     /// du début du pas (`self.u`, `self.v`) — seule, la vitesse devient (u + σ dt u_cible) / (1 + σ dt), stable à tout pas ; au repos,
     /// rien ne change (l'équilibre hydrostatique non plus : la gravité n'est pas amortie). Une face prend la moyenne de ses deux
-    /// mailles, 0 pour une maille hors de l'éponge (le taux monte d'une demi-maille à l'entrée de la zone).
+    /// mailles, 0 pour une maille hors de l'éponge (le taux monte d'une demi-maille à l'entrée de la zone). Aux faces d'un
+    /// ventilateur, la même force mais explicite, dt σ (u_cible − u) : en régime établi, la force est σ (u_cible − u) exactement (le
+    /// pas est borné à 1/σ, `fan_dt_bound`) ; dans les tables, son taux est compté négatif (le GPU les reçoit ainsi).
     pub(crate) fn add_sponges(&self, dt: f64, us: &mut [f64], vs: &mut [f64]) {
-        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::Sponge { .. }))) {
+        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::Sponge { .. } | MpEffect::Fan { .. }))) {
             return;
         }
         let (nx, ny) = (self.nx, self.ny);
-        // (σ, σ ux, σ uy) de la maille
+        // (σ, σ ux, σ uy) de la maille ; −σ pour un ventilateur
         let sp = |c: usize| -> [f64; 3] {
             match self.special[c] {
                 Some(MpEffect::Sponge { rate, ux, uy }) if !self.is_solid(c) => [rate, rate * ux, rate * uy],
+                Some(MpEffect::Fan { rate, ux, uy }) if !self.is_solid(c) => [-rate, -rate * ux, -rate * uy],
                 _ => [0.0; 3],
             }
         };
         let damp = |u: f64, a: [f64; 3], b: [f64; 3], k: usize| -> f64 {
             let s = 0.5 * (a[0] + b[0]);
-            -dt * (s * u - 0.5 * (a[k] + b[k])) / (1.0 + s * dt)
+            if s > 0.0 {
+                -dt * (s * u - 0.5 * (a[k] + b[k])) / (1.0 + s * dt)
+            } else {
+                dt * (s * u - 0.5 * (a[k] + b[k]))
+            }
         };
         for j in 0..ny {
             for i in 1..nx {
                 let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
                 let (sa, sb) = (sp(a), sp(b));
-                if sa[0] + sb[0] > 0.0 && !self.is_solid(a) && !self.is_solid(b) {
+                if sa[0] + sb[0] != 0.0 && !self.is_solid(a) && !self.is_solid(b) {
                     let f = j * (nx + 1) + i;
                     us[f] += damp(self.u[f], sa, sb, 1);
                 }
@@ -738,12 +751,24 @@ impl MultiphaseSim {
             for i in 0..nx {
                 let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
                 let (sa, sb) = (sp(a), sp(b));
-                if sa[0] + sb[0] > 0.0 && !self.is_solid(a) && !self.is_solid(b) {
+                if sa[0] + sb[0] != 0.0 && !self.is_solid(a) && !self.is_solid(b) {
                     let f = j * nx + i;
                     vs[f] += damp(self.v[f], sa, sb, 2);
                 }
             }
         }
+    }
+}
+
+impl MultiphaseSim {
+    /// Pas maximal des ventilateurs : 1/σ du plus fort (leur force explicite reste stable et sans dépassement) ; l'infini sans
+    /// ventilateur.
+    pub(crate) fn fan_dt_bound(&self) -> f64 {
+        let s = self.special.iter().fold(0.0f64, |m, s| match s {
+            Some(MpEffect::Fan { rate, .. }) => m.max(*rate),
+            _ => m,
+        });
+        if s > 0.0 { 1.0 / s } else { f64::INFINITY }
     }
 }
 

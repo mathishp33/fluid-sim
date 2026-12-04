@@ -1,0 +1,26 @@
+# Ventilateur dans une gaine, registre qu'on ferme peu à peu : le débit s'ajuste au circuit.
+# Gaine d'air de 60 × 6 cm, ouverte aux deux bouts ; ventilateur de 3 cm de long : 2 m/s à débit libre, 20 Pa à débit nul
+# (Δp = Δp₀ (1 − u/U)). Registre (vanne à guillotine) à 40 cm : ouvert, puis à 30 %, à 10 %, fermé. Le saut de pression du
+# ventilateur monte le long de sa courbe à mesure que le débit baisse ; registre fermé, débit nul et saut de 20 Pa. Une pompe
+# (débit fixé) comprimerait l'air sans fin contre le registre fermé.
+#   fluid-sim experience experiences/ventilateur.exp
+
+départ scénario "cuve vide" grille 60 x 6 maille 1 cm gravité 0
+bord gauche ouvert
+bord droite ouvert
+bord haut mur
+bord bas mur
+
+ventilateur rect (0.1, 0) (0.13, 0.06) (2, 0) m/s pression 20 Pa
+vanne rect (0.4, 0) (0.41, 0.06) ouverte
+
+mesurer toutes les 10 ms : débit à travers ligne (0.25, 0) (0.25, 0.06) comme "débit", p en (0.085, 0.03) comme "avant", p en (0.145, 0.03) comme "après", vitesse en (0.25, 0.03) comme "vitesse"
+
+vidéo "registre" 20 ms vitesse zones
+simuler 1 s
+vanne rect (0.4, 0) (0.41, 0.06) ouverte 30 %
+simuler 1 s
+vanne rect (0.4, 0) (0.41, 0.06) ouverte 10 %
+simuler 1 s
+vanne rect (0.4, 0) (0.41, 0.06) fermée
+simuler 1 s

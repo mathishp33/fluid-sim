@@ -1154,6 +1154,7 @@ pub fn render_rgba(sim: &MultiphaseSim, o: RenderOpts, out: &mut Vec<u8>) {
                 Some(MpEffect::Valve) => put(c, [0xd0, 0x80, 0x30]),
                 Some(MpEffect::Pump { .. }) => put(c, [0xff, 0xc0, 0x00]),
                 Some(MpEffect::Sponge { .. }) => put(c, [0x30, 0xa0, 0x90]),
+                Some(MpEffect::Fan { .. }) => put(c, [0x60, 0xc0, 0xff]),
                 Some(MpEffect::CheckValve { .. }) => put(c, [0xa0, 0x60, 0xe0]),
                 Some(MpEffect::Teleporter { dest, radius, .. }) => {
                     put(c, [0x00, 0x00, 0xff]);
@@ -1310,6 +1311,9 @@ pub fn cell_info(sim: &MultiphaseSim, i: usize, j: usize) -> Vec<(String, String
                 format!("éponge, amortissement {rate:.3} /s vers ({ux:.2}, {uy:.2}) m/s")
             },
         )),
+        Some(MpEffect::Fan { rate, ux, uy }) => {
+            v.push(("Cellule spéciale".into(), format!("ventilateur vers ({ux:.2}, {uy:.2}) m/s (débit libre), taux {rate:.3} /s")))
+        }
         Some(MpEffect::Teleporter { dest, speed, radius }) => v.push((
             "Cellule spéciale".into(),
             format!("téléporteur → ({}, {}), rayon {radius}, {speed:.2} m/s", dest % sim.nx, dest / sim.nx),
@@ -1382,6 +1386,7 @@ pub enum EffectFile {
     Valve,
     Pump { vx: f64, vy: f64 },
     Sponge { rate: f64, ux: f64, uy: f64 },
+    Fan { rate: f64, ux: f64, uy: f64 },
     /// clapet anti-retour : sens permis (signes), seuil d'ouverture (Pa)
     CheckValve { sx: i8, sy: i8, crack: f64 },
     Teleporter {
@@ -1432,6 +1437,7 @@ pub fn scene_to_json(sim: &MultiphaseSim) -> Result<String, String> {
             Some(MpEffect::Valve) => f.effects.push((c, EffectFile::Valve)),
             Some(MpEffect::Pump { vx, vy }) => f.effects.push((c, EffectFile::Pump { vx, vy })),
             Some(MpEffect::Sponge { rate, ux, uy }) => f.effects.push((c, EffectFile::Sponge { rate, ux, uy })),
+            Some(MpEffect::Fan { rate, ux, uy }) => f.effects.push((c, EffectFile::Fan { rate, ux, uy })),
             Some(MpEffect::CheckValve { sx, sy, crack }) => f.effects.push((c, EffectFile::CheckValve { sx, sy, crack })),
             Some(MpEffect::Teleporter { dest, speed, radius }) => f.effects.push((c, EffectFile::Teleporter { dest, speed, radius })),
             None => {}
@@ -1484,6 +1490,7 @@ pub fn scene_from_json(sim: &mut MultiphaseSim, json: &str) -> Result<Vec<String
             EffectFile::Valve => Some(MpEffect::Valve),
             EffectFile::Pump { vx, vy } => Some(MpEffect::Pump { vx: *vx, vy: *vy }),
             EffectFile::Sponge { rate, ux, uy } => Some(MpEffect::Sponge { rate: *rate, ux: *ux, uy: *uy }),
+            EffectFile::Fan { rate, ux, uy } => Some(MpEffect::Fan { rate: *rate, ux: *ux, uy: *uy }),
             EffectFile::CheckValve { sx, sy, crack } => MpEffect::check_valve([*sx as f64, *sy as f64], *crack),
             EffectFile::Teleporter { dest, speed, radius } => Some(MpEffect::Teleporter { dest: *dest, speed: *speed, radius: *radius }),
             EffectFile::Emitter { vx, vy, phase, temp } => match sim.reg.phases.iter().position(|p| &p.name == phase) {

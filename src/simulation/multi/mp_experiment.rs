@@ -658,6 +658,9 @@ pub enum Action {
     Valve { zone: Zone, open: f64 },
     /// pompe (compresseur) : vitesse `v` imposée sur les faces des mailles fluides de la zone
     Pump { zone: Zone, v: [f64; 2] },
+    /// ventilateur : saut de pression Δp₀ (1 − u/|v|) à travers la zone dans le sens de `v` (vitesse à débit libre), `dp` = Δp₀ à
+    /// débit nul (`fan_rate`, `MpEffect::Fan`) ; `v` = (0, 0) le retire
+    Fan { zone: Zone, v: [f64; 2], dp: f64 },
     /// clapet anti-retour sur les mailles fluides de la zone : l'écoulement n'y passe que vers `dir` (signes de ses composantes) ; il
     /// s'ouvre quand la pression d'amont dépasse celle d'aval de `crack` Pa, se referme quand l'écoulement s'inverse ; `dir` = (0, 0)
     /// le retire
@@ -745,6 +748,7 @@ impl Action {
             | Action::Grille { zone, .. }
             | Action::Valve { zone, .. }
             | Action::Pump { zone, .. }
+            | Action::Fan { zone, .. }
             | Action::CheckValve { zone, .. }
             | Action::HeatPower { zone, .. }
             | Action::Sponge { zone, .. }
@@ -1700,6 +1704,20 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             sim.refresh();
             Ok(n)
         }
+        Action::Fan { zone, v, dp } => {
+            // mailles fluides sans autre effet ; un ventilateur déjà posé est remplacé, (0, 0) le retire
+            let cs: Vec<usize> = cells(sim, zone)
+                .into_iter()
+                .map(|(i, j)| sim.idx(i, j))
+                .filter(|&c| !sim.is_solid(c) && matches!(sim.special[c], None | Some(MpEffect::Fan { .. })))
+                .collect();
+            let eff = fan_rate(sim, &cs, *v, *dp).map(|rate| MpEffect::Fan { rate, ux: v[0], uy: v[1] });
+            for &c in &cs {
+                sim.special[c] = eff;
+            }
+            sim.refresh();
+            Ok(cs.len())
+        }
         Action::CheckValve { zone, dir, crack } => {
             // mailles fluides sans autre effet ; un clapet déjà posé est remplacé, le sens (0, 0) le retire
             let eff = MpEffect::check_valve(*dir, *crack);
@@ -1921,6 +1939,25 @@ fn add_wheel(sim: &mut MultiphaseSim, s: &WheelSpec) -> Result<usize, String> {
 
 fn no_mechanism(name: &str) -> String {
     format!("aucun mécanisme ne s'appelle « {name} » : il faut d'abord sa ligne « mécanisme \"{name}\" » (ou « vilebrequin … nom \"{name}\" »)")
+}
+
+/// Taux σ (1/s) qui fait d'une zone `cs` un ventilateur (`MpEffect::Fan`) de vitesse à débit libre `v` et de saut de pression `dp`
+/// à débit nul : la force ρ σ (v − u) par unité de volume, sommée sur la longueur L de la zone dans le sens de v (étendue de ses
+/// centres de mailles le long de ce sens, plus une maille : les faces d'entrée et de sortie ont la moitié du taux), donne le saut
+/// ρ σ L (|v| − u) = Δp₀ (1 − u/|v|) pour σ = Δp₀ / (ρ L |v|), ρ la masse volumique moyenne du fluide de la zone au moment où le
+/// ventilateur est posé. Dans un autre fluide, le saut suit sa masse volumique (Δp ∝ ρ à vitesse donnée : les lois de similitude
+/// des ventilateurs). La composante transverse de la vitesse est ramenée à 0 au même taux (un redresseur). None : rien à poser.
+pub(crate) fn fan_rate(sim: &MultiphaseSim, cs: &[usize], v: [f64; 2], dp: f64) -> Option<f64> {
+    let speed = v[0].hypot(v[1]);
+    if speed == 0.0 || cs.is_empty() {
+        return None;
+    }
+    let (dir, nx, dx) = ([v[0] / speed, v[1] / speed], sim.nx, sim.dx);
+    let along = |c: usize| ((c % nx) as f64 * dir[0] + (c / nx) as f64 * dir[1]) * dx;
+    let (lo, hi) = cs.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &c| (lo.min(along(c)), hi.max(along(c))));
+    let len = hi - lo + dx;
+    let rho = cs.iter().map(|&c| sim.rho_mix[c]).sum::<f64>() / cs.len() as f64;
+    Some(dp / (rho * len * speed))
 }
 
 /// Taux d'amortissement (1/s) des mailles `cs` d'une couche éponge : `s_max` au fond, en rampe quadratique depuis l'entrée de la
@@ -4583,6 +4620,10 @@ fn describe(a: &Action) -> String {
         Action::Emitter { zone, fluid, .. } => format!("émetteur de « {fluid} » {}", zone.label()),
         Action::Grille { zone, .. } => format!("grille {}", zone.label()),
         Action::Pump { zone, v } => format!("pompe {} à {} m/s", zone.label(), fmt_point(*v)),
+        Action::Fan { zone, v, dp } => match *v == [0.0, 0.0] {
+            true => format!("ventilateur {} retiré", zone.label()),
+            false => format!("ventilateur {} vers {} m/s, {} Pa à débit nul", zone.label(), fmt_point(*v), fmt_num(*dp)),
+        },
         Action::CheckValve { zone, dir, crack } => match MpEffect::check_valve(*dir, *crack) {
             None => format!("clapet {} retiré", zone.label()),
             Some(_) => {

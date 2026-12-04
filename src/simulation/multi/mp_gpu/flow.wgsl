@@ -194,7 +194,8 @@ fn k_force_init(@builtin(global_invocation_id) g: vec3<u32>) {
     if (f < nfv()) { S[O_Fy + f] = dtv() * P.gy; }
 }
 // accélérateurs : moyenne des cellules accélératrices adjacentes à la face ; couches éponges : −σ (u − u_cible), implicite, σ moyenne
-// des deux mailles (0 hors de l'éponge), u la vitesse du début du pas (miroir de add_sponges)
+// des deux mailles (0 hors de l'éponge), u la vitesse du début du pas ; ventilateurs (taux compté négatif) : la même force, explicite
+// (miroir de add_sponges)
 @compute @workgroup_size(64)
 fn k_accel(@builtin(global_invocation_id) g: vec3<u32>) {
     let f = g.x;
@@ -209,6 +210,7 @@ fn k_accel(@builtin(global_invocation_id) g: vec3<u32>) {
                 if (cnt > 0.0) { S[O_Fx + f] += dtv() * s / cnt; }
                 let sg = 0.5 * (S[O_sp_r + a] + S[O_sp_r + b]);
                 if (sg > 0.0) { S[O_Fx + f] -= dtv() * (sg * S[O_U + f] - 0.5 * (S[O_sp_x + a] + S[O_sp_x + b])) / (1.0 + sg * dtv()); }
+                if (sg < 0.0) { S[O_Fx + f] += dtv() * (sg * S[O_U + f] - 0.5 * (S[O_sp_x + a] + S[O_sp_x + b])); }
             }
         }
     }
@@ -223,6 +225,7 @@ fn k_accel(@builtin(global_invocation_id) g: vec3<u32>) {
                 if (cnt > 0.0) { S[O_Fy + f] += dtv() * s / cnt; }
                 let sg = 0.5 * (S[O_sp_r + a] + S[O_sp_r + b]);
                 if (sg > 0.0) { S[O_Fy + f] -= dtv() * (sg * S[O_V + f] - 0.5 * (S[O_sp_y + a] + S[O_sp_y + b])) / (1.0 + sg * dtv()); }
+                if (sg < 0.0) { S[O_Fy + f] += dtv() * (sg * S[O_V + f] - 0.5 * (S[O_sp_y + a] + S[O_sp_y + b])); }
             }
         }
     }

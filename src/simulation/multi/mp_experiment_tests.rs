@@ -3524,6 +3524,83 @@ fn a_uniform_sponge_damps_the_flow_as_exp_minus_t_over_tau() {
     }
 }
 
+/// gaine d'air de 40 × 4 mailles de 1 cm, sans gravité, ouverte à gauche sur 1 atm, ventilateur de 2 cm (2 m/s à débit libre, 20 Pa à
+/// débit nul) à 10 cm de l'entrée, bord droit `right` : (vitesse de l'air, saut de pression à travers le ventilateur, masse volumique)
+/// à 2 s
+fn fan_duct(right: &str, gpu: bool) -> Option<(f64, f64, f64)> {
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 40 x 4 maille 1 cm gravité 0
+bord gauche ouvert
+bord droite {right}
+bord haut mur
+bord bas mur
+ventilateur rect (0.1, 0) (0.12, 0.04) (2, 0) m/s pression 20 Pa
+mesurer toutes les 0.5 s : vx en (0.2, 0.015) comme \"u\", p en (0.085, 0.015) comme \"amont\", p en (0.135, 0.015) comme \"aval\", rho en (0.2, 0.015) comme \"rho\"
+simuler 2 s
+"
+    );
+    if gpu {
+        let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+        super::mp_gpu_tests::gpu_or_skip(&probe)?;
+    }
+    let mut r = Runner::new(proto(&text), Path::new("."), None, Some(gpu)).unwrap();
+    assert_eq!(r.gpu.is_some(), gpu, "{}", r.log.join("\n"));
+    run_to_end(&mut r);
+    let last = r.rows.last().unwrap();
+    let c = |name: &str| last[column(&r, name)];
+    Some((c("u (m/s)"), c("aval (Pa)") - c("amont (Pa)"), c("rho (kg/m³)")))
+}
+
+#[test]
+fn a_fan_sets_its_pressure_jump_on_its_curve_and_the_flow_follows_the_circuit() {
+    // ventilateur Δp = Δp₀ (1 − u/U), Δp₀ = 20 Pa, U = 2 m/s. Gaine ouverte aux deux bouts : l'air entre à la pression totale du
+    // dehors (sa pression y vaut 1 atm − ½ ρ u²) et sort à la pression du bord droit, p_b au-dessus de 1 atm ; le ventilateur
+    // fournit p_b + ½ ρ u², d'où le point de fonctionnement ½ ρ u² + Δp₀ u/U = Δp₀ − p_b : u = 1.804 m/s sans contre-pression,
+    // 0.946 contre +10 Pa, 2.595 avec −10 Pa (au-delà du débit libre : le saut devient négatif) ; aval fermé : débit nul, saut Δp₀.
+    // À 1e-4 près en vitesse, 0.01 Pa en saut, CPU et GPU (f32 : 0.02 Pa)
+    for gpu in [false, true] {
+        let what = if gpu { "GPU" } else { "CPU" };
+        for (right, back) in [("ouvert", 0.0), ("ouvert 101335 Pa", 10.0), ("ouvert 101315 Pa", -10.0), ("mur", f64::NAN)] {
+            let Some((u, jump, rho)) = fan_duct(right, gpu) else {
+                return;
+            };
+            let curve = 20.0 * (1.0 - u / 2.0);
+            let tol = if gpu { 0.02 } else { 0.01 };
+            eprintln!("{what}, bord droit {right} : u = {u:.5} m/s, saut {jump:.4} Pa (courbe {curve:.4})");
+            assert!((jump - curve).abs() < tol, "{what}, {right} : saut {jump} Pa pour {curve} sur la courbe");
+            if back.is_nan() {
+                assert!(u.abs() < 1e-4 && (jump - 20.0).abs() < tol, "{what}, aval fermé : u = {u}, saut {jump}");
+            } else {
+                let (a, b, c) = (0.5 * rho, 20.0 / 2.0, -(20.0 - back));
+                let want = (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a);
+                assert!((u / want - 1.0).abs() < 1e-4, "{what}, {right} : u = {u} m/s pour {want}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fan_reads_its_curve_and_bounds_the_step_by_its_rate() {
+    // taux σ = Δp₀ / (ρ L U) : 20 Pa sur 2 cm d'air à 2 m/s ; le pas est borné à 1/σ ; (0, 0) retire le ventilateur
+    let text = "départ scénario \"cuve vide\" grille 20 x 4 maille 1 cm\nventilateur rect (0.1, 0) (0.12, 0.04) (2, 0) m/s pression 20 Pa\n";
+    let (sim, _, _) = initial_state(&proto(text), Path::new(".")).unwrap();
+    let fans: Vec<f64> = sim.special.iter().filter_map(|s| if let Some(super::mp_cells::MpEffect::Fan { rate, .. }) = s { Some(*rate) } else { None }).collect();
+    // (masse volumique moyenne des mailles du ventilateur : l'air y est hydrostatique)
+    let rho = (0..4).map(|j| sim.rho_mix[sim.idx(10, j)] + sim.rho_mix[sim.idx(11, j)]).sum::<f64>() / 8.0;
+    let want = 20.0 / (rho * 0.02 * 2.0);
+    assert!(fans.len() == 8 && fans.iter().all(|r| (r / want - 1.0).abs() < 1e-12), "{fans:?} pour {want}");
+    assert!((sim.fan_dt_bound() * want - 1.0).abs() < 1e-12);
+    let (sim, _, _) = initial_state(&proto(&format!("{text}ventilateur partout (0, 0)\n")), Path::new(".")).unwrap();
+    assert!(sim.special.iter().all(|s| s.is_none()) && sim.fan_dt_bound() == f64::INFINITY);
+    for (bad, what) in [
+        ("ventilateur partout (2, 0) m/s", "il faut « ventilateur <zone> (vx, vy) pression <Δp₀> »"),
+        ("ventilateur partout (2, 0) m/s pression 0 Pa", "positif"),
+    ] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
 /// bassin de 1.2 m, 10 cm d'eau : (temps, eau au-dessus de 10 cm entre 0.3 et 0.4 m) après une bosse d'eau lâchée contre le bord gauche
 fn sponge_basin(sponge: &str, hump: bool) -> Vec<(f64, f64, f64)> {
     let text = format!(

@@ -992,6 +992,13 @@ impl MultiphaseGpu {
                     s[o_spy + c] = (rate * uy) as f32;
                     self.has_accel = true;
                 }
+                // ventilateur : taux compté négatif (force explicite, voir add_sponges)
+                if let Some(MpEffect::Fan { rate, ux, uy }) = sim.special[c] {
+                    s[o_spr + c] = -rate as f32;
+                    s[o_spx + c] = (-rate * ux) as f32;
+                    s[o_spy + c] = (-rate * uy) as f32;
+                    self.has_accel = true;
+                }
             } else {
                 if let Some(v) = sim.solid_surface[c] {
                     s[o_sson + c] = 1.0;
@@ -1024,6 +1031,7 @@ impl MultiphaseGpu {
                 Some(MpEffect::Valve) => ovl[c] = col(0xd0, 0x80, 0x30) + 1,
                 Some(MpEffect::Pump { .. }) => ovl[c] = col(0xff, 0xc0, 0x00) + 1,
                 Some(MpEffect::Sponge { .. }) => ovl[c] = col(0x30, 0xa0, 0x90) + 1,
+                Some(MpEffect::Fan { .. }) => ovl[c] = col(0x60, 0xc0, 0xff) + 1,
                 Some(MpEffect::CheckValve { .. }) => ovl[c] = col(0xa0, 0x60, 0xe0) + 1,
                 Some(MpEffect::Teleporter { dest, radius, .. }) => {
                     ovl[c] = col(0, 0, 0xff) + 1;
@@ -1408,7 +1416,7 @@ impl MultiphaseGpu {
         w[38] = f(sim.flame_resolution);
         w[39] = f(sim.chem_volume_limit);
         w[40] = f(sim.pressure_tol.max(1e-6));
-        w[41] = f(dt_cap);
+        w[41] = f(dt_cap.min(sim.fan_dt_bound()));
         w[42] = self.cond_budget as u32;
         w[43] = self.sp_budget as u32;
         w[44] = sim.reg.phases.iter().filter(|p| p.is_gas()).count() as u32;

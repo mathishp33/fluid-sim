@@ -150,6 +150,9 @@ détail dans les documents de conception et l'historique git.
 - Protocoles : mesure `front "fluide" [vers droite | gauche | haut | bas] [dans <zone>]` (2026-12-04) : point le plus avancé
   de la ligne α = ½ d'un fluide, interpolé dans la maille ; rupture de barrage de Martin & Moyce (1952) dans
   `experiences/martin_moyce.exp`, comparée à l'expérience dans MESURES.md.
+- Protocoles : `ventilateur <zone> (vx, vy) pression Δp₀` (2026-12-04) : saut de pression Δp₀ (1 − u/U) à travers la zone, le
+  débit s'ajuste au circuit (`MpEffect::Fan` : force explicite, exacte en régime établi, pas borné à 1/σ ; CPU et GPU) ;
+  `experiences/ventilateur.exp`.
 - Sauvegarde de l'ÉTAT COMPLET (`mp_state`) : exacte au bit près, versionnée ; « Géométrie seule » garde l'ancien format JSON.
 - Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
 - Fenêtre multiphasique : toutes les fonctionnalités de `main_window.rs` (cellules spéciales, solides chauffants / isothermes, bords

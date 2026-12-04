@@ -102,7 +102,7 @@ impl MultiphaseSim {
         let dx = self.dx;
         // corps à mouvement imposé : la vitesse de leur surface entre dans le CFL
         let umax = if self.has_moving_bodies() { self.max_speed().max(self.body_surface_speed()) } else { self.max_speed() };
-        let mut dt = self.dt_max.min(self.dt_chem).min(self.dt_phase).min(self.burn_dt_bound()).min(self.front_dt_bound());
+        let mut dt = self.dt_max.min(self.dt_chem).min(self.dt_phase).min(self.burn_dt_bound()).min(self.front_dt_bound()).min(self.fan_dt_bound());
         // chauffage au pinceau : au plus ~20 K par pas (dilatation thermique progressive des liquides, ébullition suivie pas à pas)
         let gap = self.heat_gap();
         if gap > 0.0 {

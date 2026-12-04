@@ -2077,6 +2077,26 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             push(proto, Action::Pump { zone, v }, ln);
         }
+        "ventilateur" => {
+            // ventilateur <zone> (vx, vy) pression Δp₀ : souffle dans le sens de (vx, vy), vitesse atteinte à débit libre (sans perte
+            // en aval) ; saut de pression Δp₀ à débit nul, Δp₀ (1 − u/|v|) entre les deux ; (0, 0) le retire
+            let zone = p.zone()?;
+            let v = p.vector(Dim::Speed, "la vitesse du ventilateur à débit libre")?;
+            let dp = if v == [0.0, 0.0] && p.done() {
+                0.0
+            } else {
+                if !p.eat_w("pression") {
+                    return p.err(format!("il faut « ventilateur <zone> (vx, vy) pression <Δp₀> »{}", p.here()));
+                }
+                let dp = p.quantity(Dim::Pressure, "le saut de pression à débit nul")?;
+                if !(dp > 0.0) {
+                    return p.err("le saut de pression d'un ventilateur à débit nul est positif");
+                }
+                dp
+            };
+            p.end()?;
+            push(proto, Action::Fan { zone, v, dp }, ln);
+        }
         "clapet" => {
             // clapet <zone> vers la droite | la gauche | le haut | le bas | (dx, dy) [seuil Δp] — clapet anti-retour ;
             // clapet <zone> retiré
@@ -2368,7 +2388,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         o => {
             return p.err(format!(
                 "commande « {o} » inconnue (départ, mesurer, simuler, remplir, température, solide, corps, effacer, chauffer, accélérer, vitesse, \
-                 allumer, puits, émetteur, grille, vanne, pompe, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, \
+                 allumer, puits, émetteur, grille, vanne, pompe, ventilateur, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, \
                  sauver image, images toutes les, vidéo, marque, pause, \
                  calcul, matériaux, balayage, toutes les, à, quand, réguler, chauffage, attendre, tant que … fin, répéter n fois … fin, si … sinon … fin, soit, \
                  vilebrequin, mécanisme, roue, pièce, zone \"nom\" = …, inclure, paramètre)"
