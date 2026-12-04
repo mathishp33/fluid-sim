@@ -167,7 +167,6 @@ EXPERIENCES.md (protocoles).
   une température ; une puissance connue sert aux essais de convection à flux imposé (Rayleigh–Bénard).
 - [M] Trémie : émetteur de grains à débit massique et à fraction choisie (sablier, charbon qui alimente un feu) ; l'émetteur
   remplit sa maille d'une seule phase, ce qui ne convient pas à une poudre (à vérifier).
-- [M] Évent intérieur : maille à pression imposée au milieu du domaine (cheminée, prise d'air), comme un bord ouvert.
 
 ### Fenêtre d'expérience
 - [M] Filmer depuis la fenêtre d'expérience : un bouton qui enregistre la vue affichée, sans écrire de ligne (les protocoles ont

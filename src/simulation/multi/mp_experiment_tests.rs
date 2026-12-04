@@ -3601,6 +3601,138 @@ fn a_fan_reads_its_curve_and_bounds_the_step_by_its_rate() {
     }
 }
 
+/// pressions des évents posés (maille, pression)
+fn vent_cells(sim: &MultiphaseSim) -> Vec<(usize, f64)> {
+    use super::mp_cells::MpEffect;
+    (0..sim.nx * sim.ny).filter_map(|c| if let Some(MpEffect::Vent { p }) = sim.special[c] { Some((c, p)) } else { None }).collect()
+}
+
+#[test]
+fn a_vent_takes_the_outside_pressure_at_its_height_or_its_own() {
+    // sans pression : celle du dehors à la hauteur de chaque maille, comme le long d'un bord ouvert (1 atm au haut du domaine,
+    // l'hydrostatique de l'air en dessous) — celle de l'air intérieur au repos ; avec p : p au centre de la maille la plus haute de
+    // la zone, l'hydrostatique de l'air en dessous ; « retiré » le retire
+    let base = "départ scénario \"cuve vide\" grille 10 x 20 maille 1 cm gravité 9.81\nbord haut mur\n";
+    let (sim, _, _) = initial_state(&proto(&format!("{base}évent rect (0, 0) (0.01, 0.2)\n")), Path::new(".")).unwrap();
+    let vents = vent_cells(&sim);
+    assert_eq!(vents.len(), 20);
+    let (rho, drho) = (sim.ambient_density(101325.0), sim.ambient_compressibility(101325.0));
+    for &(c, p) in &vents {
+        let y = (c / sim.nx) as f64 * 0.01 + 0.005;
+        assert_eq!(p, sim.open_face_pressure(101325.0, rho, drho, 0.005, y));
+        assert!((p - sim.p[c]).abs() < 1e-6, "à y = {y} : évent à {p} Pa, air intérieur à {} Pa", sim.p[c]);
+    }
+    let (sim, _, _) = initial_state(&proto(&format!("{base}évent rect (0, 0) (0.01, 0.2) 1 bar\n")), Path::new(".")).unwrap();
+    let vents = vent_cells(&sim);
+    let (top, bottom) = (vents.iter().find(|v| v.0 / sim.nx == 19).unwrap().1, vents.iter().find(|v| v.0 / sim.nx == 0).unwrap().1);
+    let want = 1e5 + sim.ambient_density(1e5) * 9.81 * 0.19;
+    // (2e-5 Pa de plus : la compressibilité de l'air, que la colonne prend au second ordre)
+    assert!(top == 1e5 && (bottom - want).abs() < 1e-4, "haut {top} Pa, bas {bottom} Pa pour {want}");
+    let (sim, _, _) = initial_state(&proto(&format!("{base}évent partout\névent rect (0, 0) (0.05, 0.2) retiré\n")), Path::new(".")).unwrap();
+    assert_eq!(vent_cells(&sim).len(), 100);
+    for (bad, what) in [("évent partout 0 Pa", "positive"), ("évent partout 3 m/s", "pression")] {
+        let e = parse_all(&format!("{base}{bad}\n")).unwrap_err();
+        assert!(e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
+/// déroulement d'un protocole sur CPU ou GPU (None : pas de GPU)
+fn vent_run(text: &str, gpu: bool) -> Option<Runner> {
+    if gpu {
+        let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+        super::mp_gpu_tests::gpu_or_skip(&probe)?;
+    }
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(gpu)).unwrap();
+    assert_eq!(r.gpu.is_some(), gpu, "{}", r.log.join("\n"));
+    run_to_end(&mut r);
+    Some(r)
+}
+
+#[test]
+fn vents_at_both_ends_of_a_duct_pass_the_flow_of_open_ends() {
+    // la gaine du ventilateur (Δp = 20 Pa (1 − u/2 m/s)), fermée aux deux bouts par des murs, avec un évent dans la colonne de
+    // mailles de chaque bout : comme avec deux bords ouverts, l'air entre à la pression totale du dehors, sa pression y vaut
+    // 1 atm − ½ ρ u², et sort à 1 atm, d'où ½ ρ u² + 10 u = 20 : u = 1.804 m/s. À 1e-3 près, la pression d'entrée à 1 %
+    // (l'advection de la quantité de mouvement ne touche pas les faces d'un évent : sinon 1.25 ½ ρ u² à l'entrée, u = 1.765)
+    let text = "départ scénario \"cuve vide\" grille 40 x 4 maille 1 cm gravité 0
+bord haut mur
+bord bas mur
+évent rect (0, 0) (0.01, 0.04)
+évent rect (0.39, 0) (0.4, 0.04)
+ventilateur rect (0.1, 0) (0.12, 0.04) (2, 0) m/s pression 20 Pa
+mesurer toutes les 0.5 s : vx en (0.2, 0.015) comme \"u\", p en (0.05, 0.015) comme \"entrée\", rho en (0.05, 0.015) comme \"rho\"
+simuler 2 s
+";
+    for gpu in [false, true] {
+        let what = if gpu { "GPU" } else { "CPU" };
+        let Some(r) = vent_run(text, gpu) else {
+            return;
+        };
+        let last = r.rows.last().unwrap();
+        let (u, p_in, rho) = (last[column(&r, "u (m/s)")], last[column(&r, "entrée (Pa)")] - 101325.0, last[column(&r, "rho (kg/m³)")]);
+        let want = (-10.0 + (100.0 + 4.0 * 0.5 * rho * 20.0f64).sqrt()) / rho;
+        eprintln!("{what} : u = {u:.5} m/s pour {want:.5}, pression d'entrée {p_in:.4} Pa pour {:.4}", -0.5 * rho * u * u);
+        assert!((u / want - 1.0).abs() < 1e-3, "{what} : u = {u} m/s pour {want}");
+        assert!((p_in / (-0.5 * rho * u * u) - 1.0).abs() < 0.01, "{what} : entrée à {p_in} Pa");
+    }
+}
+
+#[test]
+fn air_and_water_at_rest_stay_at_rest_under_vents_at_several_heights() {
+    // eau au fond d'une cuve fermée, évents dans l'air à trois hauteurs (bord gauche, coin du haut, au-dessus de l'eau) : à la
+    // pression du dehors à leur hauteur, ils ne font souffler aucun courant (CPU : moins de 1e-6 m/s ; GPU, f32 : le bruit des
+    // arrondis, 2e-4 m/s sans évent)
+    let text = "départ scénario \"cuve vide\" grille 20 x 40 maille 1 cm gravité 9.81
+bord haut mur
+remplir rect (0, 0) (0.2, 0.2) avec \"eau\"
+évent rect (0, 0.3) (0.01, 0.32)
+évent rect (0.15, 0.39) (0.2, 0.4)
+évent rect (0.08, 0.22) (0.12, 0.23)
+mesurer toutes les 0.5 s : max vitesse dans partout comme \"v\"
+simuler 1 s
+";
+    for gpu in [false, true] {
+        let Some(r) = vent_run(text, gpu) else {
+            return;
+        };
+        let v = r.rows.iter().map(|row| row[column(&r, "v (m/s)")]).fold(0.0, f64::max);
+        let tol = if gpu { 1e-3 } else { 1e-6 };
+        eprintln!("{} : vitesse max {v:.3e} m/s", if gpu { "GPU" } else { "CPU" });
+        assert!(v < tol, "vitesse max {v} m/s");
+    }
+}
+
+#[test]
+fn a_chimney_draws_as_much_as_its_draft() {
+    // colonne de 12 × 60 cm fermée, évents en bas (prise d'air) et en haut (sortie), air chauffé à 400 K dans le bas : le tirage,
+    // g ∫ (ρ_a − ρ) dz entre les deux évents, paie la pression dynamique de l'entrée, ½ ρ_a u_e², et l'accélération de l'air
+    // qui se dilate en chauffant, ρ_a u_e (u_s − u_e) (l'air chaud sort en jet, sa pression d'arrivée perdue). Établi après 3 s :
+    // 0.6217 Pa de tirage pour 0.6197 Pa ; bilan à 1 % près, CPU et GPU
+    let text = "départ scénario \"cuve vide\" grille 12 x 60 maille 1 cm gravité 9.81
+bord haut mur
+évent rect (0, 0) (0.12, 0.01)
+évent rect (0, 0.59) (0.12, 0.6)
+chauffer rect (0, 0.02) (0.12, 0.12) à 400 K
+mesurer toutes les 0.5 s : masse \"air\" dans rect (0, 0.01) (0.12, 0.59) comme \"M\", débit à travers ligne (0, 0.01) (0.12, 0.01) comme \"Qe\", débit à travers ligne (0, 0.59) (0.12, 0.59) comme \"Qs\"
+simuler 3.5 s
+";
+    for gpu in [false, true] {
+        let Some(r) = vent_run(text, gpu) else {
+            return;
+        };
+        let (m, qe, qs) = (column(&r, "M (kg/m)"), column(&r, "Qe (m²/s)"), column(&r, "Qs (m²/s)"));
+        // masse volumique ambiante : celle de la colonne au départ, au repos
+        let rho_a = r.rows[0][m] / (0.12 * 0.58);
+        let last = r.rows.last().unwrap();
+        let draft = 9.81 * (rho_a * 0.58 - last[m] / 0.12);
+        let (ue, us) = (last[qe] / 0.12, last[qs] / 0.12);
+        let paid = 0.5 * rho_a * ue * ue + rho_a * ue * (us - ue);
+        eprintln!("{} : tirage {draft:.4} Pa, u entrée {ue:.4} m/s, sortie {us:.4} m/s : {paid:.4} Pa", if gpu { "GPU" } else { "CPU" });
+        assert!(ue > 0.8 && us > ue, "pas de tirage : {ue} m/s, {us} m/s");
+        assert!((paid / draft - 1.0).abs() < 0.01, "tirage {draft} Pa, payé {paid} Pa");
+    }
+}
+
 /// bassin de 1.2 m, 10 cm d'eau : (temps, eau au-dessus de 10 cm entre 0.3 et 0.4 m) après une bosse d'eau lâchée contre le bord gauche
 fn sponge_basin(sponge: &str, hump: bool) -> Vec<(f64, f64, f64)> {
     let text = format!(

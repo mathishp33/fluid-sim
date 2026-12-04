@@ -333,7 +333,8 @@ impl MultiphaseGpu {
 
         // ---------------------------------------------------------------- disposition de S
         let mut sl = Layout::default();
-        for name in ["solid", "pin_kind", "pin_phase", "pin_temp", "pin_tp", "grl_d", "grl_e"] {
+        // (évents : 1, pression relative à P0)
+        for name in ["solid", "pin_kind", "pin_phase", "pin_temp", "pin_tp", "grl_d", "grl_e", "vent_on", "vent_p"] {
             sl.add(name, n);
         }
         sl.add("pfu_on", nfu);
@@ -957,6 +958,7 @@ impl MultiphaseGpu {
         let (o_solid, o_pk, o_pp, o_pt, o_ptp) = (o("solid"), o("pin_kind"), o("pin_phase"), o("pin_temp"), o("pin_tp"));
         let (o_acc_on, o_ax, o_ay, o_thk, o_thv, o_ht, o_ovl) = (o("acc_on"), o("acc_x"), o("acc_y"), o("th_kind"), o("th_val"), o("heat_t"), o("ovl"));
         let (o_grd, o_gre) = (o("grl_d"), o("grl_e"));
+        let (o_von, o_vp) = (o("vent_on"), o("vent_p"));
         let (o_spr, o_spx, o_spy) = (o("sp_r"), o("sp_x"), o("sp_y"));
         let (o_sson, o_ssx, o_ssy) = (o("ss_on"), o("ss_x"), o("ss_y"));
         self.has_accel = false;
@@ -968,6 +970,10 @@ impl MultiphaseGpu {
             if let Some(MpEffect::Grille { hole, open }) = sim.special[c] {
                 s[o_grd + c] = hole.max(1e-5) as f32;
                 s[o_gre + c] = open as f32;
+            }
+            if let (Some(MpEffect::Vent { p }), false) = (sim.special[c], sim.is_solid(c)) {
+                s[o_von + c] = 1.0;
+                s[o_vp + c] = (p - P0) as f32;
             }
             if let Some(pi) = pin[c] {
                 s[o_pk + c] = pi.kind as f32;
@@ -1032,6 +1038,7 @@ impl MultiphaseGpu {
                 Some(MpEffect::Pump { .. }) => ovl[c] = col(0xff, 0xc0, 0x00) + 1,
                 Some(MpEffect::Sponge { .. }) => ovl[c] = col(0x30, 0xa0, 0x90) + 1,
                 Some(MpEffect::Fan { .. }) => ovl[c] = col(0x60, 0xc0, 0xff) + 1,
+                Some(MpEffect::Vent { .. }) => ovl[c] = col(0xff, 0xff, 0xff) + 1,
                 Some(MpEffect::CheckValve { .. }) => ovl[c] = col(0xa0, 0x60, 0xe0) + 1,
                 Some(MpEffect::Teleporter { dest, radius, .. }) => {
                     ovl[c] = col(0, 0, 0xff) + 1;

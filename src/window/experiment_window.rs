@@ -201,6 +201,8 @@ CONDITIONS INITIALES ET ACTIONS (instantanées)
   vanne <zone> fermée | ouverte [0.4 | 40 %]   (vanne à guillotine : la part ouverte depuis la gauche ou le bas du plus grand côté)
   pompe <zone> (0.5, 0) m/s   (débit volumique fixé à travers la zone ; en aval fermé, compresseur ; (0, 0) la retire)
   ventilateur <zone> (2, 0) m/s pression 20 Pa   (saut de pression 20 Pa à débit nul, nul à 2 m/s : le débit s'ajuste au circuit)
+  évent <zone> [p]   (maille ouverte sur le dehors au milieu du domaine, comme un bord ouvert ; sans p, à la pression du dehors
+        à sa hauteur) · évent <zone> retiré
   clapet <zone> vers la droite|la gauche|le haut|le bas|(dx, dy) [seuil 500 Pa]   (anti-retour : ne laisse passer que dans ce sens ;
         s'ouvre quand l'amont dépasse l'aval du seuil, se referme quand l'écoulement s'inverse ; côtés fermés) · clapet <zone> retiré
   chauffage <zone> 2e5 W/m³   (puissance des mailles solides de la zone, leur température gardée : l'actionneur d'un régulateur)
@@ -803,6 +805,7 @@ impl ExperimentWindow {
                     ("éponge", "éponge rect (0.8, 0) (1, 0.3) temps 0.1 s"),
                     ("clapet", "clapet rect (0.1, 0) (0.11, 0.1) vers la droite seuil 500 Pa"),
                     ("ventilateur", "ventilateur rect (0.1, 0) (0.12, 0.1) (2, 0) m/s pression 20 Pa"),
+                    ("évent", "évent rect (0.2, 0.3) (0.22, 0.32)"),
                     ("réguler", "réguler p en (0.15, 0.1) à 110 kPa par u gain 2e-4 intégrale 0.2 s entre -1 et 1 : pompe rect (0.05, 0.1) (0.06, 0.12) ({u}, 0) m/s"),
                     ("sauver état", "sauver état \"etat\""),
                     ("sauver image", "sauver image \"image\" température"),

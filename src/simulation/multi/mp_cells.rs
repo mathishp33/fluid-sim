@@ -64,11 +64,16 @@ pub enum MpEffect {
     /// la zone est exactement ρ σ L (|v| − u) (`fan_rate`, mp_experiment.rs), quel que soit le pas ; le pas est borné à 1/σ
     /// (`fan_dt_bound`). La composante transverse est ramenée à 0 au même taux (un redresseur).
     Fan { rate: f64, ux: f64, uy: f64 },
+    /// évent intérieur : maille ouverte sur le dehors au milieu du domaine, comme un bord ouvert — épinglée (réservoir) : remplie de
+    /// fluide ambiant à la température ambiante à chaque remise à zéro, à la pression `p` (Pa, absolue) ; le fluide qui en SORT
+    /// vers le domaine y a cette pression pour pression totale (statique p − ½ ρ w², w sa vitesse de sortie au début du pas,
+    /// `vent_pressure`), celui qui y entre disparaît (compté dans les bilans de bord). Ses faces restent libres.
+    Vent { p: f64 },
 }
 
 impl MpEffect {
-    pub const KINDS: [&'static str; 10] =
-        ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur"];
+    pub const KINDS: [&'static str; 11] =
+        ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur", "Évent"];
     pub fn kind_name(&self) -> &'static str {
         match self {
             MpEffect::Sink { .. } => "Puits",
@@ -81,6 +86,7 @@ impl MpEffect {
             MpEffect::Sponge { .. } => "Éponge",
             MpEffect::CheckValve { .. } => "Clapet",
             MpEffect::Fan { .. } => "Ventilateur",
+            MpEffect::Vent { .. } => "Évent",
         }
     }
     /// clapet anti-retour vers (dx, dy) (signes des composantes ; (0, 0) : aucun) au seuil d'ouverture `crack` (Pa)
@@ -322,6 +328,10 @@ impl MultiphaseSim {
                 }
                 // grille : faces fermées au mélange (le fluide passe par percolation, les grains ne passent pas)
                 Some(MpEffect::Grille { .. }) => fx.fix_faces(i, j, 0.0),
+                // évent : réservoir de fluide ambiant à sa pression, faces libres
+                Some(MpEffect::Vent { .. }) => {
+                    pin[c] = Some(PinInfo { kind: 2, phase: self.ambient_phase, temp: self.t_ambient, tp_dest: None });
+                }
                 // maille fermée d'une vanne : faces fermées, fluide gardé (ni épinglée, ni vidée)
                 Some(MpEffect::Valve) => fx.fix_faces(i, j, 0.0),
                 // pompe : vitesse imposée sur ses faces (fluide gardé, il la traverse)
@@ -561,6 +571,9 @@ impl MultiphaseSim {
         let a2 = self.dx * self.dx;
         for c in 0..self.nx * self.ny {
             let Some(pin) = self.pin[c] else { continue };
+            if let Some(MpEffect::Vent { p }) = self.special[c] {
+                self.p[c] = self.vent_pressure(c, p);
+            }
             let before: Vec<f64> = (0..np).map(|k| self.mass[k][c]).collect();
             match (pin.kind, pin.tp_dest.and_then(|k| self.tp_mix.get(&k))) {
                 (2, Some((alpha, t))) => {
@@ -572,6 +585,48 @@ impl MultiphaseSim {
             }
             for k in 0..np {
                 self.boundary_flux[k] += (self.mass[k][c] - before[k]) * a2;
+            }
+        }
+    }
+
+    /// Pression d'un évent de pression `p` (maille c) : p − ½ ρ w², ρ celle du fluide ambiant, w la plus grande vitesse à laquelle
+    /// le fluide SORT de la maille par l'une de ses faces (0 s'il y entre partout) — comme au bord ouvert, le fluide du dehors qui
+    /// entre dans le domaine a pour pression TOTALE celle du dehors (sans quoi un filet rapide recevrait plus d'énergie que ses
+    /// voisins et s'emballerait).
+    pub(crate) fn vent_pressure(&self, c: usize, p: f64) -> f64 {
+        let (i, j) = (c % self.nx, c / self.nx);
+        let w = [self.u[self.uidx(i + 1, j)], -self.u[self.uidx(i, j)], self.v[self.vidx(i, j + 1)], -self.v[self.vidx(i, j)]]
+            .into_iter()
+            .fold(0.0f64, f64::max);
+        p - 0.5 * self.ambient_density(p) * w * w
+    }
+
+    /// Faces entre un évent et une maille fluide qui n'en est pas un : comme celles d'un bord ouvert, l'advection de la quantité de
+    /// mouvement ne les touche pas (elle verrait le fluide partir du repos dans la maille de l'évent, et compterait une perte de
+    /// plus, 1.25 ½ ρ u² en tout au lieu de ½ ρ u² dans une gaine) : leur vitesse avant les forces reste celle du début du pas,
+    /// `self.u`, `self.v`. La perte de Bernoulli de l'entrée est dans la pression de l'évent (`vent_pressure`).
+    pub(crate) fn keep_vent_faces(&self, us: &mut [f64], vs: &mut [f64]) {
+        let vent = |c: usize| matches!(self.special[c], Some(MpEffect::Vent { .. })) && !self.is_solid(c);
+        if !(0..self.nx * self.ny).any(vent) {
+            return;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        for j in 0..ny {
+            for i in 1..nx {
+                let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
+                if vent(a) != vent(b) && !self.is_solid(a) && !self.is_solid(b) {
+                    let f = self.uidx(i, j);
+                    us[f] = self.u[f];
+                }
+            }
+        }
+        for j in 1..ny {
+            for i in 0..nx {
+                let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
+                if vent(a) != vent(b) && !self.is_solid(a) && !self.is_solid(b) {
+                    let f = self.vidx(i, j);
+                    vs[f] = self.v[f];
+                }
             }
         }
     }

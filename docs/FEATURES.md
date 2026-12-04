@@ -153,6 +153,10 @@ détail dans les documents de conception et l'historique git.
 - Protocoles : `ventilateur <zone> (vx, vy) pression Δp₀` (2026-12-04) : saut de pression Δp₀ (1 − u/U) à travers la zone, le
   débit s'ajuste au circuit (`MpEffect::Fan` : force explicite, exacte en régime établi, pas borné à 1/σ ; CPU et GPU) ;
   `experiences/ventilateur.exp`.
+- Protocoles : `évent <zone> [p]` (2026-12-04) : mailles ouvertes sur le dehors au milieu du domaine, comme un bord ouvert
+  (cheminée, prise d'air) ; à la pression du dehors à leur hauteur par défaut (`MpEffect::Vent` : mailles épinglées au fluide
+  ambiant, pression totale du dehors pour le fluide qui en sort, faces hors de l'advection ; CPU et GPU) ;
+  `experiences/cheminee.exp` (tirage d'une cheminée, égal à la perte d'entrée plus l'accélération à 0.4 % près).
 - Sauvegarde de l'ÉTAT COMPLET (`mp_state`) : exacte au bit près, versionnée ; « Géométrie seule » garde l'ancien format JSON.
 - Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
 - Fenêtre multiphasique : toutes les fonctionnalités de `main_window.rs` (cellules spéciales, solides chauffants / isothermes, bords

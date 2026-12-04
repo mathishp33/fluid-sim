@@ -8,7 +8,7 @@
 
 use super::mp_experiment::{
     norm, Action, BodyMotion, BodyQty, BodySpec, BoundarySpec, Calc, Clause, Cmp, CrankQty, CrankSpec, FieldQty, FieldSource, Includes, LetValue, Logic, Measure,
-    MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold, VideoSpec, WheelOn, WheelSpec, Who,
+    MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold, VentPressure, VideoSpec, WheelOn, WheelSpec, Who,
     Zone,
 };
 use std::path::Path;
@@ -2097,6 +2097,23 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             push(proto, Action::Fan { zone, v, dp }, ln);
         }
+        "event" => {
+            // évent <zone> [p] : maille ouverte sur le dehors, à la pression du dehors à sa hauteur (comme un bord ouvert), ou à la
+            // pression p au centre de sa maille la plus haute ; « évent <zone> retiré » le retire
+            let zone = p.zone()?;
+            let pv = if p.eat_w("retire") {
+                VentPressure::Removed
+            } else if p.done() {
+                VentPressure::Outside
+            } else {
+                VentPressure::At(p.quantity(Dim::Pressure, "la pression de l'évent")?)
+            };
+            if matches!(pv, VentPressure::At(x) if !(x > 0.0)) {
+                return p.err("la pression d'un évent est positive (pression absolue : 101325 Pa, 1 atm)");
+            }
+            p.end()?;
+            push(proto, Action::Vent { zone, p: pv }, ln);
+        }
         "clapet" => {
             // clapet <zone> vers la droite | la gauche | le haut | le bas | (dx, dy) [seuil Δp] — clapet anti-retour ;
             // clapet <zone> retiré
@@ -2388,7 +2405,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         o => {
             return p.err(format!(
                 "commande « {o} » inconnue (départ, mesurer, simuler, remplir, température, solide, corps, effacer, chauffer, accélérer, vitesse, \
-                 allumer, puits, émetteur, grille, vanne, pompe, ventilateur, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, \
+                 allumer, puits, émetteur, grille, vanne, pompe, ventilateur, évent, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, \
                  sauver image, images toutes les, vidéo, marque, pause, \
                  calcul, matériaux, balayage, toutes les, à, quand, réguler, chauffage, attendre, tant que … fin, répéter n fois … fin, si … sinon … fin, soit, \
                  vilebrequin, mécanisme, roue, pièce, zone \"nom\" = …, inclure, paramètre)"

@@ -661,6 +661,8 @@ pub enum Action {
     /// ventilateur : saut de pression Δp₀ (1 − u/|v|) à travers la zone dans le sens de `v` (vitesse à débit libre), `dp` = Δp₀ à
     /// débit nul (`fan_rate`, `MpEffect::Fan`) ; `v` = (0, 0) le retire
     Fan { zone: Zone, v: [f64; 2], dp: f64 },
+    /// évent intérieur (`MpEffect::Vent`) sur les mailles fluides de la zone, à la pression `p` (`vent_pressures`)
+    Vent { zone: Zone, p: VentPressure },
     /// clapet anti-retour sur les mailles fluides de la zone : l'écoulement n'y passe que vers `dir` (signes de ses composantes) ; il
     /// s'ouvre quand la pression d'amont dépasse celle d'aval de `crack` Pa, se referme quand l'écoulement s'inverse ; `dir` = (0, 0)
     /// le retire
@@ -749,6 +751,7 @@ impl Action {
             | Action::Valve { zone, .. }
             | Action::Pump { zone, .. }
             | Action::Fan { zone, .. }
+            | Action::Vent { zone, .. }
             | Action::CheckValve { zone, .. }
             | Action::HeatPower { zone, .. }
             | Action::Sponge { zone, .. }
@@ -761,6 +764,17 @@ impl Action {
             _ => None,
         }
     }
+}
+
+/// Pression d'un évent (`évent <zone> [p | retiré]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VentPressure {
+    /// celle du dehors à la hauteur de chaque maille, comme le long d'un bord ouvert (`open_face_pressure`)
+    Outside,
+    /// `p` (Pa) au centre de la maille la plus haute de la zone, l'hydrostatique du fluide ambiant en dessous
+    At(f64),
+    /// l'évent retiré
+    Removed,
 }
 
 /// Vidéo d'un protocole : `vidéo "nom" <dt> [affichage] [zones] [cellules]`.
@@ -1718,6 +1732,20 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             sim.refresh();
             Ok(cs.len())
         }
+        Action::Vent { zone, p } => {
+            // mailles fluides sans autre effet ; un évent déjà posé est remplacé, `retiré` le retire
+            let cs: Vec<usize> = cells(sim, zone)
+                .into_iter()
+                .map(|(i, j)| sim.idx(i, j))
+                .filter(|&c| !sim.is_solid(c) && matches!(sim.special[c], None | Some(MpEffect::Vent { .. })))
+                .collect();
+            let ps = vent_pressures(sim, &cs, *p);
+            for (k, &c) in cs.iter().enumerate() {
+                sim.special[c] = ps.as_ref().map(|ps| MpEffect::Vent { p: ps[k] });
+            }
+            sim.refresh();
+            Ok(cs.len())
+        }
         Action::CheckValve { zone, dir, crack } => {
             // mailles fluides sans autre effet ; un clapet déjà posé est remplacé, le sens (0, 0) le retire
             let eff = MpEffect::check_valve(*dir, *crack);
@@ -1939,6 +1967,36 @@ fn add_wheel(sim: &mut MultiphaseSim, s: &WheelSpec) -> Result<usize, String> {
 
 fn no_mechanism(name: &str) -> String {
     format!("aucun mécanisme ne s'appelle « {name} » : il faut d'abord sa ligne « mécanisme \"{name}\" » (ou « vilebrequin … nom \"{name}\" »)")
+}
+
+/// Pressions des mailles `cs` d'un évent de pression `p` : `p` au centre de la plus haute (au sens de la pesanteur), la pression
+/// hydrostatique du fluide ambiant en dessous, comme le long d'un bord ouvert — un évent haut de plusieurs mailles est à
+/// l'équilibre avec l'air au repos qui l'entoure.
+pub(crate) fn vent_pressures(sim: &MultiphaseSim, cs: &[usize], p: VentPressure) -> Option<Vec<f64>> {
+    let (nx, dx, g) = (sim.nx, sim.dx, sim.gravity);
+    let p = match p {
+        VentPressure::Removed => return None,
+        VentPressure::Outside => {
+            // la pression du dehors : celle du premier bord ouvert (1 atm sans bord ouvert) au point le plus haut du domaine
+            let po = sim.bc.iter().find_map(|b| if let Bc::Open { p } = b { Some(*p) } else { None }).unwrap_or(101325.0);
+            let (rho, drho) = (sim.ambient_density(po), sim.ambient_compressibility(po));
+            let at = |c: usize| ((c % nx) as f64 + 0.5) * dx;
+            let up = |c: usize| ((c / nx) as f64 + 0.5) * dx;
+            return Some(cs.iter().map(|&c| sim.open_face_pressure(po, rho, drho, at(c), up(c))).collect());
+        }
+        VentPressure::At(p) => p,
+    };
+    // potentiel de pesanteur par unité de masse, au signe près : g · x, le plus petit au point le plus haut
+    let phi = |c: usize| g[0] * ((c % nx) as f64 + 0.5) * dx + g[1] * ((c / nx) as f64 + 0.5) * dx;
+    let top = cs.iter().map(|&c| phi(c)).fold(f64::INFINITY, f64::min);
+    let (rho, drho) = (sim.ambient_density(p), sim.ambient_compressibility(p));
+    cs.iter()
+        .map(|&c| {
+            let h = phi(c) - top;
+            p + rho * h * (1.0 + 0.5 * drho * h)
+        })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 /// Taux σ (1/s) qui fait d'une zone `cs` un ventilateur (`MpEffect::Fan`) de vitesse à débit libre `v` et de saut de pression `dp`
@@ -4623,6 +4681,11 @@ fn describe(a: &Action) -> String {
         Action::Fan { zone, v, dp } => match *v == [0.0, 0.0] {
             true => format!("ventilateur {} retiré", zone.label()),
             false => format!("ventilateur {} vers {} m/s, {} Pa à débit nul", zone.label(), fmt_point(*v), fmt_num(*dp)),
+        },
+        Action::Vent { zone, p } => match p {
+            VentPressure::Outside => format!("évent {}", zone.label()),
+            VentPressure::At(p) => format!("évent {} à {} Pa", zone.label(), fmt_num(*p)),
+            VentPressure::Removed => format!("évent {} retiré", zone.label()),
         },
         Action::CheckValve { zone, dir, crack } => match MpEffect::check_valve(*dir, *crack) {
             None => format!("clapet {} retiré", zone.label()),

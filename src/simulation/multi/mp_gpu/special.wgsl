@@ -93,6 +93,15 @@ fn k_pin_reset(@builtin(global_invocation_id) g: vec3<u32>) {
     if (kind < 0.5) { return; }
     var before: array<f32, NPMAX>;
     for (var k = 0u; k < P.np; k++) { before[k] = mass(k, c); }
+    // évent : pression p − ½ ρ w², w la plus grande vitesse de sortie de ses faces (miroir de vent_pressure)
+    if (S[O_vent_on + c] > 0.5) {
+        let i = c % P.nx; let j = c / P.nx;
+        let w = max(max(max(S[O_U + uidx(i + 1u, j)], -S[O_U + uidx(i, j)]), max(S[O_V + vidx(i, j + 1u)], -S[O_V + vidx(i, j)])), 0.0);
+        let pv = S[O_vent_p + c];
+        var rho = 0.0;
+        for (var k = 0u; k < P.np; k++) { rho += amb_alpha(k) * rho_k(k, pv, P.t_amb); }
+        S[O_prel + c] = pv - 0.5 * rho * w * w;
+    }
     let slot = i32(S[O_pin_tp + c]);
     var done = false;
     if (kind > 1.5 && slot >= 0) {

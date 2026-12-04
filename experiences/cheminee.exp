@@ -1,0 +1,19 @@
+# Tirage d'une cheminée : colonne d'air de 12 × 60 cm fermée de murs, une prise d'air en bas et une sortie en haut, deux évents à la
+# pression du dehors à leur hauteur (comme deux bords ouverts). L'air chauffé à 400 K dans le bas monte et sort ; le tirage,
+# g ∫ (ρ_a − ρ) dz = 0.62 Pa, paie la pression dynamique de l'entrée et l'accélération de l'air qui se dilate en chauffant : établi
+# en 2 s, l'air entre à 0.92 m/s. À 3 s, la sortie est bouchée (évent retiré) : le débit tombe à zéro, l'air chaud reste en haut.
+#   fluid-sim experience experiences/cheminee.exp
+
+départ scénario "cuve vide" grille 12 x 60 maille 1 cm gravité 9.81
+bord haut mur
+
+évent rect (0, 0) (0.12, 0.01)
+évent rect (0, 0.59) (0.12, 0.6)
+chauffer rect (0, 0.02) (0.12, 0.12) à 400 K
+
+mesurer toutes les 50 ms : débit à travers ligne (0, 0.3) (0.12, 0.3) comme "débit", moyenne T dans rect (0, 0.12) (0.12, 0.59) comme "T colonne", p en (0.06, 0.015) comme "prise d'air"
+
+vidéo "tirage" 40 ms température zones
+simuler 3 s
+évent rect (0, 0.59) (0.12, 0.6) retiré
+simuler 2 s

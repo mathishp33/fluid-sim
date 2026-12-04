@@ -425,6 +425,7 @@ impl MultiphaseSim {
                 }
                 None => self.advect_momentum(),
             };
+            self.keep_vent_faces(&mut ua, &mut va);
             for (a, f) in ua.iter_mut().zip(&fx) { *a += *f; }
             for (a, f) in va.iter_mut().zip(&fy) { *a += *f; }
             us = ua;
@@ -441,6 +442,7 @@ impl MultiphaseSim {
                 }
                 None => self.advect_velocity(dt),
             };
+            self.keep_vent_faces(&mut a, &mut b);
             lap(&mut prof, P_ADVECT_MOM);
             self.add_forces(dt, &mut a, &mut b);
             lap(&mut prof, P_FORCES);

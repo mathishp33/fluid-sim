@@ -885,7 +885,8 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
         var out = S[O_U + f];
         if (i >= 1u && i < P.nx) {
             let a = cidx(i - 1u, j); let b = cidx(i, j);
-            if (!is_solid(a) && !is_solid(b)) {
+            // (face entre un évent et une maille qui n'en est pas un : pas d'advection, comme au bord ouvert ; miroir de keep_vent_faces)
+            if (!is_solid(a) && !is_solid(b) && abs(S[O_vent_on + a] - S[O_vent_on + b]) < 0.5) {
                 let ii = i32(i); let jj = i32(j);
                 let rho_old = 0.5 * (S[O_mtot_old + a] + S[O_mtot_old + b]);
                 let rho_new = 0.5 * (mnew(a) + mnew(b));
@@ -910,7 +911,7 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
         var out = S[O_V + f];
         if (j >= 1u && j < P.ny) {
             let a = cidx(i, j - 1u); let b = cidx(i, j);
-            if (!is_solid(a) && !is_solid(b)) {
+            if (!is_solid(a) && !is_solid(b) && abs(S[O_vent_on + a] - S[O_vent_on + b]) < 0.5) {
                 let ii = i32(i); let jj = i32(j);
                 let rho_old = 0.5 * (S[O_mtot_old + a] + S[O_mtot_old + b]);
                 let rho_new = 0.5 * (mnew(a) + mnew(b));
