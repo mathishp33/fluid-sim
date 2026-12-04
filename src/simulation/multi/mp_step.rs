@@ -397,6 +397,8 @@ impl MultiphaseSim {
         // réduit à A V au bord, ne se transporte pas comme une vitesse : un disque qui avance avec le courant laissait le fluide qui le
         // borde à 0.8 V (frottement et pression parasites). Le débit se déduit ensuite de w avec la position des corps après leur pas.
         let mixture = if self.has_moving_bodies() { Some(self.mixture_velocity()) } else { None };
+        // corps : glissement que garde le fluide des faces surtout ouvertes à leur bord (`cut_face_slip`), relevé au début du pas
+        let slip = self.cut_face_slip();
         // débit du fluide collé aux corps en mouvement (position du début du pas) : le transport des masses ne voit que le débit relatif
         // (voir `body_attached_flux`)
         let attached = self.body_attached_flux();
@@ -459,6 +461,11 @@ impl MultiphaseSim {
             self.mixture_to_flux(&mut cu, &mut cv);
             self.u = cu;
             self.v = cv;
+        }
+        // (la part fluide des faces surtout ouvertes garde son glissement : `cut_face_slip`)
+        if let Some((su, sv)) = &slip {
+            us.iter_mut().zip(su).for_each(|(x, s)| *x += *s);
+            vs.iter_mut().zip(sv).for_each(|(x, s)| *x += *s);
         }
         // percolation : le fluide traverse les lits tassés et les grilles avec les flux de Darcy de la dernière projection
         self.percolate(dt);

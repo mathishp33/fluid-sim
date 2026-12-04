@@ -2338,13 +2338,14 @@ simuler 1 ms
 fn a_spark_in_the_compressed_charge_drives_the_crank() {
     // temps moteur : mélange hydrogène–air dans le cylindre, vilebrequin libre lancé au point mort bas, compression (≈ 9 atm),
     // étincelle à 355° (un noyau de 4 mm : `allumer` remplace sa charge par des gaz brûlés, un gros noyau la gaspille) ; la
-    // combustion fait monter la pression bien au-dessus de la compression, et la détente relance le vilebrequin
+    // combustion fait monter la pression bien au-dessus de la compression, et la détente relance le vilebrequin. Pression relevée
+    // toutes les 0.25 ms : le pic, bref, peut tomber entre deux relevés à 1 ms (2.24 MPa relevés au lieu de 2.38, même calcul)
     let text = "départ scénario \"Explosion confinée (hydrogène–air)\" grille 30 x 40 maille 5 mm
 remplir partout avec \"air sec (O2 + N2)\" à 20 °C
 vilebrequin (0.075, 0.05) rayon 2 cm bielle 6 cm \"acier\" alésage 4 cm piston 1 cm cylindre chambre 1 cm angle 180 libre rotation 600 tr/min inertie 0.5
 remplir rect (0.055, 0.1) (0.095, 0.15) avec \"hydrogène–air stœchiométrique\" à 20 °C
 quand vilebrequin 1 angle > 355 : allumer disque (0.075, 0.145) rayon 4 mm
-mesurer toutes les 1 ms : p en (0.075, 0.145) comme \"chambre\", vilebrequin 1 rotation, vilebrequin 1 angle
+mesurer toutes les 0.25 ms : p en (0.075, 0.145) comme \"chambre\", vilebrequin 1 rotation, vilebrequin 1 angle
 attendre que vilebrequin 1 angle > 60 et vilebrequin 1 angle < 180 au plus 0.15 s
 ";
     let mut r = Runner::new(proto(text), Path::new("."), None, Some(false)).unwrap();

@@ -1323,6 +1323,52 @@ impl super::multiphase::MultiphaseSim {
         Some((eu, ev))
     }
 
+    /// Glissement que garde le fluide des faces au moins à moitié ouvertes au bord des corps, (1 − A) (u/A − V_corps) (u : débit du
+    /// début du pas, A : ouverture, V_corps : vitesse normale du corps, 0 s'il est fixe), à ajouter au débit prédit ; None sans corps.
+    /// La projection donne au fluide d'une face partiellement couverte la vitesse du mélange transporté, A (w* − dt ∇p/ρ)
+    /// (`face_velocities`) : sans cet ajout, sa part fluide perd à chaque pas la part 1 − A de son glissement par rapport au corps.
+    /// * Face surtout couverte (A < ½) : c'est voulu, le non-glissement étalé sur une maille. Son fluide est une lame contre la paroi,
+    ///   qui suit le corps ; ses mailles, surtout couvertes, sont petites, et un fluide qui y glisse les vidait ou les débordait (canal
+    ///   autour d'un disque fixe : fermeture à 8 % ; disque qui suit le courant : forces parasites jusqu'à 1000 ½ρU²d).
+    /// * Face surtout ouverte : elle garde son glissement d'un pas à l'autre (la viscosité du mélange le freine à son rythme). Sans
+    ///   cela, le fluide qui la traversait suivait peu à peu le corps, quels que soient le pas et la viscosité, et le corps paraissait
+    ///   grossir d'une demi-maille : masse ajoutée d'un disque lâché dans l'eau 0.91 au premier pas, 1.15 au 40e (SOLID.md § 8).
+    /// Le bord effectif du fluide passe ainsi au milieu des faces coupées, là où passe le bord du corps : C_a 0.98 (1.01 à 20 mailles
+    /// par diamètre), stable d'un pas à l'autre.
+    pub(crate) fn cut_face_slip(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        if !self.has_bodies() || self.body_frac.len() != self.nx * self.ny {
+            return None;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        let (bu, bv) = (&self.body_vel_u, &self.body_vel_v);
+        // (corps fixes : pas de vitesses de face, 0)
+        let vel = |b: &Vec<f64>, f: usize| b.get(f).copied().unwrap_or(0.0);
+        let mut su = vec![0.0; self.u.len()];
+        let mut sv = vec![0.0; self.v.len()];
+        let mut any = false;
+        for j in 0..ny {
+            for i in 1..nx {
+                let a = self.u_open(i, j);
+                if (0.5..1.0).contains(&a) && !self.is_solid(j * nx + i - 1) && !self.is_solid(j * nx + i) {
+                    let f = j * (nx + 1) + i;
+                    su[f] = (1.0 - a) * (self.u[f] / a - vel(bu, f));
+                    any = true;
+                }
+            }
+        }
+        for j in 1..ny {
+            for i in 0..nx {
+                let a = self.v_open(i, j);
+                if (0.5..1.0).contains(&a) && !self.is_solid((j - 1) * nx + i) && !self.is_solid(j * nx + i) {
+                    let f = j * nx + i;
+                    sv[f] = (1.0 - a) * (self.v[f] / a - vel(bv, f));
+                    any = true;
+                }
+            }
+        }
+        any.then_some((su, sv))
+    }
+
     /// Inverse de `mixture_velocity` avec la position COURANTE des corps : débit u = w − (1 − A) V_corps aux faces qu'un corps porte.
     pub(crate) fn mixture_to_flux(&self, wu: &mut [f64], wv: &mut [f64]) {
         let (nx, ny) = (self.nx, self.ny);
@@ -3724,9 +3770,10 @@ mod tests {
     }
 
     /// Accélération au départ d'un disque lâché dans l'eau au repos : g (ρ_c − ρ_e) / (ρ_c + C_a ρ_e), masse ajoutée d'un cylindre
-    /// C_a = 1, relevée pas à pas d'après la force du fluide et l'accélération du pas. Elle croît d'un pas à l'autre au même rythme
-    /// quel que soit le pas : le non-glissement étalé sur une maille entraîne peu à peu le fluide des faces partiellement couvertes
-    /// (SOLID.md § 8). Diagnostic : `cargo test --release added_mass -- --ignored --nocapture`
+    /// C_a = 1, relevée pas à pas d'après la force du fluide et l'accélération du pas : 0.91 au premier pas, puis 0.95 à 1.02. Elle ne
+    /// croît plus qu'avec le temps (traînée, force d'histoire : 1.11 à 40 ms à pas de 1 ms), plus avec le nombre de pas (1.15 au 40e
+    /// pas, quel que soit le pas, avant que le fluide des faces coupées ne garde son glissement, `cut_face_slip` ; SOLID.md § 8).
+    /// Diagnostic : `cargo test --release added_mass -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn added_mass_of_a_disc_diag() {
@@ -3770,6 +3817,52 @@ mod tests {
                 s.last_dt
             );
         }
+    }
+
+    #[test]
+    fn a_disc_dropped_in_water_keeps_its_added_mass_from_step_to_step() {
+        // disque de 2 cm (10 mailles par diamètre, ρ 2000) lâché dans l'eau au repos, pas de 0.25 ms, le fluide d'abord seul en
+        // équilibre : masse ajoutée apparente d'après la force du fluide et l'accélération de chaque pas (C_a = 1 pour un cylindre ;
+        // à 1 cm/s au 40e pas, la traînée ne compte pas encore). Le fluide des faces coupées surtout ouvertes garde son glissement
+        // (`cut_face_slip`) : sans cela il suivait peu à peu le corps, qui paraissait grossir d'une demi-maille (C_a 0.91 au premier
+        // pas, 1.08 au 8e, 1.15 au 40e, au même rythme quel que soit le pas)
+        let cells = 10usize;
+        let dx = 0.02 / cells as f64;
+        let n = 15 * cells;
+        let mut s = scene(&format!(
+            "départ scénario \"cuve vide\" grille {n} x {n} maille {dx} m\n\
+             remplir partout avec \"eau\" à 20 °C\n\
+             bord haut mur\n"
+        ));
+        s.surface_tension = false;
+        s.dt_max = s.dt_max.min(2.5e-4);
+        for _ in 0..10 {
+            s.step();
+        }
+        let rho_w = s.rho_mix[5];
+        let mut b = RigidBody::new(Shape::Disc { r: 0.01 }, 0, [0.5 * n as f64 * dx + 0.3 * dx, 0.5 * n as f64 * dx + 0.2 * dx], 293.15);
+        b.rho = Some(2000.0);
+        s.add_body(b).unwrap();
+        let area = PI * 1e-4;
+        let mut v0 = 0.0;
+        let mut ca = vec![];
+        for _ in 0..40 {
+            let dt = s.step();
+            let v = s.bodies[0].vel[1];
+            let a = (v - v0) / dt;
+            v0 = v;
+            ca.push((s.body_force[0][1] - rho_w * 9.81 * area) / (-a) / (rho_w * area));
+        }
+        let shown: Vec<String> = [1, 2, 4, 8, 16, 24, 32, 40].iter().map(|&k| format!("{k} : {:.3}", ca[k - 1])).collect();
+        let (lo, hi) = ca[7..].iter().fold((f64::MAX, f64::MIN), |(l, h), &c| (l.min(c), h.max(c)));
+        eprintln!(
+            "disque lâché dans l'eau : C_a au pas {} ; du 8e au 40e entre {lo:.3} et {hi:.3} ; {:.4} m/s au 40e pas",
+            shown.join(" ; "),
+            s.bodies[0].vel[1].abs()
+        );
+        // (avant : 1.08 au 8e pas, 1.15 au 40e)
+        assert!(ca.iter().all(|c| c.is_finite()) && lo > 0.93 && hi < 1.05, "masse ajoutée hors de 0.93…1.05 : {ca:?}");
+        assert!(hi - lo < 0.07, "la masse ajoutée dérive d'un pas à l'autre : {ca:?}");
     }
 
     /// Disque à mouvement IMPOSÉ qui part du repos, V = v₀ sin(2πt/P) en x : la force du fluide au départ est celle de la masse

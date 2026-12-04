@@ -133,6 +133,10 @@ détail dans les documents de conception et l'historique git.
   corps. Disque tiré à Re = 20 : C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre (2.68 et 1.61 avant ; Dennis & Chang 2.05) ;
   disque qui suit le courant sans force (−12 à +10 ½ρU²d avant) ; cuve fermée d'eau où coule un disque à ±1 kPa (±26 kPa) ; un
   bloc aligné sur la grille traverse à plat un bloc d'un autre groupe.
+- Glissement des faces coupées au bord des corps (2026-12-04, SOLID.md § 8) : le fluide des faces au moins à moitié ouvertes garde
+  son glissement par rapport au corps d'un pas à l'autre. Masse ajoutée d'un disque lâché dans l'eau stable, 0.95 à 1.02 après le
+  premier pas (elle croissait jusqu'à 1.15 au 40e) ; disque fixe à Re = 20 et 40 : C_D 1.99 et 1.51 (1.89 et 1.42 avant ; Dennis &
+  Chang 2.05 et 1.52).
 
 ## Expériences et interface
 - Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir

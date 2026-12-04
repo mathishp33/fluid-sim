@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
+tâches à venir dans TODO.md. Mis à jour le 2026-12-04.
 
 ## 1. Défauts connus
 
@@ -41,12 +41,13 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 ### Corps rigides
 - **Convection naturelle sous-résolue autour d'un corps** à 10 mailles par diamètre : échange thermique 3 à 6 fois trop faible
   (h ≈ 250 W/(m²·K) pour ≈ 1400).
-- **Traînée d'un corps à 10 mailles par diamètre** : un disque fixe traîne 8 % trop peu à Re 20 (non-glissement étalé sur une
-  maille), un disque tiré autant (1.93 pour 1.89, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 6 % trop vite.
-- **Masse ajoutée apparente qui croît d'un pas à l'autre** : le non-glissement étalé sur une maille ramène à chaque pas le fluide
-  des faces partiellement couvertes vers la vitesse du corps, d'une part 1 − A, quels que soient le pas et la viscosité — disque
-  lâché dans l'eau : C_a 0.91 au premier pas, 1.08 au 8e, 1.15 au 40e (1 attendu ; SOLID.md § 8). 1.42 au premier pas d'un
-  mouvement imposé qui part du repos : le débit du fluide prend d'un coup le demi-pas d'avance qu'il garde ensuite.
+- **Traînée d'un corps à 10 mailles par diamètre** : un disque fixe traîne 3 % trop peu à Re 20 (1.99 pour 2.05), un disque tiré
+  4 % (1.96, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 3.7 % trop vite (traînée 1.91 d'après sa vitesse,
+  ≈ 2.02 attendu à Re 20.7).
+- **Masse ajoutée du premier pas** : 0.91 pour 1 (disque lâché dans l'eau, 10 mailles par diamètre ; 0.96 à 20), puis 0.95 à
+  1.02 : chaque morceau du bord prend la pression de la maille voisine du côté du fluide, une demi-maille au-delà du bord, où celle
+  d'un cylindre accéléré ne vaut plus que R/(R + dx/2) de la sienne (SOLID.md § 8). 1.42 au premier pas d'un mouvement imposé qui
+  part du repos : le débit du fluide prend d'un coup le demi-pas d'avance qu'il garde ensuite.
 - **Écart de température entre les rangées du gaz qu'un piston comprime à grands pas** : vilebrequin en 49 pas, 537 et 569 K près
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
@@ -65,6 +66,22 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-03.
 - **Suite de tests longue** (~65 min sur la machine de développement) : essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Corps : masse ajoutée qui croissait d'un pas à l'autre (2026-12-04)
+- **Masse ajoutée apparente qui croissait d'un pas à l'autre** (disque lâché dans l'eau : C_a 0.91 au premier pas, 1.08 au 8e,
+  1.15 au 40e, au même rythme à tout pas de temps) → la projection donne au fluide d'une face partiellement couverte la vitesse du
+  mélange transporté : son glissement par rapport au corps perdait à chaque pas la part 1 − A (A l'ouverture de la face), quels
+  que soient le pas et la viscosité, et le fluide des faces coupées suivait peu à peu le corps, qui paraissait grossir d'une
+  demi-maille → les faces au moins à moitié ouvertes gardent le glissement de leur fluide, ajouté au débit prédit
+  (`cut_face_slip`) ; les faces surtout couvertes gardent le non-glissement étalé sur une maille, sans quoi leurs petites mailles
+  se vident ou débordent (canal autour d'un disque fixe fermé à 8 % près, barrage contre deux corps à 5.8 m/s)
+  (`a_disc_dropped_in_water_keeps_its_added_mass_from_step_to_step` : C_a 0.95 à 1.02 du 2e au 40e pas).
+- Traînées remesurées (SOLID.md § 8) : disque fixe à Re = 20 et 40, C_D 1.89 → 1.99 et 1.42 → 1.51 (Dennis & Chang : 2.05 et
+  1.52) ; disque tiré, 1.93 → 1.96 dans un domaine de 45 × 15 diamètres, 2.06 → 2.09 dans un canal de 10 diamètres (2.11 →
+  2.17 à 20 mailles par diamètre ; le canal relève la traînée d'environ 0.13) ; disque qui sédimente dans l'huile, +6.0 % →
+  +3.7 % ; disque accéléré, C_a aux pas 2 à 8 à pas de 0.25 ms, 0.98–1.06 → 0.95.
+- Essai du temps moteur : pression relevée toutes les 0.25 ms au lieu de 1 ms, le pic, bref, pouvant tomber entre deux relevés
+  (2.24 MPa relevés pour 2.38) ; à relevé égal, 2.50 → 2.38 MPa au plus, vilebrequin relancé jusqu'à 4093 → 4069 °/s.
 
 ### Corps : poches de mailles vides, traces des mailles couvertes (2026-12-03)
 - **Poche de mailles presque vides au bord d'un corps en mouvement** → seule une voisine remplissait une maille dont le fluide

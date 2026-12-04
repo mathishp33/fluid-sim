@@ -1,7 +1,7 @@
 # TODO — Simulation de fluide en Rust
 
 Tous les points portent sur le solveur multiphasique (**[M]**) : le monophasique n'est plus suivi depuis le 2026-11-26, il reste
-tel quel. Mis à jour le 2026-12-03. Ce qui est fait : FEATURES.md.
+tel quel. Mis à jour le 2026-12-04. Ce qui est fait : FEATURES.md.
 À lire avec : PHYSICS.md (les lois de la simulation), MESURES.md (la simulation face aux références), BUGFIXES.md (défauts connus
 et corrigés), et les documents de conception SOLID.md (solides mobiles), GRANULAIRE.md (grains), MULTIPHASE.md (solveur),
 EXPERIENCES.md (protocoles).
@@ -17,14 +17,13 @@ EXPERIENCES.md (protocoles).
   à un bord.
 
 ### Solides mobiles (voir SOLID.md ; étapes 0 à 4 et chaleur faites)
-- [M] Une physique des corps meilleure, suites du bilan de volume des mailles balayées (refait le 2026-12-03, SOLID.md § 8 : disque
-  tiré à Re = 20 à C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre pour 2.05, disque qui suit le courant sans force, plus de
-  bruit de pression) : le disque libre sédimente maintenant 6 % trop VITE, sa traînée rejoint celle d'un disque fixe à la même
-  maille (1.89 au lieu de 2.05 : le non-glissement étalé sur une maille) — piste : le frottement près du bord ; la masse ajoutée
-  apparente croît d'un pas à l'autre (0.91 au premier pas d'un disque lâché, 1.15 au 40e, 1 attendu), le même non-glissement
-  ramenant à chaque pas le fluide des faces partiellement couvertes vers la vitesse du corps — piste : ce rappel au rythme de la
-  diffusion visqueuse (ν dt/dx²), qui changera aussi les traînées ; à grands pas, écart de température entre les rangées du gaz
-  qu'un piston comprime (537 et 569 K).
+- [M] Une physique des corps meilleure, suites du bilan de volume des mailles balayées (2026-12-03) et du glissement des faces
+  coupées (2026-12-04, SOLID.md § 8 : disque fixe à Re = 20 à C_D 1.99 pour 2.05, disque tiré à 1.96, masse ajoutée d'un disque
+  lâché stable d'un pas à l'autre) : le disque libre sédimente 3.7 % trop vite (traînée 1.91 d'après sa vitesse) — piste : le
+  frottement près du bord, ou les faces surtout couvertes, qui gardent le non-glissement étalé sur une maille ; la masse ajoutée
+  du premier pas, 0.91 pour 1 (la force prend la pression de la maille voisine, une demi-maille au-delà du bord) — piste :
+  prolonger cette pression jusqu'au bord par son gradient ; à grands pas, écart de température entre les rangées du gaz qu'un
+  piston comprime (537 et 569 K).
 - [M] GPU : les scènes avec des corps se calculent sur le CPU. Porter fractions et ouvertures des faces, couplage monolithique
   pression–corps, fluide balayé, contacts et chaleur des corps (fin de l'étape 5) ; accord CPU / GPU.
 - [M] Convection naturelle autour d'un corps sous-résolue à 10 mailles par diamètre (h ≈ 250 W/(m²·K) pour ≈ 1400 selon

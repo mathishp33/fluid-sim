@@ -435,5 +435,5 @@ allées au bout. `--sortie` change la racine des résultats ; `--fils` fixe le n
   se comprime ou s'échappe, un liquide ne passe que par les côtés — un bloc qui tombe à plat dans l'eau sur un bloc d'un autre
   groupe reste porté par la lame qu'il emprisonne, deux bras qui se croisent dans l'eau en chassent l'eau et sont très freinés.
   Chaque corps a une température, qui échange avec le fluide qui le borde (SOLID.md § 6.4) ; la convection naturelle autour d'un
-  corps reste sous-résolue à 10 mailles par diamètre (échange 3 à 6 fois trop faible). La traînée d'un corps en
-  mouvement n'est qu'approchée à 10 mailles par diamètre (+20 à +55 %, SOLID.md § 8).
+  corps reste sous-résolue à 10 mailles par diamètre (échange 3 à 6 fois trop faible). La traînée d'un corps n'est
+  qu'approchée à 10 mailles par diamètre (disque à Re = 20 : −3 % fixe, −4 % tiré, SOLID.md § 8).

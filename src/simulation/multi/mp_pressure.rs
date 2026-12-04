@@ -142,9 +142,10 @@ impl MultiphaseSim {
 
     /// vitesse de face corrigée Ũ = u* − dt/ρ_f ∇p (0 sur parois/solides). Corps rigides (mp_bodies.rs) : Ũ est la vitesse
     /// DÉBITANTE du fluide, A (u* − dt/ρ_f ∇p) avec A l'ouverture d'écoulement de la face (la part couverte appartient au corps) ; la
-    /// matrice (`build_stencil`) a les mêmes coefficients A, d'où une fermeture exacte autour des corps. Corps en mouvement imposé :
-    /// + A (1 − A) V_corps, le fluide de la face partiellement couverte est entraîné à la vitesse du corps (non-glissement étalé sur
-    /// une maille). Sans corps : facteur 1.
+    /// matrice (`build_stencil`) a les mêmes coefficients A, d'où une fermeture exacte autour des corps. Corps en mouvement :
+    /// + A (1 − A) V_corps, le fluide de la face partiellement couverte prend la vitesse du mélange (non-glissement étalé sur une
+    /// maille ; les faces au moins à moitié ouvertes gardent leur glissement, ajouté au débit prédit : `cut_face_slip`). Sans corps :
+    /// facteur 1.
     fn face_velocities(&self, us: &[f64], vs: &[f64], p: &[f64], dt: f64) -> (Vec<f64>, Vec<f64>) {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         let bodies = self.has_bodies();
