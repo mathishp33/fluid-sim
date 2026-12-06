@@ -148,7 +148,8 @@ EXPERIENCES.md (protocoles).
 ### Cellules spéciales
 - [M] Existent : puits, émetteur, accélérateur, téléporteur, grille, vanne à guillotine (fermée, ouverte, ouverture en fraction ou
   en %), pompe / compresseur, clapet anti-retour, couche éponge ; toutes posables par protocole et au pinceau dans la fenêtre
-  d'expérience (vanne, pompe, clapet et éponge aussi dans la fenêtre multiphasique). Une porte sur charnière se fait avec un corps
+  d'expérience (vanne, pompe, clapet et éponge aussi dans la fenêtre multiphasique). Ventilateur, évent et chauffe-fluide : par
+  protocole seulement. Une porte sur charnière se fait avec un corps
   libre sur pivot (`experiences/clapet.exp`, SOLID.md) ; une soupape de sécurité ou un thermostat tout ou rien, avec deux règles
   `quand` aux seuils écartés (`experiences/soupape.exp`) ; une grandeur tenue à sa consigne, avec un régulateur PI (`réguler`,
   `experiences/pression_reglee.exp`). À ajouter :
@@ -165,8 +166,6 @@ EXPERIENCES.md (protocoles).
   - d'autres formes (polygone, forme d'un corps), et un solide lisse qui se déplace (aujourd'hui, seule sa surface glisse ou tourne).
 - [M] Membrane sélective : faces ouvertes à une seule phase — évent qui laisse passer le gaz et retient le liquide, filtre qui
   retient une poudre.
-- [M] Chauffe-fluide à puissance imposée (W/m³ dans le fluide : résistance plongée, effet Joule, micro-ondes) : « chauffer » vise
-  une température ; une puissance connue sert aux essais de convection à flux imposé (Rayleigh–Bénard).
 - [M] Trémie : émetteur de grains à débit massique et à fraction choisie (sablier, charbon qui alimente un feu) ; l'émetteur
   remplit sa maille d'une seule phase, ce qui ne convient pas à une poudre (à vérifier).
 

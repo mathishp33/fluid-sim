@@ -663,6 +663,8 @@ pub enum Action {
     Fan { zone: Zone, v: [f64; 2], dp: f64 },
     /// évent intérieur (`MpEffect::Vent`) sur les mailles fluides de la zone, à la pression `p` (`vent_pressures`)
     Vent { zone: Zone, p: VentPressure },
+    /// chauffe-fluide (`MpEffect::FluidHeater`) sur les mailles fluides de la zone, `power` W/m³ ; 0 le retire
+    FluidPower { zone: Zone, power: f64 },
     /// clapet anti-retour sur les mailles fluides de la zone : l'écoulement n'y passe que vers `dir` (signes de ses composantes) ; il
     /// s'ouvre quand la pression d'amont dépasse celle d'aval de `crack` Pa, se referme quand l'écoulement s'inverse ; `dir` = (0, 0)
     /// le retire
@@ -752,6 +754,7 @@ impl Action {
             | Action::Pump { zone, .. }
             | Action::Fan { zone, .. }
             | Action::Vent { zone, .. }
+            | Action::FluidPower { zone, .. }
             | Action::CheckValve { zone, .. }
             | Action::HeatPower { zone, .. }
             | Action::Sponge { zone, .. }
@@ -808,7 +811,7 @@ pub fn protocol_zones(proto: &Protocol, dx: f64) -> Vec<(Zone, [u8; 3])> {
     for (s, _) in &proto.steps {
         if let Step::Do(a) = s {
             if let Some(z) = a.zone() {
-                let timed = matches!(a, Action::Heat { .. } | Action::Accelerate { .. } | Action::HeatPower { .. });
+                let timed = matches!(a, Action::Heat { .. } | Action::Accelerate { .. } | Action::HeatPower { .. } | Action::FluidPower { .. });
                 v.push((z.clone(), if timed { ZONE_TIMED } else { ZONE_ACTION }));
             }
             let inner = match a {
@@ -1742,6 +1745,19 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             let ps = vent_pressures(sim, &cs, *p);
             for (k, &c) in cs.iter().enumerate() {
                 sim.special[c] = ps.as_ref().map(|ps| MpEffect::Vent { p: ps[k] });
+            }
+            sim.refresh();
+            Ok(cs.len())
+        }
+        Action::FluidPower { zone, power } => {
+            // mailles fluides sans autre effet ; un chauffe-fluide déjà posé est remplacé, 0 W/m³ le retire
+            let cs: Vec<usize> = cells(sim, zone)
+                .into_iter()
+                .map(|(i, j)| sim.idx(i, j))
+                .filter(|&c| !sim.is_solid(c) && matches!(sim.special[c], None | Some(MpEffect::FluidHeater { .. })))
+                .collect();
+            for &c in &cs {
+                sim.special[c] = (*power != 0.0).then_some(MpEffect::FluidHeater { w: *power });
             }
             sim.refresh();
             Ok(cs.len())
@@ -4687,6 +4703,8 @@ fn describe(a: &Action) -> String {
             VentPressure::At(p) => format!("évent {} à {} Pa", zone.label(), fmt_num(*p)),
             VentPressure::Removed => format!("évent {} retiré", zone.label()),
         },
+        Action::FluidPower { zone, power } if *power == 0.0 => format!("chauffe-fluide {} retiré", zone.label()),
+        Action::FluidPower { zone, power } => format!("chauffer {} à {} W/m³", zone.label(), fmt_num(*power)),
         Action::CheckValve { zone, dir, crack } => match MpEffect::check_valve(*dir, *crack) {
             None => format!("clapet {} retiré", zone.label()),
             Some(_) => {

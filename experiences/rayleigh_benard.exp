@@ -1,0 +1,22 @@
+# Rayleigh–Bénard à flux imposé : couche d'air de 2 cm chauffée par le fond, sous une plaque d'acier à 20 °C.
+# Le chauffe-fluide de la rangée du bas apporte q = 4.59 W/m² (4592 W/m³ sur 1 mm) : Ra = g β q H⁴ / (k ν κ) = 3000, plus du
+# double du seuil (Ra_c = 1296 pour un fond à flux imposé et une plaque à température imposée, parois adhérentes : Sparrow,
+# Goldstein & Jonsson 1964 ; le simulateur le trouve à 1301). Quatre rouleaux de 2.5 cm naissent en 15 s et emportent la
+# chaleur : la deuxième rangée (« fond »), à 3.31 K au-dessus de la plaque en conduction pure, se tient à 2.13 K — nombre de
+# Nusselt Nu = 3.31 / 2.13 = 1.55. (Lancés en huit rouleaux étroits, cos(4πx/0.05), ils tiennent 40 s à Nu = 1.17, puis se
+# regroupent en quatre.)
+#   fluid-sim experience experiences/rayleigh_benard.exp
+
+départ scénario "cuve vide" grille 100 x 22 maille 1 mm gravité 9.81
+bord haut mur
+bord bas mur adhérent
+solide rect (0, 0.02) (0.1, 0.022) "acier" isotherme à 20 °C adhérent
+
+# départ : profil de conduction, avec un léger écart (0.02 K) pour lancer les rouleaux
+champ T formule "293.15 + 3.5738*(0.02 - y)/0.02 + 0.02*cos(2*pi*x/0.05)*sin(pi*y/0.02)" dans rect (0, 0) (0.1, 0.02)
+chauffer rect (0, 0) (0.1, 0.001) à 4592 W/m3
+
+mesurer toutes les 1 s : moyenne T dans rect (0, 0.001) (0.1, 0.002) comme "fond", max vitesse dans partout comme "vitesse"
+
+vidéo "rouleaux" 0.5 s vorticité
+simuler 60 s

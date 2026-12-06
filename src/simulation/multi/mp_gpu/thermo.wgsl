@@ -32,6 +32,24 @@ fn k_thermal_sources(@builtin(global_invocation_id) g: vec3<u32>) {
                 cell_sync(c);
             }
         }
+        // chauffe-fluide : w dt partagés entre les groupes au prorata de leur capacité (miroir de heat_fluid_heaters)
+        let w = S[O_fl_pow + c];
+        if (w != 0.0) {
+            let n = ncell();
+            var sum = 0.0;
+            for (var gq = 0u; gq < P.ng; gq++) {
+                sum += select(0.0, max(group_cap_at(gq, c, tgrp(gq, c)), 0.0), group_mass(gq, c) > 0.0);
+            }
+            if (sum > 0.0) {
+                for (var gq = 0u; gq < P.ng; gq++) {
+                    let cg = select(0.0, max(group_cap_at(gq, c, tgrp(gq, c)), 0.0), group_mass(gq, c) > 0.0);
+                    let d = w * dt * cg / sum;
+                    S[O_epsg + gq * n + c] += d;
+                    S[O_acc_ein + c] += d * a2;
+                }
+                cell_sync(c);
+            }
+        }
         return;
     }
     let kind = S[O_th_kind + c];

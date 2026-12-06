@@ -69,11 +69,15 @@ pub enum MpEffect {
     /// vers le domaine y a cette pression pour pression totale (statique p − ½ ρ w², w sa vitesse de sortie au début du pas,
     /// `vent_pressure`), celui qui y entre disparaît (compté dans les bilans de bord). Ses faces restent libres.
     Vent { p: f64 },
+    /// chauffe-fluide : puissance `w` (W/m³, de la maille) apportée au fluide qui s'y trouve (résistance plongée, effet Joule,
+    /// micro-ondes), répartie entre ses groupes au prorata de leur capacité calorifique (ils chauffent au même rythme). Le fluide
+    /// la traverse librement.
+    FluidHeater { w: f64 },
 }
 
 impl MpEffect {
-    pub const KINDS: [&'static str; 11] =
-        ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur", "Évent"];
+    pub const KINDS: [&'static str; 12] =
+        ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur", "Évent", "Chauffe-fluide"];
     pub fn kind_name(&self) -> &'static str {
         match self {
             MpEffect::Sink { .. } => "Puits",
@@ -87,6 +91,7 @@ impl MpEffect {
             MpEffect::CheckValve { .. } => "Clapet",
             MpEffect::Fan { .. } => "Ventilateur",
             MpEffect::Vent { .. } => "Évent",
+            MpEffect::FluidHeater { .. } => "Chauffe-fluide",
         }
     }
     /// clapet anti-retour vers (dx, dy) (signes des composantes ; (0, 0) : aucun) au seuil d'ouverture `crack` (Pa)
@@ -702,6 +707,7 @@ impl MultiphaseSim {
         // chauffage au pinceau : apport progressif pendant le temps simulé (un dépôt instantané de chaleur dans un liquide est un chauffage
         // à volume constant : ~1 MPa/K dans l'eau, l'équivalent d'une explosion)
         self.relax_heat_targets(dt);
+        self.heat_fluid_heaters(dt);
         for c in 0..self.nx * self.ny {
             if !self.is_solid(c) {
                 continue;
@@ -718,6 +724,41 @@ impl MultiphaseSim {
                 }
                 MpThermal::Passive => {}
             }
+        }
+    }
+
+    /// Chauffe-fluides (`MpEffect::FluidHeater`) : w dt par unité de volume de la maille, partagés entre les groupes présents au
+    /// prorata de leur capacité calorifique ; énergie comptée dans `energy_input`.
+    pub(crate) fn heat_fluid_heaters(&mut self, dt: f64) {
+        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::FluidHeater { .. }))) {
+            return;
+        }
+        let a2 = self.dx * self.dx;
+        let ng = self.groups.len();
+        for c in 0..self.nx * self.ny {
+            let Some(MpEffect::FluidHeater { w }) = self.special[c] else { continue };
+            if self.is_solid(c) {
+                continue;
+            }
+            let mut cap = [0.0f64; super::phases::MAX_PHASES];
+            let mut sum = 0.0;
+            for g in 0..ng {
+                if self.group_mass(g, c) > 0.0 {
+                    cap[g] = self.group_cap_at(g, c, self.tg[g][c]).max(0.0);
+                    sum += cap[g];
+                }
+            }
+            if !(sum > 0.0) {
+                continue;
+            }
+            for g in 0..ng {
+                let d = w * dt * cap[g] / sum;
+                if d != 0.0 && d.is_finite() {
+                    self.eg[g][c] += d;
+                    self.energy_input += d * a2;
+                }
+            }
+            self.cell_sync(c);
         }
     }
 

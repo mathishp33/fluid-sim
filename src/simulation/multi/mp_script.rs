@@ -2019,7 +2019,24 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
         "chauffer" | "refroidir" => {
             let zone = p.zone()?;
             p.eat_w("a");
-            let temp = p.quantity(Dim::Temp, "la température visée")?;
+            let v = p.number("la température visée (ou la puissance, en W/m³)")?;
+            if matches!(p.peek_w().and_then(unit_of), Some((Dim::Power, _, _))) {
+                // chauffer <zone> [à] <P> W/m3 : chauffe-fluide, puissance apportée au fluide de la zone ; 0 W/m3 le retire
+                let power = p.opt_unit(Dim::Power, v)?.0;
+                if cmd == "refroidir" {
+                    return p.err("« refroidir » vise une température ; une puissance se donne avec « chauffer »");
+                }
+                if !(power >= 0.0) {
+                    return p.err("la puissance de chauffe est positive ou nulle (0 W/m3 retire le chauffe-fluide)");
+                }
+                if p.peek_w() == Some("pendant") {
+                    return p.err("un chauffe-fluide reste posé : pour l'arrêter, « à t : chauffer <zone> à 0 W/m3 »");
+                }
+                p.end()?;
+                push(proto, Action::FluidPower { zone, power }, ln);
+                return Ok(());
+            }
+            let temp = p.opt_unit(Dim::Temp, v)?.0;
             let duration = p.opt_duration()?;
             p.end()?;
             push(proto, Action::Heat { zone, temp, duration }, ln);

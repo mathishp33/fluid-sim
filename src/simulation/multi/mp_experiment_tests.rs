@@ -3733,6 +3733,95 @@ simuler 3.5 s
     }
 }
 
+#[test]
+fn a_fluid_heater_gives_its_power_to_the_fluid() {
+    // 10 cm d'eau sous l'air, cuve ouverte, chauffe-fluide de 1 MW/m³ dans toute l'eau : elle chauffe à P / (ρ c_p) = 0.239 K/s
+    // (à pression constante), CPU et GPU ; l'énergie apportée est P × aire × durée
+    let text = "départ scénario \"cuve vide\" grille 20 x 20 maille 1 cm gravité 9.81
+remplir rect (0, 0) (0.2, 0.1) avec \"eau\" à 20 °C
+chauffer rect (0, 0) (0.2, 0.1) à 1 MW/m3
+mesurer toutes les 0.5 s : moyenne T dans rect (0, 0) (0.2, 0.1) comme \"T\", rho en (0.1, 0.05) comme \"rho\"
+simuler 2 s
+";
+    for gpu in [false, true] {
+        let Some(r) = vent_run(text, gpu) else {
+            return;
+        };
+        let (t, rho) = (column(&r, "T (K)"), column(&r, "rho (kg/m³)"));
+        let rate = (r.rows.last().unwrap()[t] - r.rows[0][t]) / 2.0;
+        let cp = r.sim.reg.phases.iter().find(|p| p.name == "eau").unwrap().cp;
+        let want = 1e6 / (r.rows[0][rho] * cp);
+        eprintln!("{} : l'eau chauffe de {rate:.5} K/s pour {want:.5}", if gpu { "GPU" } else { "CPU" });
+        assert!((rate / want - 1.0).abs() < 2e-3, "{rate} K/s pour {want}");
+        if !gpu {
+            let e = r.sim.energy_input;
+            assert!((e / (1e6 * 0.02 * 2.0) - 1.0).abs() < 1e-9, "énergie apportée {e} J/m");
+        }
+    }
+    // 0 W/m³ le retire ; ni « refroidir », ni durée, ni puissance négative
+    let base = "départ scénario \"cuve vide\" grille 10 x 10 maille 1 cm\n";
+    let (sim, _, _) = initial_state(&proto(&format!("{base}chauffer partout à 5 kW/m3\n")), Path::new(".")).unwrap();
+    assert!(sim.special.iter().all(|s| matches!(s, Some(super::mp_cells::MpEffect::FluidHeater { w }) if *w == 5000.0)));
+    let (sim, _, _) = initial_state(&proto(&format!("{base}chauffer partout à 5 kW/m3\nchauffer rect (0, 0) (0.05, 0.1) à 0 W/m3\n")), Path::new(".")).unwrap();
+    assert_eq!(sim.special.iter().filter(|s| s.is_some()).count(), 50);
+    for (bad, what) in [
+        ("refroidir partout à 5 W/m3", "refroidir"),
+        ("chauffer partout à 5 W/m3 pendant 1 s", "à 0 W/m3"),
+        ("chauffer partout à -5 W/m3", "positive"),
+    ] {
+        let e = parse_all(&format!("{base}{bad}\n")).unwrap_err();
+        assert!(e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
+/// Couche d'air de H = 2 cm (20 mailles), chauffée par le fond à flux imposé (chauffe-fluide dans la rangée du bas, fond adhérent),
+/// sous une plaque d'acier isotherme adhérente à 20 °C, côtés glissants, 5 cm de large : Ra = g β q H⁴ / (k ν κ) (propriétés de
+/// l'air à 20 °C). Départ : le profil de conduction, plus 1 % de ΔT en un rouleau double (a = 2π H / 2.5 cm ≈ 2.5). Taux de
+/// croissance σ (1/s) de la vitesse maximale entre 10 et 30 s.
+fn heated_layer_growth(ra: f64, gpu: bool) -> Option<f64> {
+    let (k, h): (f64, f64) = (0.0257, 0.02);
+    let rho = 101325.0 / (287.05 * 293.15);
+    let (nu, kappa, gb) = (1.81e-5 / rho, k / (rho * 1006.0), 9.81 / 293.15);
+    let q = ra * nu * kappa * k / (gb * h.powi(4));
+    let dt = q * h / k;
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 50 x 22 maille 1 mm gravité 9.81
+bord haut mur
+bord bas mur adhérent
+solide rect (0, 0.02) (0.05, 0.022) \"acier\" isotherme à 293.15 K adhérent
+champ T formule \"293.15 + {dt}*(0.02 - y)/0.02 + {}*cos(2*pi*x/0.05)*sin(pi*y/0.02)\" dans rect (0, 0) (0.05, 0.02)
+chauffer rect (0, 0) (0.05, 0.001) à {} W/m3
+mesurer toutes les 0.5 s : max vitesse dans partout comme \"v\"
+simuler 30 s
+",
+        0.01 * dt,
+        q / 0.001
+    );
+    let r = vent_run(&text, gpu)?;
+    let v = column(&r, "v (m/s)");
+    let pts: Vec<(f64, f64)> = r.rows.iter().filter(|row| row[0] >= 10.0 - 1e-9 && row[v] > 0.0).map(|row| (row[0], row[v].ln())).collect();
+    let n = pts.len() as f64;
+    let (mt, ml) = (pts.iter().map(|p| p.0).sum::<f64>() / n, pts.iter().map(|p| p.1).sum::<f64>() / n);
+    Some(pts.iter().map(|p| (p.0 - mt) * (p.1 - ml)).sum::<f64>() / pts.iter().map(|p| (p.0 - mt).powi(2)).sum::<f64>())
+}
+
+#[test]
+fn a_layer_heated_from_below_at_a_fixed_flux_turns_over_at_the_critical_rayleigh_number() {
+    // Rayleigh–Bénard à flux imposé par le fond, température imposée en haut, parois adhérentes : seuil Ra_c = 1295.8 (Sparrow,
+    // Goldstein & Jonsson 1964, a_c = 2.55). Une perturbation s'éteint à Ra = 1200 et croît à 1400 ; le zéro du taux de croissance,
+    // interpolé, tombe à 1301.3 (GPU : 1301.5) : à 1 % près
+    for gpu in [false, true] {
+        let Some(lo) = heated_layer_growth(1200.0, gpu) else {
+            return;
+        };
+        let hi = heated_layer_growth(1400.0, gpu).unwrap();
+        let ra_c = 1200.0 + 200.0 * (-lo) / (hi - lo);
+        eprintln!("{} : σ = {lo:+.4} /s à Ra = 1200, {hi:+.4} /s à 1400 : Ra_c ≈ {ra_c:.1} (1295.8)", if gpu { "GPU" } else { "CPU" });
+        assert!(lo < 0.0 && hi > 0.0, "σ {lo} et {hi}");
+        assert!((ra_c / 1295.8 - 1.0).abs() < 0.01, "Ra_c = {ra_c}");
+    }
+}
+
 /// bassin de 1.2 m, 10 cm d'eau : (temps, eau au-dessus de 10 cm entre 0.3 et 0.4 m) après une bosse d'eau lâchée contre le bord gauche
 fn sponge_basin(sponge: &str, hump: bool) -> Vec<(f64, f64, f64)> {
     let text = format!(

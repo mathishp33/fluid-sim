@@ -153,6 +153,9 @@ détail dans les documents de conception et l'historique git.
 - Protocoles : `ventilateur <zone> (vx, vy) pression Δp₀` (2026-12-04) : saut de pression Δp₀ (1 − u/U) à travers la zone, le
   débit s'ajuste au circuit (`MpEffect::Fan` : force explicite, exacte en régime établi, pas borné à 1/σ ; CPU et GPU) ;
   `experiences/ventilateur.exp`.
+- Protocoles : `chauffer <zone> à P W/m3` (2026-12-06) : chauffe-fluide, puissance imposée au fluide de la zone
+  (`MpEffect::FluidHeater`, partagée entre les fluides au prorata de leur capacité calorifique ; CPU et GPU) ; seuil de
+  Rayleigh–Bénard à flux imposé retrouvé à 0.4 % près ; `experiences/rayleigh_benard.exp`.
 - Protocoles : `évent <zone> [p]` (2026-12-04) : mailles ouvertes sur le dehors au milieu du domaine, comme un bord ouvert
   (cheminée, prise d'air) ; à la pression du dehors à leur hauteur par défaut (`MpEffect::Vent` : mailles épinglées au fluide
   ambiant, pression totale du dehors pour le fluide qui en sort, faces hors de l'advection ; CPU et GPU) ;
