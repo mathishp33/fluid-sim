@@ -138,10 +138,10 @@ fn fronts_possible(sim: &MultiphaseSim) -> bool {
     sim.phase_change && sim.reg.fusions.iter().any(|f| f.supercooling > 0.0)
 }
 
-/// La scène peut-elle percoler (miroir de `darcy_faces`) : grilles, ou phases granulaires (la perméabilité d'un lit dépend aussi de
+/// La scène peut-elle percoler (miroir de `darcy_faces`) : grilles ou membranes, ou phases granulaires (la perméabilité d'un lit dépend aussi de
 /// son fluide : vérifiée par cellule)
 fn percolation_possible(sim: &MultiphaseSim) -> bool {
-    sim.percolation && (sim.special.iter().any(|s| matches!(s, Some(MpEffect::Grille { .. }))) || sim.has_granular())
+    sim.percolation && (sim.special.iter().any(|s| matches!(s, Some(MpEffect::Grille { .. } | MpEffect::Membrane { .. }))) || sim.has_granular())
 }
 
 /// Pourquoi le GPU ne peut PAS simuler cette scène (None = il le peut).
@@ -967,9 +967,14 @@ impl MultiphaseGpu {
         for c in 0..n {
             s[o_solid + c] = sim.solid[c] as f32;
             s[o_ptp + c] = -1.0;
+            // (membrane : fraction ouverte négative, voir is_membrane dans percolation.wgsl)
             if let Some(MpEffect::Grille { hole, open }) = sim.special[c] {
                 s[o_grd + c] = hole.max(1e-5) as f32;
                 s[o_gre + c] = open as f32;
+            }
+            if let Some(MpEffect::Membrane { hole, open }) = sim.special[c] {
+                s[o_grd + c] = hole.max(1e-5) as f32;
+                s[o_gre + c] = -(open.max(1e-3)) as f32;
             }
             if let (Some(MpEffect::Vent { p }), false) = (sim.special[c], sim.is_solid(c)) {
                 s[o_von + c] = 1.0;
@@ -1044,6 +1049,7 @@ impl MultiphaseGpu {
                 Some(MpEffect::Fan { .. }) => ovl[c] = col(0x60, 0xc0, 0xff) + 1,
                 Some(MpEffect::Vent { .. }) => ovl[c] = col(0xff, 0xff, 0xff) + 1,
                 Some(MpEffect::FluidHeater { .. }) => ovl[c] = col(0xff, 0x50, 0x20) + 1,
+                Some(MpEffect::Membrane { .. }) => ovl[c] = col(0x70, 0xb0, 0xe0) + 1,
                 Some(MpEffect::CheckValve { .. }) => ovl[c] = col(0xa0, 0x60, 0xe0) + 1,
                 Some(MpEffect::Teleporter { dest, radius, .. }) => {
                     ovl[c] = col(0, 0, 0xff) + 1;

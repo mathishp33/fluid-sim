@@ -1,4 +1,5 @@
-// ===== Percolation (miroir de mp_percolation.rs) : le fluide traverse les lits de grains perméables posés sur un appui et les grilles,
+// ===== Percolation (miroir de mp_percolation.rs) : le fluide traverse les lits de grains perméables posés sur un appui et les grilles
+// (le gaz seul à travers les membranes),
 // loi d'Ergun résolue dans la projection (conductance C/dx² dans k_stencil, divergence de q dans k_rhs), transport du fluide seul au pas
 // suivant (k_perc_*). Faces : q = −C (p_b − p_a)/dx + d, de a (gauche / bas) vers b. Lits perméables à deux pressions : p (prel) y est
 // la pression du fluide des pores, σ' (sig) celle des contacts, résolue une fois par pas (k_sk_*) ; le mélange est poussé par p + σ'.
@@ -8,15 +9,18 @@ const ERGUN_B: f32 = 1.75;
 // cellule de grains non poreuse d'au moins α_max − SEAL_GAP de grains : close au fluide des pores (miroir de mp_percolation::SEAL_GAP)
 const SEAL_GAP: f32 = 0.2;
 
+// grille ou membrane (grl_d > 0) ; membrane : fraction ouverte stockée négative (gpu_multiphase.rs)
 fn is_grille(c: u32) -> bool { return S[O_grl_d + c] > 0.0; }
+fn is_membrane(c: u32) -> bool { return S[O_grl_d + c] > 0.0 && S[O_grl_e + c] < 0.0; }
 fn perc_on() -> bool { return has(F_PERC); }
 
-// fluide (phases non granulaires) de la cellule : (ρ, μ, fraction) ; (0, 0, 0) sans fluide
+// fluide (phases non granulaires ; gazeuses seules dans une membrane) de la cellule : (ρ, μ, fraction) ; (0, 0, 0) sans fluide
 fn pore_fluid(c: u32) -> vec3<f32> {
+    let gas_only = is_membrane(c);
     var a = 0.0; var m = 0.0; var mu = 0.0;
     for (var k = 0u; k < P.np; k++) {
         let ak = max(alpha(k, c), 0.0);
-        let ok = !gran_k(k) && ak > 0.0;
+        let ok = !gran_k(k) && ak > 0.0 && (!gas_only || is_gas(k));
         a += select(0.0, ak, ok);
         m += select(0.0, max(mass(k, c), 0.0), ok);
         mu += select(0.0, ak * mu_k(k, ptemp(k, c)), ok);
@@ -38,7 +42,7 @@ fn k_dc_cell(@builtin(global_invocation_id) g: vec3<u32>) {
     if (pinned(c) || pf.y <= 0.0) { return; }
     var eps = 0.0; var d = 0.0;
     if (is_grille(c)) {
-        d = max(S[O_grl_d + c], 1e-5); eps = clamp(S[O_grl_e + c], 0.05, 0.95);
+        d = max(S[O_grl_d + c], 1e-5); eps = clamp(abs(S[O_grl_e + c]), 0.05, 0.95);
     } else {
         var as_ = 0.0; var ad = 0.0; var am = 0.0;
         for (var k = 0u; k < P.np; k++) {
@@ -155,8 +159,14 @@ fn dc_face(a: u32, b: u32, gcomp: f32) -> vec2<f32> {
     var rf = rb;
     if (ra > 0.0 && rb > 0.0) { rf = 0.5 * (ra + rb); } else if (ra > 0.0) { rf = ra; }
     let drive = rf * gcomp * P.dx + dc_ps1(b) - dc_ps1(a);
-    let gm = abs((S[O_prel + b] - S[O_prel + a]) - drive) / P.dx;
-    let c = 2.0 / (dc_inv(a, gm) + dc_inv(b, gm));
+    // gradient dans le milieu poreux : chute sur la seule demi-maille poreuse entre une maille poreuse et une libre (miroir)
+    let gm = select(1.0, 2.0, pa != pb) * abs((S[O_prel + b] - S[O_prel + a]) - drive) / P.dx;
+    var c = 2.0 / (dc_inv(a, gm) + dc_inv(b, gm));
+    // face d'une membrane : le gaz seul passe, conductance × part de gaz de la maille amont (miroir de darcy_faces)
+    if (is_membrane(a) || is_membrane(b)) {
+        let up = select(a, b, (S[O_prel + b] - S[O_prel + a]) - drive > 0.0);
+        c *= gas_frac(up) / max(fluid_frac(up), 1e-12);
+    }
     return vec2<f32>(c, c * drive / P.dx);
 }
 @compute @workgroup_size(64)
@@ -209,6 +219,43 @@ fn fluid_frac(c: u32) -> f32 {
     for (var k = 0u; k < P.np; k++) { a += select(max(alpha(k, c), 0.0), 0.0, gran_k(k)); }
     return a;
 }
+fn gas_frac(c: u32) -> f32 {
+    var a = 0.0;
+    for (var k = 0u; k < P.np; k++) { a += select(0.0, max(alpha(k, c), 0.0), is_gas(k)); }
+    return a;
+}
+// part de la cellule amont dn où puise une face (gazeuse à travers une membrane : m est la voisine)
+fn perc_pool(dn: u32, m: u32) -> f32 {
+    return select(fluid_frac(dn), gas_frac(dn), is_membrane(dn) || is_membrane(m));
+}
+// volume (fraction de maille) de la phase k : m_k / ρ_k(p, T_k) — le fluide d'une maille que l'advection du pas a trop remplie
+// (m/α > ρ, α d'avant l'advection) est mesuré par son volume réel (miroir de percolate)
+fn perc_vk(k: u32, c: u32) -> f32 {
+    let m = mass(k, c);
+    if (m <= 0.0 || gran_k(k)) { return 0.0; }
+    return m / max(rho_k(k, S[O_prel + c], ptemp(k, c)), 1e-30);
+}
+// volume du fluide (gazeux seul si gas_only) de la maille
+fn perc_vol(c: u32, gas_only: bool) -> f32 {
+    if (is_solid(c)) { return 0.0; }
+    var v = 0.0;
+    for (var k = 0u; k < P.np; k++) { v += select(0.0, perc_vk(k, c), !gas_only || is_gas(k)); }
+    return v;
+}
+// sortie gazeuse de la cellule c par ses faces de membrane (volume rapporté à la cellule), facteur de limitation (≤ 90 % de son gaz,
+// et pas plus que celui de sa sortie totale, pq_s)
+fn perc_gas_scale(c: u32) -> f32 {
+    let i = c % P.nx; let j = c / P.nx;
+    let mc = is_membrane(c);
+    var out = 0.0;
+    if (i > 0u && (mc || is_membrane(c - 1u))) { out += max(-S[O_qu + uidx(i, j)], 0.0); }
+    if (i + 1u < P.nx && (mc || is_membrane(c + 1u))) { out += max(S[O_qu + uidx(i + 1u, j)], 0.0); }
+    if (j > 0u && (mc || is_membrane(c - P.nx))) { out += max(-S[O_qv + vidx(i, j)], 0.0); }
+    if (j + 1u < P.ny && (mc || is_membrane(c + P.nx))) { out += max(S[O_qv + vidx(i, j + 1u)], 0.0); }
+    out *= dtv() / P.dx;
+    let ag = perc_vol(c, true);
+    return min(S[O_pq_s + c], select(1.0, 0.9 * ag / max(out, 1e-30), out > 0.9 * ag));
+}
 // sortie totale de chaque cellule (volume rapporté à la cellule) et facteur de limitation (≤ 90 % de son fluide) dans pq_s (part fluide dans pq_a)
 @compute @workgroup_size(64)
 fn k_perc_out(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -219,7 +266,7 @@ fn k_perc_out(@builtin(global_invocation_id) g: vec3<u32>) {
     let ql = S[O_qu + uidx(i, j)]; let qr = S[O_qu + uidx(i + 1u, j)];
     let qb = S[O_qv + vidx(i, j)]; let qt = S[O_qv + vidx(i, j + 1u)];
     let out = (max(-ql, 0.0) + max(qr, 0.0) + max(-qb, 0.0) + max(qt, 0.0)) * dt / P.dx;
-    let af = select(fluid_frac(c), 0.0, is_solid(c));
+    let af = perc_vol(c, false);
     S[O_pq_s + c] = select(1.0, 0.9 * af / max(out, 1e-30), out > 0.9 * af);
     S[O_pq_a + c] = af;
 }
@@ -244,8 +291,12 @@ fn k_perc_delta(@builtin(global_invocation_id) g: vec3<u32>) {
         let live = ok && qf != 0.0;
         let out = qf > 0.0;
         let dn = select(nb, c, out);
-        let vol = select(0.0, abs(qf) * dt / P.dx * S[O_pq_s + dn], live);
-        let af = S[O_pq_a + dn];
+        // face de membrane : le gaz seul passe (miroir de percolate)
+        let g_only = live && (is_membrane(c) || is_membrane(nb));
+        var sc = S[O_pq_s + dn];
+        var af = S[O_pq_a + dn];
+        if (g_only) { sc = perc_gas_scale(dn); af = perc_vol(dn, true); }
+        let vol = select(0.0, abs(qf) * dt / P.dx * sc, live);
         let use_ = vol > 0.0 && af > 1e-12;
         touched = touched || use_;
         // face gauche ou basse de c suivie par une mesure de débit (comptée une fois, par sa maille haute) : vers − si le fluide sort
@@ -258,14 +309,14 @@ fn k_perc_delta(@builtin(global_invocation_id) g: vec3<u32>) {
         let a2 = P.dx * P.dx;
         for (var k = 0u; k < np; k++) {
             let mk = mass(k, dn);
-            let take = use_ && !gran_k(k) && mk > 0.0;
+            let take = use_ && !gran_k(k) && mk > 0.0 && (!g_only || is_gas(k));
             let dm = select(0.0, vol * mk / max(af, 1e-30), take);
             let gk = group_k(k);
             let de = dm * erel_k(k, tgrp(gk, dn));
             S[O_sdm + k * n + c] += select(dm, -dm, out);
             S[O_sde + gk * n + c] += select(de, -de, out);
             if (fw > 0u && take) {
-                S[O_flacc + fb + k] += psg * vol * alpha(k, dn) / max(af, 1e-30) * a2;
+                S[O_flacc + fb + k] += psg * vol * perc_vk(k, dn) / max(af, 1e-30) * a2;
                 S[O_flacc + fb + np + k] += psg * dm * a2;
             }
         }

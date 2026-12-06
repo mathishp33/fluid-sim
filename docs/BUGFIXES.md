@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-04.
+tâches à venir dans TODO.md. Mis à jour le 2026-12-07.
 
 ## 1. Défauts connus
 
@@ -66,6 +66,18 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-04.
 - **Suite de tests longue** (~65 min sur la machine de développement) : essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Percolation : grilles d'une maille, maille en amont (2026-12-07)
+- **Air chauffé de 9.6 K juste en amont d'une grille, débit à travers elle 10 % au-dessus d'Ergun** (gaine d'air, grille d'une
+  maille à trous de 1 mm sous 20 Pa : 0.126 m/s pour 0.114 ; flux de Darcy de 0.109 et 0.118 m/s sur ses deux faces en régime
+  établi) → deux causes. (1) La correction d'Ergun (terme en q²) était évaluée au gradient Δp/dx de la face, alors qu'entre une
+  maille poreuse et une maille libre toute la chute se fait sur la demi-maille poreuse : gradient 2 Δp/dx. (2) `percolate` lisait
+  le fluide de la maille amont en m/α, α étant celui d'avant l'advection du pas : en amont d'une grille, où le mélange entre sans
+  pouvoir sortir, la maille est trop pleine (m/α 12 % au-dessus de ρ) et le volume q dt emportait 12 % de masse de trop ; la
+  projection compensait en abaissant q, d'où une divergence parasite de part et d'autre de la grille, que le travail de pression
+  changeait en chaleur → gradient doublé sur les faces poreuse–libre ; fluide de la donneuse mesuré par son volume
+  Σ m_k / ρ_k(p, T_k) (CPU et GPU) : 0.11402 m/s pour 0.11402 (Ergun), air en amont à 0.0002 K
+  (`a_membrane_lets_gas_through_at_the_ergun_rate_of_a_grille`). Lits de grains : chiffres de MESURES.md inchangés à 0.5 % près.
 
 ### Corps : masse ajoutée qui croissait d'un pas à l'autre (2026-12-04)
 - **Masse ajoutée apparente qui croissait d'un pas à l'autre** (disque lâché dans l'eau : C_a 0.91 au premier pas, 1.08 au 8e,

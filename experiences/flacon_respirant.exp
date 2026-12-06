@@ -1,0 +1,23 @@
+# Flacon respirant : bocal de 20 × 25 cm à moitié plein d'eau, fermé d'un couvercle d'acier percé d'une membrane (évent respirant :
+# le gaz la traverse, le liquide non). De l'air est soufflé au fond : les bulles montent, l'air passe la membrane et le ciel du
+# bocal reste à la pression du dehors. À 1 s, le bocal est secoué de droite à gauche : l'eau gicle contre le couvercle et la
+# membrane, et y reste. Comparer avec `grille` au lieu de `membrane` (l'eau s'échappe par le couvercle).
+#   fluid-sim experience experiences/flacon_respirant.exp
+
+départ scénario "cuve vide" grille 40 x 60 maille 5 mm gravité 9.81
+bord haut ouvert
+
+remplir rect (0, 0) (0.2, 0.12) avec "eau" à 20 °C
+solide rect (0, 0.25) (0.08, 0.255) "acier"
+solide rect (0.12, 0.25) (0.2, 0.255) "acier"
+membrane rect (0.08, 0.25) (0.12, 0.255) trous 1 mm ouverte 0.4
+émetteur rect (0.095, 0) (0.105, 0.005) "air" (0, 0.2) m/s à 20 °C
+
+mesurer toutes les 50 ms : masse "eau" dans rect (0, 0) (0.2, 0.25) comme "eau du bocal", masse "eau" dans rect (0, 0.255) (0.2, 0.3) comme "eau sortie", p en (0.05, 0.2) comme "ciel du bocal"
+
+vidéo "flacon" 20 ms phases zones cellules spéciales
+simuler 1 s
+accélérer partout de (12, 0) m/s² pendant 0.25 s
+simuler 0.25 s
+accélérer partout de (-12, 0) m/s² pendant 0.25 s
+simuler 1.5 s

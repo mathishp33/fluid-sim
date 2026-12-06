@@ -652,7 +652,8 @@ pub enum Action {
     Ignite { zone: Zone, temp: f64 },
     Sink { zone: Zone, rate: f64 },
     Emitter { zone: Zone, fluid: String, v: [f64; 2], temp: Option<f64> },
-    Grille { zone: Zone, hole: f64, open: f64 },
+    /// grille (trous de `hole` m, fraction ouverte `open`) ; `membrane` : membrane sélective, le gaz seul la traverse
+    Grille { zone: Zone, hole: f64, open: f64, membrane: bool },
     /// vanne à guillotine sur la zone : la part `open` (0 fermée à 1 ouverte) de ses rangées le long de son plus grand côté, depuis la
     /// gauche ou le bas, est ouverte ; le reste est fermé (faces fermées, fluide gardé)
     Valve { zone: Zone, open: f64 },
@@ -1681,7 +1682,10 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             let phase = find_phase(sim, fluid)?;
             effect(sim, zone, MpEffect::Emitter { vx: v[0], vy: v[1], phase, temp: temp.unwrap_or(t_amb) })
         }
-        Action::Grille { zone, hole, open } => effect(sim, zone, MpEffect::Grille { hole: *hole, open: *open }),
+        Action::Grille { zone, hole, open, membrane } => {
+            let (hole, open) = (*hole, *open);
+            effect(sim, zone, if *membrane { MpEffect::Membrane { hole, open } } else { MpEffect::Grille { hole, open } })
+        }
         Action::Valve { zone, open } => {
             // le long du plus grand côté de la zone, les rangées d'indice < part ouverte × nombre de rangées sont ouvertes (mailles
             // ordinaires), les autres fermées ; une autre cellule spéciale de la zone est laissée telle quelle
@@ -4692,7 +4696,7 @@ fn describe(a: &Action) -> String {
         Action::Ignite { zone, temp } => format!("allumer {} à {} K", zone.label(), fmt_num(*temp)),
         Action::Sink { zone, rate } => format!("puits {} ({} m/s)", zone.label(), fmt_num(*rate)),
         Action::Emitter { zone, fluid, .. } => format!("émetteur de « {fluid} » {}", zone.label()),
-        Action::Grille { zone, .. } => format!("grille {}", zone.label()),
+        Action::Grille { zone, membrane, .. } => format!("{} {}", if *membrane { "membrane" } else { "grille" }, zone.label()),
         Action::Pump { zone, v } => format!("pompe {} à {} m/s", zone.label(), fmt_point(*v)),
         Action::Fan { zone, v, dp } => match *v == [0.0, 0.0] {
             true => format!("ventilateur {} retiré", zone.label()),

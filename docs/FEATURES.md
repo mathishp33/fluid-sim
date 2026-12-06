@@ -156,6 +156,9 @@ détail dans les documents de conception et l'historique git.
 - Protocoles : `chauffer <zone> à P W/m3` (2026-12-06) : chauffe-fluide, puissance imposée au fluide de la zone
   (`MpEffect::FluidHeater`, partagée entre les fluides au prorata de leur capacité calorifique ; CPU et GPU) ; seuil de
   Rayleigh–Bénard à flux imposé retrouvé à 0.4 % près ; `experiences/rayleigh_benard.exp`.
+- Protocoles : `membrane <zone> [trous d] [ouverte f]` (2026-12-07) : membrane sélective, grille que le gaz seul traverse
+  (`MpEffect::Membrane` : conductance de Darcy × part de gaz de la maille amont, seul le gaz transporté ; CPU et GPU) ; débit
+  d'Ergun à 1e-3, colonne d'eau gardée à 1e-6 ; `experiences/flacon_respirant.exp`. La grille filtre déjà les poudres.
 - Protocoles : `évent <zone> [p]` (2026-12-04) : mailles ouvertes sur le dehors au milieu du domaine, comme un bord ouvert
   (cheminée, prise d'air) ; à la pression du dehors à leur hauteur par défaut (`MpEffect::Vent` : mailles épinglées au fluide
   ambiant, pression totale du dehors pour le fluide qui en sort, faces hors de l'advection ; CPU et GPU) ;

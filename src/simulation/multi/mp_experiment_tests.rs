@@ -4315,3 +4315,87 @@ fn the_force_on_a_solid_is_the_drag_its_wake_shows() {
         assert!(direct > 2.0 && direct < 2.8, "C_D {direct}");
     }
 }
+
+/// gaine d'air de 30 × 4 mailles d'1 cm sans gravité, murs en haut et en bas, évent à 20 Pa au-dessus du dehors à gauche, évent à la
+/// pression du dehors à droite, et une `kind` (grille ou membrane, trous de 1 mm, 40 % ouverte) d'une maille d'épaisseur au milieu :
+/// (débit u, saut de pression à travers elle, ρ et μ de l'air, écart de température de l'air juste en amont à l'ambiante)
+fn duct_through(kind: &str, gpu: bool) -> Option<(f64, f64, f64, f64, f64)> {
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 30 x 4 maille 1 cm gravité 0
+bord haut mur
+bord bas mur
+évent rect (0, 0) (0.01, 0.04) 101345 Pa
+évent rect (0.29, 0) (0.3, 0.04)
+{kind} rect (0.15, 0) (0.16, 0.04) trous 1 mm ouverte 0.4
+mesurer toutes les 0.5 s : vx en (0.05, 0.015) comme \"u\", p en (0.145, 0.015) comme \"amont\", p en (0.165, 0.015) comme \"aval\", \
+rho en (0.145, 0.015) comme \"rho\", T en (0.145, 0.015) comme \"T\"
+simuler 3 s
+"
+    );
+    let r = vent_run(&text, gpu)?;
+    let last = r.rows.last().unwrap();
+    let mu = r.sim.reg.phases[r.sim.ambient_phase].mu(r.sim.t_ambient);
+    let (u, dp, rho) = (last[column(&r, "u (m/s)")], last[column(&r, "amont (Pa)")] - last[column(&r, "aval (Pa)")], last[column(&r, "rho (kg/m³)")]);
+    Some((u, dp, rho, mu, last[column(&r, "T (K)")] - r.sim.t_ambient))
+}
+
+#[test]
+fn a_membrane_lets_gas_through_at_the_ergun_rate_of_a_grille() {
+    // dans le gaz seul, une membrane est une grille : loi d'Ergun sur son épaisseur (une maille), Δp / dx = μ/K q + 1.75 ρ (1 − ε) /
+    // (ε³ d) q², K = d² ε³ / (150 (1 − ε)²) ; même débit qu'une grille des mêmes trous, et le saut mesuré redonne le débit à 1e-3
+    // près (les deux termes comptent : 0.114 m/s sous 20 Pa). Avant le 2026-12-07, 0.126 m/s : la correction d'Ergun était évaluée au
+    // gradient Δp/dx des faces poreuse–libre au lieu de celui de la demi-maille poreuse (2 Δp/dx), et `percolate` lisait le fluide de
+    // la maille amont en m/α (α d'avant l'advection, maille trop pleine) : 12 % de masse de trop par volume, flux de Darcy différents
+    // de part et d'autre de la grille et l'air en amont chauffé de 9.6 K par le travail de pression (vérifié ici à 0.01 K)
+    let (d, eps, dx) = (1e-3f64, 0.4f64, 0.01);
+    for gpu in [false, true] {
+        let what = if gpu { "GPU" } else { "CPU" };
+        let Some((u, dp, rho, mu, dt_up)) = duct_through("membrane", gpu) else {
+            return;
+        };
+        let (ug, _, _, _, dt_g) = duct_through("grille", gpu).unwrap();
+        let k = d * d * eps.powi(3) / (150.0 * (1.0 - eps).powi(2));
+        let (a, b) = (mu / k, 1.75 * rho * (1.0 - eps) / (eps.powi(3) * d));
+        let want = (-a + (a * a + 4.0 * b * dp / dx).sqrt()) / (2.0 * b);
+        eprintln!("{what} : membrane {u:.5} m/s sous {dp:.3} Pa (Ergun {want:.5}), grille {ug:.5} m/s ; air en amont {dt_up:+.4} K, {dt_g:+.4} K");
+        assert!(u > 0.05, "{what} : débit {u}");
+        assert!((u / want - 1.0).abs() < 1e-3, "{what} : {u} m/s pour {want}");
+        assert!(dt_up.abs() < 0.01 && dt_g.abs() < 0.01, "{what} : air en amont réchauffé de {dt_up} K (grille {dt_g} K)");
+        assert!((u / ug - 1.0).abs() < 1e-4, "{what} : membrane {u}, grille {ug}");
+    }
+}
+
+#[test]
+fn a_membrane_holds_a_water_column_that_drains_through_a_grille() {
+    // colonne de 6 × 30 mailles d'1 cm ouverte en haut et en bas (à 1 atm) : 15 cm d'eau posés sur une `kind` d'une maille, de l'air
+    // dessous. La grille laisse l'eau couler par percolation (ρ g h ≈ 1.5 kPa pousse : toute sortie par le bas en 1 s) ; la membrane
+    // la garde toute (rien au-dessous, masse au-dessus intacte à 1e-6), l'air qu'elle contient s'échappant par le bas.
+    for gpu in [false, true] {
+        let what = if gpu { "GPU" } else { "CPU" };
+        let mut res = vec![];
+        for kind in ["membrane", "grille"] {
+            let text = format!(
+                "départ scénario \"cuve vide\" grille 6 x 30 maille 1 cm
+bord bas ouvert
+bord haut ouvert
+remplir rect (0, 0.1) (0.06, 0.25) avec \"eau\"
+{kind} rect (0, 0.09) (0.06, 0.1)
+mesurer toutes les 0.1 s : masse \"eau\" dans rect (0, 0.1) (0.06, 0.3) comme \"dessus\", masse \"eau\" dans rect (0, 0) (0.06, 0.09) \
+comme \"dessous\"
+simuler 1 s
+"
+            );
+            let Some(r) = vent_run(&text, gpu) else {
+                return;
+            };
+            let (c_up, c_dn) = (column(&r, "dessus (kg/m)"), column(&r, "dessous (kg/m)"));
+            let (first, last) = (&r.rows[0], r.rows.last().unwrap());
+            eprintln!("{what} {kind} : eau dessus {:.6} → {:.6} kg/m, dessous {:.3e} kg/m", first[c_up], last[c_up], last[c_dn]);
+            res.push((first[c_up], last[c_up], last[c_dn]));
+        }
+        let ((m0, m1, below), (g0, g1, _)) = (res[0], res[1]);
+        assert!((m1 / m0 - 1.0).abs() < 1e-6, "{what} : membrane, eau dessus {m0} → {m1}");
+        assert!(below.abs() < 1e-9, "{what} : membrane, {below} kg/m d'eau dessous");
+        assert!(g1 < 0.5 * g0, "{what} : grille, eau dessus {g0} → {g1}");
+    }
+}

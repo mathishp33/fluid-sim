@@ -164,8 +164,6 @@ EXPERIENCES.md (protocoles).
   - la chaleur passe encore par l'escalier : les mailles coupées restent fluides (fluide « mort », au repos, dans la forme), la
     conduction et l'échange avec le solide se font sur ses mailles entières ;
   - d'autres formes (polygone, forme d'un corps), et un solide lisse qui se déplace (aujourd'hui, seule sa surface glisse ou tourne).
-- [M] Membrane sélective : faces ouvertes à une seule phase — évent qui laisse passer le gaz et retient le liquide, filtre qui
-  retient une poudre.
 - [M] Trémie : émetteur de grains à débit massique et à fraction choisie (sablier, charbon qui alimente un feu) ; l'émetteur
   remplit sa maille d'une seule phase, ce qui ne convient pas à une poudre (à vérifier).
 

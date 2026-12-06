@@ -2237,23 +2237,25 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             push(proto, Action::Valve { zone, open }, ln);
         }
-        "grille" => {
+        // membrane : grille que le gaz seul traverse (trous de 1 mm, 40 % ouverte par défaut)
+        "grille" | "membrane" => {
+            let membrane = cmd == "membrane";
             let zone = p.zone()?;
-            let (mut hole, mut open) = (0.01, 0.6);
+            let (mut hole, mut open) = if membrane { (0.001, 0.4) } else { (0.01, 0.6) };
             while !p.done() {
                 let w = p.word("une option (trous, ouverte)")?;
                 match w.as_str() {
-                    "trous" => hole = p.quantity(Dim::Length, "la taille des trous")?,
+                    "trous" | "pores" => hole = p.quantity(Dim::Length, "la taille des trous")?,
                     "ouverte" => {
                         open = p.number("la fraction ouverte")?;
                         if !(open > 0.0 && open < 1.0) {
                             return p.err("la fraction ouverte est entre 0 et 1");
                         }
                     }
-                    o => return p.err(format!("option « {o} » inconnue après « grille » : trous <d>, ouverte <f>")),
+                    o => return p.err(format!("option « {o} » inconnue après « {cmd} » : trous <d>, ouverte <f>")),
                 }
             }
-            push(proto, Action::Grille { zone, hole, open }, ln);
+            push(proto, Action::Grille { zone, hole, open, membrane }, ln);
         }
         "bord" => {
             let side = match p.word("le côté (gauche, droite, bas, haut)")?.as_str() {

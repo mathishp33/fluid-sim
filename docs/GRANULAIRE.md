@@ -100,7 +100,7 @@ Validé : vitesse = loi à 1e-5 près ; diamètre ÷ 2 → ×2.01 à 1000 K (cin
   D ~ 500 m²/s), puis transport du fluide seul au pas suivant ; fermeture et travail de pression comptent ∇·(u + q). Une cellule de grains
   dense NON poreuse (paquet décollé de son appui) est close au fluide des pores (`SEAL_GAP`) : sinon l'air en sortait par la face d'une
   voisine poreuse et rien n'arrêtait son tassement (α_s jusqu'à 1, 3e8 Pa sur l'effondrement sans frottement d'une colonne de sable).
-  Validé : air soufflé à 0.3 m/s sous un lit de morceaux de 1 cm → 0.3000 m/s à travers le lit, perte de charge 223.7 Pa/m (Ergun 223.7),
+  Validé : air soufflé à 0.3 m/s sous un lit de morceaux de 1 cm → 0.3001 m/s à travers le lit, perte de charge 223.7 Pa/m (Ergun 223.7),
   lit immobile ; lit au repos (grains de 1 cm ou de 0.3 mm) : |q| < 1e-9 m/s ; GPU identique.
 - **deux pressions** (lits perméables : cellules `skel`, `MultiphaseSim::sigma` ; `solve_skeleton`, `k_sk_*` sur le GPU) : dans les
   cellules poreuses TASSÉES (α_s ≥ α_max − 0.1), p est la pression du fluide des pores (fermeture, thermodynamique, Ergun) et σ' ≥ 0 la
@@ -122,7 +122,7 @@ Validé : vitesse = loi à 1e-5 près ; diamètre ÷ 2 → ×2.01 à 1000 K (cin
   Validé : lit au repos, contact = poids au-dessus (1523 Pa pour 1523, grains de 1 cm ou de 0.3 mm) ; sable de 0.3 mm dans l'air (U_mf
   d'Ergun 8.9 cm/s) soufflé à 0.5 U_mf : perte de charge d'Ergun à 1 % (1507 Pa pour 1495), contact = poids − traînée à 1 % (1454 pour
   1466), lit immobile ; à 1.4 U_mf : contacts à 0, le lit gonfle (centre de masse +7.5 mm en 1 s ; Kozeny : ~7 mm à l'équilibre) ; sable
-  de 2 mm dans l'eau (U_mf 2.4 cm/s) à 0.84 U_mf, entrée montée en 0.2 s : perte de charge à 0.5 %, contact 419 Pa pour 411 (le fluide
+  de 2 mm dans l'eau (U_mf 2.4 cm/s) à 0.84 U_mf, entrée montée en 0.2 s : perte de charge à 0.5 %, contact 417 Pa pour 411 (le fluide
   porte 77 % du poids) ; sable de 2 mm dans l'air à 0.5 et 0.9 m/s : 2073 Pa pour 2074, 732 pour 768. Tas de sable de 0.3 mm : à 20°, il
   tient (|u| < 1e-4 m/s, toutes ses cellules tassées à deux pressions ; sous le sommet, le contact est moindre que le poids — la voûte
   des tas) ; à 50°, avalanche jusqu'à 28.9° ; colonne de 4 × 8 cm (φ = 32°) : tas de 3.0 cm aux flancs à 17° (expériences de Lube et al.

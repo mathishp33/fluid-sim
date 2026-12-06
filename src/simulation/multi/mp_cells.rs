@@ -73,11 +73,18 @@ pub enum MpEffect {
     /// micro-ondes), répartie entre ses groupes au prorata de leur capacité calorifique (ils chauffent au même rythme). Le fluide
     /// la traverse librement.
     FluidHeater { w: f64 },
+    /// membrane sélective : une grille (trous de `hole` m, fraction ouverte `open`, faces fermées au mélange, arrête les grains) qui
+    /// ne laisse percoler que le GAZ — évent respirant, membrane hydrophobe. Sur ses faces, la conductance de Darcy est celle du gaz
+    /// de la membrane, multipliée par la part de gaz du fluide de la maille amont, et seul le gaz est transporté : un liquide posé
+    /// dessus y reste, le gaz qui pousse la traverse (et bulle dans le liquide, s'il est poussé vers lui).
+    Membrane { hole: f64, open: f64 },
 }
 
 impl MpEffect {
-    pub const KINDS: [&'static str; 12] =
-        ["Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur", "Évent", "Chauffe-fluide"];
+    pub const KINDS: [&'static str; 13] = [
+        "Puits", "Émetteur", "Accélérateur", "Téléporteur", "Grille", "Vanne", "Pompe", "Éponge", "Clapet", "Ventilateur", "Évent", "Chauffe-fluide",
+        "Membrane",
+    ];
     pub fn kind_name(&self) -> &'static str {
         match self {
             MpEffect::Sink { .. } => "Puits",
@@ -92,6 +99,7 @@ impl MpEffect {
             MpEffect::Fan { .. } => "Ventilateur",
             MpEffect::Vent { .. } => "Évent",
             MpEffect::FluidHeater { .. } => "Chauffe-fluide",
+            MpEffect::Membrane { .. } => "Membrane",
         }
     }
     /// clapet anti-retour vers (dx, dy) (signes des composantes ; (0, 0) : aucun) au seuil d'ouverture `crack` (Pa)
@@ -331,8 +339,8 @@ impl MultiphaseSim {
                     pin[c] = Some(PinInfo { kind: 2, phase: phase.min(self.reg.phases.len() - 1), temp, tp_dest: None });
                     fx.fix_nozzle(i, j, vx, vy);
                 }
-                // grille : faces fermées au mélange (le fluide passe par percolation, les grains ne passent pas)
-                Some(MpEffect::Grille { .. }) => fx.fix_faces(i, j, 0.0),
+                // grille, membrane : faces fermées au mélange (le fluide — le gaz seul — passe par percolation, les grains ne passent pas)
+                Some(MpEffect::Grille { .. } | MpEffect::Membrane { .. }) => fx.fix_faces(i, j, 0.0),
                 // évent : réservoir de fluide ambiant à sa pression, faces libres
                 Some(MpEffect::Vent { .. }) => {
                     pin[c] = Some(PinInfo { kind: 2, phase: self.ambient_phase, temp: self.t_ambient, tp_dest: None });

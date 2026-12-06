@@ -74,16 +74,23 @@ fn k_red_dt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocati
         }
         if (S[O_flame + i] > 1.0) { v[6] = 1.0; }
         if (has(F_GRAN)) { v[7] = max_settling_at(i); }
-        // percolation : |q| dt ≤ 0.4 du fluide de la cellule amont (faces droite et haut de la cellule ; miroir de max_darcy_speed)
+        // percolation : |q| dt ≤ 0.4 du fluide (du gaz, à travers une membrane) de la cellule amont (faces droite et haut de la cellule ;
+        // miroir de max_darcy_speed)
         if (perc_on()) {
             let ci = i % P.nx; let cj = i / P.nx;
             if (ci + 1u < P.nx) {
                 let q = S[O_qu + uidx(ci + 1u, cj)];
-                if (q != 0.0) { let dn = select(i + 1u, i, q > 0.0); v[7] = max(v[7], 1.25 * abs(q) / max(fluid_frac(dn), 0.05)); }
+                if (q != 0.0) {
+                    let dn = select(i + 1u, i, q > 0.0);
+                    v[7] = max(v[7], 1.25 * abs(q) / max(perc_pool(dn, select(i, i + 1u, q > 0.0)), 0.05));
+                }
             }
             if (cj + 1u < P.ny) {
                 let q = S[O_qv + vidx(ci, cj + 1u)];
-                if (q != 0.0) { let dn = select(i + P.nx, i, q > 0.0); v[7] = max(v[7], 1.25 * abs(q) / max(fluid_frac(dn), 0.05)); }
+                if (q != 0.0) {
+                    let dn = select(i + P.nx, i, q > 0.0);
+                    v[7] = max(v[7], 1.25 * abs(q) / max(perc_pool(dn, select(i, i + P.nx, q > 0.0)), 0.05));
+                }
             }
         }
     }

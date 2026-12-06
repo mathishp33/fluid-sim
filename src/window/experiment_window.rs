@@ -207,6 +207,7 @@ CONDITIONS INITIALES ET ACTIONS (instantanées)
         s'ouvre quand l'amont dépasse l'aval du seuil, se referme quand l'écoulement s'inverse ; côtés fermés) · clapet <zone> retiré
   chauffage <zone> 2e5 W/m³   (puissance des mailles solides de la zone, leur température gardée : l'actionneur d'un régulateur)
   chauffer <zone> à 5000 W/m3   (chauffe-fluide : puissance apportée au fluide de la zone ; 0 W/m3 le retire)
+  membrane <zone> [trous 1 mm] [ouverte 0.4]   (grille que le gaz seul traverse : évent respirant, le liquide reste)
   éponge <zone> [temps 0.1 s] [vers (vx, vy) m/s] [uniforme]   (bord absorbant : la vitesse ramenée au repos, en rampe jusqu'à 1/τ au fond)
   téléporteur <zone> vers (x, y) [0.5 m/s] [rayon 2 cm]   (aspire dans la zone, rejette le même débit autour de (x, y))
   bord gauche|droite|bas|haut  mur | ouvert [p] | entrée (vx, vy) [à T] [\"fluide\"] | sortie (vx, vy)   (vitesse vers l'extérieur)
@@ -808,6 +809,7 @@ impl ExperimentWindow {
                     ("ventilateur", "ventilateur rect (0.1, 0) (0.12, 0.1) (2, 0) m/s pression 20 Pa"),
                     ("évent", "évent rect (0.2, 0.3) (0.22, 0.32)"),
                     ("chauffe-fluide", "chauffer rect (0, 0) (0.1, 0.01) à 5000 W/m3"),
+                    ("membrane", "membrane rect (0.1, 0.2) (0.2, 0.21)"),
                     ("réguler", "réguler p en (0.15, 0.1) à 110 kPa par u gain 2e-4 intégrale 0.2 s entre -1 et 1 : pompe rect (0.05, 0.1) (0.06, 0.12) ({u}, 0) m/s"),
                     ("sauver état", "sauver état \"etat\""),
                     ("sauver image", "sauver image \"image\" température"),

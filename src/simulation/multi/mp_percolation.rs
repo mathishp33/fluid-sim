@@ -79,17 +79,39 @@ fn kozeny(d: f64, eps: f64) -> f64 {
 }
 
 impl MultiphaseSim {
-    /// cellule grille (laisse passer le fluide, arrête les grains)
+    /// cellule grille ou membrane (laisse passer le fluide — le gaz seul pour une membrane —, arrête les grains)
     #[inline]
     pub(crate) fn is_grille(&self, c: usize) -> bool {
-        matches!(self.special[c], Some(MpEffect::Grille { .. }))
+        matches!(self.special[c], Some(MpEffect::Grille { .. } | MpEffect::Membrane { .. }))
     }
 
-    /// (ρ, μ) du fluide (phases non granulaires) de la cellule ; (0, 0) sans fluide
+    /// cellule membrane sélective (ne laisse percoler que le gaz)
+    #[inline]
+    pub(crate) fn is_membrane(&self, c: usize) -> bool {
+        matches!(self.special[c], Some(MpEffect::Membrane { .. }))
+    }
+
+    /// part de gaz du fluide (phases non granulaires) de la cellule ; 0 sans fluide
+    fn gas_share(&self, c: usize) -> f64 {
+        let (mut a, mut ag) = (0.0, 0.0);
+        for (k, ph) in self.reg.phases.iter().enumerate() {
+            if !ph.is_granular() {
+                let ak = self.alpha[k][c].max(0.0);
+                a += ak;
+                if ph.is_gas() {
+                    ag += ak;
+                }
+            }
+        }
+        if a > 1e-12 { ag / a } else { 0.0 }
+    }
+
+    /// (ρ, μ) du fluide (phases non granulaires ; gazeuses seules dans une membrane) de la cellule ; (0, 0) sans fluide
     fn pore_fluid(&self, c: usize) -> (f64, f64) {
+        let gas_only = self.is_membrane(c);
         let (mut a, mut m, mut mu) = (0.0, 0.0, 0.0);
         for (k, ph) in self.reg.phases.iter().enumerate() {
-            if ph.is_granular() {
+            if ph.is_granular() || (gas_only && !ph.is_gas()) {
                 continue;
             }
             let ak = self.alpha[k][c].max(0.0);
@@ -110,7 +132,7 @@ impl MultiphaseSim {
         if self.is_solid(c) || self.pinned(c) {
             return None;
         }
-        if let Some(MpEffect::Grille { hole, open }) = self.special[c] {
+        if let Some(MpEffect::Grille { hole, open } | MpEffect::Membrane { hole, open }) = self.special[c] {
             let (rho, mu) = self.pore_fluid(c);
             let (d, eps) = (hole.max(1e-5), open.clamp(0.05, 0.95));
             return (mu > 0.0).then_some(Porous { k: kozeny(d, eps), eps, d, rho, mu });
@@ -371,6 +393,7 @@ impl MultiphaseSim {
         // 0.3 mm, qui coulait à 0.5 m/s)
         let ps1: Vec<f64> = (0..n).map(|c| if por[c].is_some() && !skel[c] && !self.is_grille(c) { ps[c] } else { 0.0 }).collect();
         let rho_f: Vec<f64> = (0..n).map(|c| if self.is_solid(c) { 0.0 } else { self.pore_fluid(c).0 }).collect();
+        let gas: Vec<f64> = (0..n).map(|c| if self.is_solid(c) { 0.0 } else { self.gas_share(c) }).collect();
         let face = |a: usize, b: usize, g: f64| -> (f64, f64) {
             let (pa, pb) = (por[a], por[b]);
             if (pa.is_none() && pb.is_none()) || sealed[a] || sealed[b] || self.is_solid(a) || self.is_solid(b) || self.pinned(a) || self.pinned(b) {
@@ -383,9 +406,17 @@ impl MultiphaseSim {
             };
             // moteur : poids du fluide ρ_f g_n (p : pression du fluide des pores ; p − p_s dans les cellules à une pression)
             let drive = rf * g * dx + ps1[b] - ps1[a];
-            let gm = ((self.p[b] - self.p[a]) - drive).abs() / dx;
+            // gradient dans le milieu poreux : entre une maille poreuse et une maille libre, toute la chute se fait sur la demi-maille
+            // poreuse (sans ce facteur 2, une grille d'une maille passait 10 % de trop sous 20 Pa : le terme d'Ergun en q² sous-évalué)
+            let half = if pa.is_some() != pb.is_some() { 2.0 } else { 1.0 };
+            let gm = half * ((self.p[b] - self.p[a]) - drive).abs() / dx;
             let inv = |p: Option<Porous>| p.map_or(0.0, |q| 1.0 / q.conductance(gm));
-            let c = 2.0 / (inv(pa) + inv(pb));
+            let mut c = 2.0 / (inv(pa) + inv(pb));
+            // face d'une membrane : le gaz seul passe, conductance × part de gaz de la maille amont (sens de la pression du pas
+            // précédent ; ρ_f de la membrane est celui de son gaz, le moteur équilibre donc gaz et liquide de part et d'autre)
+            if self.is_membrane(a) || self.is_membrane(b) {
+                c *= if (self.p[b] - self.p[a]) - drive > 0.0 { gas[b] } else { gas[a] };
+            }
             (c, c * drive / dx)
         };
         let mut df = DarcyFaces { cu: vec![0.0; (nx + 1) * ny], du: vec![0.0; (nx + 1) * ny], cv: vec![0.0; nx * (ny + 1)], dv: vec![0.0; nx * (ny + 1)], skel };
@@ -450,15 +481,21 @@ impl MultiphaseSim {
         (0..self.reg.phases.len()).filter(|&k| !self.reg.phases[k].is_granular()).map(|k| self.alpha[k][c].max(0.0)).sum()
     }
 
-    /// vitesse équivalente pour la borne de pas (dt ≤ 0.5 dx / w) : w = 1.25 |q| / (part fluide de la cellule amont), donc |q| dt ≤ 0.4
-    /// de son fluide par face
+    /// part gazeuse de la cellule
+    fn gas_fraction_of(&self, c: usize) -> f64 {
+        (0..self.reg.phases.len()).filter(|&k| self.reg.phases[k].is_gas()).map(|k| self.alpha[k][c].max(0.0)).sum()
+    }
+
+    /// vitesse équivalente pour la borne de pas (dt ≤ 0.5 dx / w) : w = 1.25 |q| / (part fluide de la cellule amont — gazeuse à
+    /// travers une membrane), donc |q| dt ≤ 0.4 de son fluide par face
     pub(crate) fn max_darcy_speed(&self) -> f64 {
         let (nx, ny) = (self.nx, self.ny);
         let mut w = 0.0f64;
         let mut look = |q: f64, a: usize, b: usize| {
             if q != 0.0 {
                 let d = if q > 0.0 { a } else { b };
-                w = w.max(1.25 * q.abs() / self.fluid_fraction_of(d).max(0.05));
+                let pool = if self.is_membrane(a) || self.is_membrane(b) { self.gas_fraction_of(d) } else { self.fluid_fraction_of(d) };
+                w = w.max(1.25 * q.abs() / pool.max(0.05));
             }
         };
         for j in 0..ny {
@@ -476,7 +513,12 @@ impl MultiphaseSim {
 
     /// Transport du FLUIDE par les flux de Darcy de la dernière projection (self.q_u, self.q_v) pendant dt : à travers chaque face, le
     /// volume |q| dt/dx du fluide de la cellule amont (sa composition, ses températures) passe dans l'autre ; les grains ne bougent pas.
-    /// Sortie de chaque cellule bornée à 90 % de son fluide (évaluée sur l'état d'avant l'opérateur, flux simultanés).
+    /// Sortie de chaque cellule bornée à 90 % de son fluide (évaluée sur l'état d'avant l'opérateur, flux simultanés). À travers une
+    /// face de membrane, c'est le GAZ de la cellule amont qui passe (sortie gazeuse bornée à 90 % de son gaz).
+    /// Le fluide de la donneuse est mesuré par son VOLUME Σ m_k / ρ_k(p, T_k), pas par Σ α_k : α est celui d'avant l'advection du pas,
+    /// et la maille en amont d'une grille, où le mélange entre sans pouvoir sortir, est alors trop pleine (m/α > ρ). Lu en m/α, le
+    /// volume q dt emportait 12 % de masse de trop (air à 0.12 m/s à travers une grille d'1 mm) : la projection compensait en abaissant
+    /// q, d'où une divergence parasite de part et d'autre de la grille et, par le travail de pression, l'air en amont chauffé de 10 K.
     pub(crate) fn percolate(&mut self, dt: f64) {
         if !self.q_u.iter().chain(self.q_v.iter()).any(|&q| q != 0.0) {
             return;
@@ -485,16 +527,35 @@ impl MultiphaseSim {
         let n = nx * ny;
         let np = self.reg.phases.len();
         let fluid: Vec<bool> = self.reg.phases.iter().map(|p| !p.is_granular()).collect();
-        let af: Vec<f64> = (0..n).map(|c| if self.is_solid(c) { 0.0 } else { self.fluid_fraction_of(c) }).collect();
-        // (donneuse, receveuse, volume) des faces
-        let mut moves: Vec<(usize, usize, f64)> = vec![];
+        let gas: Vec<bool> = self.reg.phases.iter().map(|p| p.is_gas()).collect();
+        // volume de chaque phase fluide (fraction de maille) : V_k = m_k / ρ_k(p, T_k) ; fluide et gaz de chaque maille
+        let mut vk = vec![vec![0.0; n]; np];
+        let (mut af, mut ag) = (vec![0.0; n], vec![0.0; n]);
+        for c in 0..n {
+            if self.is_solid(c) {
+                continue;
+            }
+            for k in 0..np {
+                let m = self.mass[k][c];
+                if fluid[k] && m > 0.0 {
+                    let v = m / self.reg.phases[k].rho(self.p[c], self.phase_temp(k, c)).max(1e-30);
+                    vk[k][c] = v;
+                    af[c] += v;
+                    if gas[k] {
+                        ag[c] += v;
+                    }
+                }
+            }
+        }
+        // (donneuse, receveuse, volume, face de membrane : gaz seul) des faces
+        let mut moves: Vec<(usize, usize, f64, bool)> = vec![];
         for j in 0..ny {
             for i in 1..nx {
                 let q = self.q_u[j * (nx + 1) + i];
                 if q != 0.0 {
                     let (a, b) = (j * nx + i - 1, j * nx + i);
                     let (d, r) = if q > 0.0 { (a, b) } else { (b, a) };
-                    moves.push((d, r, q.abs() * dt / dx));
+                    moves.push((d, r, q.abs() * dt / dx, self.is_membrane(a) || self.is_membrane(b)));
                 }
             }
         }
@@ -504,34 +565,39 @@ impl MultiphaseSim {
                 if q != 0.0 {
                     let (a, b) = ((j - 1) * nx + i, j * nx + i);
                     let (d, r) = if q > 0.0 { (a, b) } else { (b, a) };
-                    moves.push((d, r, q.abs() * dt / dx));
+                    moves.push((d, r, q.abs() * dt / dx, self.is_membrane(a) || self.is_membrane(b)));
                 }
             }
         }
-        let mut out = vec![0.0; n];
-        for &(d, _, v) in &moves {
+        let (mut out, mut out_g) = (vec![0.0; n], vec![0.0; n]);
+        for &(d, _, v, g) in &moves {
             out[d] += v;
+            if g {
+                out_g[d] += v;
+            }
         }
-        let scale: Vec<f64> = (0..n).map(|c| if out[c] > 0.9 * af[c] { 0.9 * af[c] / out[c] } else { 1.0 }).collect();
+        let cap = |o: f64, a: f64| if o > 0.9 * a { 0.9 * a / o } else { 1.0 };
+        let scale: Vec<f64> = (0..n).map(|c| cap(out[c], af[c])).collect();
+        let scale_g: Vec<f64> = (0..n).map(|c| scale[c].min(cap(out_g[c], ag[c]))).collect();
         let (mass0, tg0) = (self.mass.clone(), self.tg.clone());
         let mut touched = vec![false; n];
-        for (d, r, v) in moves {
-            let vol = v * scale[d];
-            if vol <= 0.0 || af[d] <= 1e-12 {
+        for (d, r, v, g_only) in moves {
+            let (vol, pool) = if g_only { (v * scale_g[d], ag[d]) } else { (v * scale[d], af[d]) };
+            if vol <= 0.0 || pool <= 1e-12 {
                 continue;
             }
             for k in 0..np {
-                if !fluid[k] || mass0[k][d] <= 0.0 {
+                if !fluid[k] || (g_only && !gas[k]) || mass0[k][d] <= 0.0 {
                     continue;
                 }
                 let g = self.group_of[k];
-                let dm = vol * mass0[k][d] / af[d];
+                let dm = vol * mass0[k][d] / pool;
                 let de = dm * self.reg.phases[k].e_int(tg0[g][d]);
                 self.mass[k][d] -= dm;
                 self.mass[k][r] += dm;
                 self.eg[g][d] -= de;
                 self.eg[g][r] += de;
-                self.count_transfer(k, d, r, vol * self.alpha[k][d] / af[d], dm);
+                self.count_transfer(k, d, r, vol * vk[k][d] / pool, dm);
             }
             touched[d] = true;
             touched[r] = true;
