@@ -5,27 +5,41 @@ qui coule, un projectile, un piston, une palette qui fait des vagues, un clapet 
 cellules spéciales du TODO), un agitateur qui tourne. Ce ne sont pas des poudres : la phase granulaire (GRANULAIRE.md) ne rend ni
 leur forme ni leur inertie propre.
 
-Document de conception (2026-11-24). Les choix du § 9 sont validés. Les étapes 0 (préparation, aucun résultat changé), 1 (corps
-FIXES : l'eau les contourne sans y entrer), 2 (mouvement IMPOSÉ : piston, palette, batteur à vagues), 3 (corps LIBRES : flotteur,
-clapet, pendule, corps qui coule) et 4 (CONTACTS : rebonds, frottement, empilements) sont faites, ainsi que la CHALEUR des corps
-(étape 5 : une température par corps, échangée avec le fluide) (§ 8, `mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`). La
-traînée d'un corps EN MOUVEMENT converge en maillage, mais reste approchée à 10 mailles par diamètre (§ 8). Reste le GPU (étape 5,
-§ 7).
+Document de conception (2026-11-24), puis journal de ce qui a été fait (§ 8).
+- **Fait** :
+  - étape 0, préparation (aucun résultat changé) ;
+  - étape 1, corps FIXES : l'eau les contourne sans y entrer ;
+  - étape 2, mouvement IMPOSÉ : piston, palette, batteur à vagues ;
+  - étape 3, corps LIBRES : flotteur, clapet, pendule, corps qui coule ;
+  - étape 4, CONTACTS : rebonds, frottement, empilements ;
+  - étape 5 en partie : la CHALEUR des corps (une température par corps) ;
+  - puis les mécanismes (bielle-manivelle, roues, engrenages, pièces en formules), les groupes de contact, le bilan de volume des
+    mailles balayées et le glissement des faces coupées.
+- **Code** : `mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`, `mp_mechanism.rs`.
+- **Reste** : le GPU (étape 5, § 7). Les scènes avec des corps se calculent sur le CPU.
+- **Comment lire ce document.** Les §§ 1 à 6 posent le problème et la méthode. Là où la mise en œuvre s'en est écartée, le § 6.2
+  le dit (« Ce que l'étape n a changé »).
+- **Ailleurs** : les chiffres au § 7 et dans MESURES.md, les défauts qui restent dans BUGFIXES.md § 1, l'architecture d'ensemble
+  dans PHYSICS.md § 11.7.
 
-**En bref — recommandation**
+**En bref — la recommandation de départ**
 
 - Corps **rigides** seulement (pas de déformation), en 2D : trois degrés de liberté (DDL) x, y, θ.
-- Mouvement **libre, bloqué axe par axe, autour d'un pivot, ou imposé** : un masque de DDL et une loi de mouvement par corps, pas une
-  architecture à part (§ 5). On commence par le mouvement imposé.
+- Mouvement **libre, bloqué axe par axe, autour d'un pivot, ou imposé** : un masque de DDL et une loi de mouvement par corps, pas
+  une architecture à part (§ 5). On commence par le mouvement imposé.
 - Formes simples : disque, rectangle, polygone convexe. À chaque pas, la position exacte donne la FRACTION de chaque maille occupée
   par le corps : pas de marches d'escalier, pas de saut de pression quand une maille change de camp.
-- Couplage par **domaine fictif à une vitesse** (Patankar ; « Rigid fluid » de Carlson et al. en image de synthèse) : le corps est une
-  « phase » rigide du mélange ; la projection actuelle pousse le fluide hors du volume qu'il balaie, puis la vitesse dans le corps
-  est ramenée à un mouvement rigide. C'est le cousin direct du modèle actuel (une vitesse par maille, fermeture Σ α = 1). Repli si
-  les corps plus légers que l'eau posent problème : couplage monolithique dans la projection (Batty et al. 2007, Gibou & Min 2012).
+- Couplage par **domaine fictif à une vitesse** (Patankar ; « Rigid fluid » de Carlson et al. en image de synthèse) : le corps est
+  une « phase » rigide du mélange ; la projection actuelle pousse le fluide hors du volume qu'il balaie, puis la vitesse dans le
+  corps est ramenée à un mouvement rigide. C'est le cousin direct du modèle actuel (une vitesse par maille, fermeture Σ α = 1).
+  Repli si les corps plus légers que l'eau posent problème : couplage monolithique dans la projection (Batty et al. 2007, Gibou &
+  Min 2012).
 - Contacts souples (ressort-amortisseur) contre les parois et entre corps ; une température par corps au début ; corps inertes (ni
   fusion ni combustion) au début.
 - Les solides fixes actuels (mailles pleines) restent tels quels.
+- Ce qui a changé en route :
+  - les faces s'ouvrent au fluide à 1 − α, comme en porosité FAVOR (étape 1) ;
+  - les corps libres sont couplés de façon monolithique dès l'étape 3 (§ 6.2).
 
 ## 1. Ce qu'il faut simuler
 
@@ -46,8 +60,8 @@ Hors champ : corps déformables (élasticité, tissus), ruptures, corps plus min
   énergie et une température (conduction fluide ↔ solide), et un comportement thermique `thermal[c]` (passif, isotherme, chauffant).
 - Les faces d'une maille solide sont fermées : `face_velocities` (mp_pressure.rs) met la vitesse à 0 dès qu'une des deux mailles est
   solide ; glissement libre pour la viscosité, non-glissement pour le frottement des grains (mp_friction.rs).
-- `is_solid(c)` est testé partout : ~130 endroits côté CPU (transport PLIC, pression, forces, thermique, espèces, grains, percolation,
-  rendu) et ~80 dans le WGSL. Une maille ne change de camp que par un outil (pinceau), entre deux pas.
+- `is_solid(c)` est testé partout : ~130 endroits côté CPU (transport PLIC, pression, forces, thermique, espèces, grains,
+  percolation, rendu) et ~80 dans le WGSL. Une maille ne change de camp que par un outil (pinceau), entre deux pas.
 - Pour des solides mobiles, cela pose quatre problèmes :
   1. En tout ou rien, un corps qui avance d'une maille fait disparaître d'un coup le fluide de la maille couverte. Dans un liquide
      raide (Tait), c'est un pic de pression.
@@ -61,17 +75,17 @@ Hors champ : corps déformables (élasticité, tissus), ruptures, corps plus min
    d'aire des faces).
 2. **Mailles qui changent de camp.** Elles sont « fraîches » quand le corps les découvre, « mortes » quand il les couvre. D'où vient
    le fluide d'une maille fraîche (masse, énergie, composition) ? Où va celui d'une maille morte ? C'est la première source
-   d'oscillations de pression parasites des méthodes à interface nette (Lee et al. 2011). Seo & Mittal (2011) les réduisent d'un ordre
-   de grandeur en rétablissant la conservation locale de la masse.
+   d'oscillations de pression parasites des méthodes à interface nette (Lee et al. 2011). Seo & Mittal (2011) les réduisent d'un
+   ordre de grandeur en rétablissant la conservation locale de la masse.
 3. **Condition à la paroi** : le fluide colle au corps (vitesse V + ω × r), et le volume balayé par le corps doit sortir de la
    maille. La projection doit le savoir.
 4. **Force et couple du fluide sur le corps** : on peut intégrer la pression et le frottement sur sa surface, ou les déduire de
    l'échange de quantité de mouvement.
 5. **Intégration du mouvement et masse ajoutée.** Un corps léger dans un fluide dense (bouchon dans l'eau) accélère avec le fluide
    qu'il déplace. Un couplage explicite (forces du pas d'avant) devient instable quand ρ_corps / ρ_fluide descend sous ~1 (Causin,
-   Gerbeau & Nobile 2005). La limite est d'environ 1.2 pour le forçage direct d'Uhlmann (2005), et d'environ 0.3 avec les améliorations
-   de Kempe & Fröhlich (2012). Dans l'air, tout solide est des centaines de fois plus dense, sans souci ; dans l'eau, le bois (~0.6),
-   la glace (0.92) et le liège (~0.24) sont sous la barre.
+   Gerbeau & Nobile 2005). La limite est d'environ 1.2 pour le forçage direct d'Uhlmann (2005), et d'environ 0.3 avec les
+   améliorations de Kempe & Fröhlich (2012). Dans l'air, tout solide est des centaines de fois plus dense, sans souci ; dans l'eau,
+   le bois (~0.6), la glace (0.92) et le liège (~0.24) sont sous la barre.
 6. **Contraintes de mouvement** : axes bloqués, pivot, mouvement imposé, butées, ressorts.
 7. **Contacts** : corps ↔ parois et solides fixes, corps ↔ corps. Le film de fluide qui se vide entre deux surfaces qui se
    rapprochent (lubrification) n'est pas résolu à l'échelle de la maille.
@@ -112,18 +126,18 @@ fraction d'aire ouverte, et les équations sont écrites avec ces fractions (Hir
 
 **Domaine fictif : le corps est du fluide rendu rigide.** Tout le domaine, corps compris (avec sa masse volumique), est traité comme
 un fluide ; la vitesse dans le corps est ensuite contrainte à un mouvement rigide.
-- La contrainte passe par un multiplicateur de Lagrange distribué (Glowinski, Pan, Hesla & Joseph 1999), ou directement : on projette
-  la vitesse sur le mouvement rigide de même quantité de mouvement et de même moment cinétique (Patankar et al. 2000 ; Sharma &
-  Patankar 2005 ; Apte, Martin & Patankar 2009).
+- La contrainte passe par un multiplicateur de Lagrange distribué (Glowinski, Pan, Hesla & Joseph 1999), ou directement : on
+  projette la vitesse sur le mouvement rigide de même quantité de mouvement et de même moment cinétique (Patankar et al. 2000 ;
+  Sharma & Patankar 2005 ; Apte, Martin & Patankar 2009).
 - L'image de synthèse fait la même chose : « Rigid fluid » (Carlson, Mucha & Turk 2004) simule le corps comme du fluide puis le rend
   rigide, pour un surcoût proportionnel au nombre de corps.
 - La force du fluide n'a pas à être intégrée sur la surface : elle est dans la quantité de mouvement.
-- Apte et al. signalent des difficultés quand la masse volumique saute fortement sur une maille ; ce simulateur traite déjà des sauts
-  eau / air de 1000 sur une maille.
+- Apte et al. signalent des difficultés quand la masse volumique saute fortement sur une maille ; ce simulateur traite déjà des
+  sauts eau / air de 1000 sur une maille.
 
 **Pénalisation.** Le corps devient un milieu poreux de perméabilité quasi nulle (terme de Brinkman ; Angot, Bruneau & Fabrie 1999).
-C'est très simple, mais raide, et la précision dépend du paramètre de pénalisation. La percolation d'Ergun existe déjà ici : un corps
-« grille très fermée » serait une pénalisation.
+C'est très simple, mais raide, et la précision dépend du paramètre de pénalisation. La percolation d'Ergun existe déjà ici : un
+corps « grille très fermée » serait une pénalisation.
 
 **Couplage monolithique dans la projection.** Les vitesses des corps deviennent des inconnues de la projection.
 - C'est l'approche de Batty, Bertails & Bridson (2007 : cadre variationnel avec fractions d'aire, écoulement sous la maille), de
@@ -136,8 +150,8 @@ C'est très simple, mais raide, et la précision dépend du paramètre de pénal
 
 **Méthodes particulaires.**
 - SPH : DualSPHysics calcule les forces du fluide sur les objets flottants et confie leur mouvement, leurs liaisons (charnières,
-  glissières, ressorts) et leurs collisions à Project Chrono, une bibliothèque de dynamique multicorps, avec un couplage dans les deux
-  sens (Martínez-Estévez et al.).
+  glissières, ressorts) et leurs collisions à Project Chrono, une bibliothèque de dynamique multicorps, avec un couplage dans les
+  deux sens (Martínez-Estévez et al.).
 - Lattice Boltzmann : rebond sur les parois mobiles et échange de quantité de mouvement (Ladd 1994).
 
 **Moteurs de corps rigides.** Box2D (2D) et Rapier (Rust, 2D et 3D) gèrent les collisions, les liaisons et le blocage des axes un
@@ -179,8 +193,8 @@ seul DDL à comparer à une solution connue).
   position) ou **fixe** ;
 - plus tard : des butées (angle mini et maxi d'un clapet), des ressorts et des amortisseurs (amarrage).
 
-Pour garder la simplicité, c'est l'ORDRE de mise en œuvre qui compte, plus que la restriction : d'abord le mouvement imposé (le corps
-pousse le fluide, en sens unique : piston, palette, agitateur), puis le mouvement libre avec le masque.
+Pour garder la simplicité, c'est l'ORDRE de mise en œuvre qui compte, plus que la restriction : d'abord le mouvement imposé (le
+corps pousse le fluide, en sens unique : piston, palette, agitateur), puis le mouvement libre avec le masque.
 
 ## 6. Ce que je propose pour ce simulateur
 
@@ -200,8 +214,8 @@ pub struct RigidBody {
 ```
 
 - La masse et l'inertie se déduisent de la forme et de ρ.
-- À chaque pas, la position donne pour chaque maille la fraction **α_c** occupée par le corps, calculée exactement : polygone découpé
-  par le carré de la maille ; pour le disque, polygone fin ou formule exacte. On a Σ α_c dx² = aire du corps, sans escalier.
+- À chaque pas, la position donne pour chaque maille la fraction **α_c** occupée par le corps, calculée exactement : polygone
+  découpé par le carré de la maille ; pour le disque, polygone fin ou formule exacte. On a Σ α_c dx² = aire du corps, sans escalier.
 - Aucun champ « corps » n'est advecté : la forme est recalculée depuis la position, sans diffusion numérique.
 
 ### 6.2 Couplage : une phase rigide dans le mélange (domaine fictif)
@@ -210,11 +224,11 @@ Le modèle actuel a déjà une vitesse par maille et la fermeture Σ m_k/ρ_k = 
 incompressible. À chaque pas :
 
 1. **Fermeture** : Σ_k m_k/ρ_k(p, T) + α_c = 1.
-   - Quand le corps avance, α_c croît dans les mailles devant lui. L'écart de fermeture entre dans le second membre de la projection,
-     comme aujourd'hui l'erreur de fermeture héritée, et la projection pousse le fluide hors de la maille. Derrière le corps, le fluide
-     revient.
-   - Il n'y a pas de maille « fraîche » ni « morte » : la fraction change continûment, et le transport conserve la masse et l'énergie
-     du fluide.
+   - Quand le corps avance, α_c croît dans les mailles devant lui. L'écart de fermeture entre dans le second membre de la
+     projection, comme aujourd'hui l'erreur de fermeture héritée, et la projection pousse le fluide hors de la maille. Derrière le
+     corps, le fluide revient.
+   - Il n'y a pas de maille « fraîche » ni « morte » : la fraction change continûment, et le transport conserve la masse et
+     l'énergie du fluide.
 2. **Quantité de mouvement** : sur les faces du corps, la masse volumique est celle du mélange, corps compris. La prédiction part de
    la vitesse rigide du pas précédent, plus la gravité.
 3. **Projection** : inchangée. Le corps y est un « fluide » dense (ou léger) : la pression voit son inertie, donc la masse ajoutée
@@ -281,8 +295,8 @@ dans l'air pour une fente A = 1e-5, un piston à 5 cm/s, des mailles de 1 cm et 
 - **Pas de temps.** La vitesse de surface des corps entre dans le CFL.
 
 **Ce que l'étape 3 a ajouté : les corps libres, en couplage MONOLITHIQUE.** La rigidification après coup (domaine fictif) ne
-convenait plus : la projection ne voit pas l'intérieur des corps (ouvertures 1 − α). La vitesse d'un corps libre est donc une inconnue
-de la projection, comme chez Batty et al. (2007) et Gibou & Min (2012).
+convenait plus : la projection ne voit pas l'intérieur des corps (ouvertures 1 − α). La vitesse d'un corps libre est donc une
+inconnue de la projection, comme chez Batty et al. (2007) et Gibou & Min (2012).
 - **Volume balayé anticipé.** Le volume que le corps balaiera au pas suivant, dt J·V, entre dans le bilan des mailles. J est la
   sensibilité de la divergence du mélange fluide + corps à la vitesse du corps, sur les faces dont il porte une part
   (`body_face_sensitivities` ; avant le 2026-12-03, celle du volume de chaque maille, routée vers la maille qui recevait le fluide
@@ -298,8 +312,8 @@ de la projection, comme chez Batty et al. (2007) et Gibou & Min (2012).
   stable, alors que le couplage explicite, essayé en comparaison, diverge.
 - **Frottement.** Les contraintes visqueuses sont calculées sur la vitesse du MÉLANGE fluide + corps des faces, u + (1 − A) V_corps
   (l'intérieur d'un corps qui bouge n'est pas un fluide au repos), et intégrées sur la part du corps des faces qu'il porte ; leur
-  dépendance linéaire en V est implicite. Un premier essai faisait payer au corps la quantité de mouvement que la projection donne au
-  fluide qu'il entraîne : c'était compter deux fois l'inertie de ce fluide, déjà dans la masse ajoutée (C_a mesuré 1.4 à 1.9).
+  dépendance linéaire en V est implicite. Un premier essai faisait payer au corps la quantité de mouvement que la projection donne
+  au fluide qu'il entraîne : c'était compter deux fois l'inertie de ce fluide, déjà dans la masse ajoutée (C_a mesuré 1.4 à 1.9).
 - **Conditions de pas.** La surface d'un corps libre parcourt au plus 0.15 maille par pas. Près d'un corps qui bouge, la viscosité
   reste explicite : la viscosité implicite ne voit pas sa vitesse, et un disque dans l'huile faisait exploser les pas plus longs.
 - **Fluide collé au corps (tout corps en mouvement, imposé ou libre).** Le transport des masses ne voit que le débit relatif
@@ -308,9 +322,9 @@ de la projection, comme chez Batty et al. (2007) et Gibou & Min (2012).
   de pression) voient la vitesse du mélange. Avant la correction du 2026-11-25, ce fluide sortait deux fois de la maille qu'il
   quitte, une fois transporté et une fois déplacé, et la projection le freinait devant le corps. Révélateur : un disque qui avance
   à la vitesse du courant, où toute force est un défaut, avait le fluide qui le borde à 0.8 V et une traînée de 2.4 ½ρU²d.
-- **Quantité de mouvement du mélange.** Le transport de la quantité de mouvement porte la vitesse du mélange w = u + (1 − A) V_corps,
-  régulière (rigide dans les corps) ; le débit s'en déduit ensuite avec la position des corps après leur pas (`mixture_to_flux`). Le
-  débit, nul dans le corps et réduit à A V au bord, ne se transporte pas comme une vitesse.
+- **Quantité de mouvement du mélange.** Le transport de la quantité de mouvement porte la vitesse du mélange w = u + (1 − A)
+  V_corps, régulière (rigide dans les corps) ; le débit s'en déduit ensuite avec la position des corps après leur pas
+  (`mixture_to_flux`). Le débit, nul dans le corps et réduit à A V au bord, ne se transporte pas comme une vitesse.
 
 ### 6.3 Contacts
 
@@ -355,15 +369,16 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
 
 ### 6.5 Avec le reste
 
-- **Surface libre** : les fractions des fluides sont renormalisées sur la partie ouverte de la maille, comme pour les grains (`agn`).
+- **Surface libre** : les fractions des fluides sont renormalisées sur la partie ouverte de la maille, comme pour les grains
+  (`agn`).
 - **Grains** : la fermeture les pousse hors du corps comme le fluide. Pour le frottement, le corps est une paroi mobile
   (non-glissement à sa vitesse).
 - **Cellules spéciales, percolation, chimie** : pas dans les mailles d'un corps au début ; les corps sont inertes (ni fusion ni
   combustion).
 - **GPU** : la même logique que le CPU, comme pour le reste. Un noyau recalcule les fractions (formes simples), des réductions (une
   par corps) font la rigidification, et le mouvement des corps tient en quelques nombres.
-- **État, interface, protocoles** : l'état complet passe en version 12 ; il faudra des scénarios, un outil « Corps » dans la fenêtre,
-  et des commandes dans le protocole d'expérience (EXPERIENCES.md), par exemple :
+- **État, interface, protocoles** : l'état complet passe en version 12 ; il faudra des scénarios, un outil « Corps » dans la
+  fenêtre, et des commandes dans le protocole d'expérience (EXPERIENCES.md), par exemple :
   - `corps disque (0.2, 0.3) rayon 2 cm "Glace" libre`
   - `corps rect … "Acier" pivot (x, y)`
   - `corps … imposé vitesse (0.1, 0) m/s`
@@ -380,7 +395,9 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
 | 5 (chaleur faite) | chaleur des corps (une température par corps), GPU, protocole                                                                                                                                                                                | corps chaud aligné sur la grille et même carré en mailles solides d'acier, dans l'eau sans pesanteur : refroidissements identiques à 0.4 % près pendant 10 s, énergie conservée à 3e-4 de la chaleur échangée ; disque d'acier à 80 °C dans l'eau sous la pesanteur : l'eau chauffée monte, énergie à 3e-5. GPU, accord CPU / GPU : à faire                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | plus tard         | fonte d'un bloc de glace, combustion d'une bûche, liaisons, butées, ressorts, formes non convexes                                                                                                                                            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-## 8. Ce qui est fait : étapes 0 (préparer l'architecture sans changer un résultat), 1 (corps fixes), 2 (mouvement imposé), 3 (corps libres) et 4 (contacts)
+## 8. Journal de ce qui est fait (2026-11-24 → 12-04)
+
+**Étape 0 (préparer l'architecture sans changer un résultat, faite le 2026-11-24).**
 
 1. **`mp_bodies.rs`**, testé à part (6 tests) :
    - corps rigide `RigidBody` (forme, matériau, position, angle, vitesses, axes libres `Dof`, pivot, mode `Motion` : libre, fixe,
@@ -399,8 +416,8 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
    seulement s'il y a des corps.
 4. **Rendu** : la part de chaque maille couverte par un corps prend la couleur de son matériau (ou de sa température), bords
    lissés par la fraction. Les infos de maille donnent la fraction.
-5. **GPU** : `gpu_unsupported_reason` refuse les scènes avec des corps (calcul sur le CPU, la raison est affichée) jusqu'à
-   l'étape 5.
+5. **GPU** : `gpu_unsupported_reason` refuse les scènes avec des corps (calcul sur le CPU, la raison est affichée) ; c'est
+   toujours le cas.
 
 **Écart au plan d'origine.** Le point « un seul endroit qui dit si une face est fermée et à quelle vitesse » n'a pas été fait : il
 ne sert pas le domaine fictif retenu au § 9. Dans un corps, les faces restent ouvertes et portent sa vitesse rigide ; c'est la
@@ -431,9 +448,9 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   (`push_fluid`, § 6.2 ; depuis le 2026-12-03, porté par les faces, voir « Bilan de volume des mailles balayées » plus bas), et la
   vitesse du corps aux faces bordées par une maille couverte sert à l'entraînement dans la projection.
   Le retour arrière du filet de sécurité remet les corps à leur place.
-- Commande `corps … vitesse (vx, vy) | rotation ω | oscillation (vx, vy) période T | oscillation rotation ω période T | pivot (x, y)`
-  (EXPERIENCES.md). Exemples : `experiences/piston.exp` (adiabatique), `experiences/vagues.exp` (batteur à vagues). État complet en
-  version 13.
+- Commande `corps … vitesse (vx, vy) | rotation ω | oscillation (vx, vy) période T | oscillation rotation ω période T | pivot (x,
+  y)` (EXPERIENCES.md). Exemples : `experiences/piston.exp` (adiabatique), `experiences/vagues.exp` (batteur à vagues). État complet
+  en version 13.
 - Depuis l'étape 3, la force du fluide sur un corps imposé est calculée et mesurable, et le mouvement imposé profite des corrections
   du fluide collé au corps (§ 6.2). Effets : disque tiré dans l'eau, saut de pression d'un pas 9.9 Pa au lieu de 1.5 (le routage du
   fluide balayé vers une seule voisine fait encore du bruit, § 8) ; palette 0.119 m/s au lieu de 0.114 ; piston identique au bit
@@ -444,9 +461,9 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   `move_bodies` les avance à la vitesse de la projection précédente. Un corps libre s'arrêtait net contre un bord du domaine ou un
   solide ; depuis l'étape 4, les contacts le repoussent, et l'arrêt net ne sert plus que de sécurité (au-delà d'une demi-maille).
 - Projection (`mp_pressure.rs`, `BodyCoupling`, `BodyLowRank`) : voir § 6.2. La force du fluide sur chaque corps est dans
-  `body_force` (le frottement à part dans `body_force_visc`), celle des contacts dans `body_contact` (amortisseur évalué à la vitesse
-  obtenue), celle d'une loi en formule dans `body_applied`. Mesures : `corps n x | y | angle | vx | vy | rotation | fx | fy | couple`,
-  les forces suivies au choix de `contact`, `loi` ou `total` (avec le poids : M a, au pas près).
+  `body_force` (le frottement à part dans `body_force_visc`), celle des contacts dans `body_contact` (amortisseur évalué à la
+  vitesse obtenue), celle d'une loi en formule dans `body_applied`. Mesures : `corps n x | y | angle | vx | vy | rotation | fx |
+  fy | couple`, les forces suivies au choix de `contact`, `loi` ou `total` (avec le poids : M a, au pas près).
 - Commande `corps … libre [bloqué x | y | rotation] [pivot (x, y)] [vitesse …] [masse volumique ρ]` (EXPERIENCES.md). Exemples :
   `experiences/flotteurs.exp` (bois et liège), `experiences/clapet.exp`.
 - Deux défauts trouvés en route, sur une cuve FERMÉE pleine d'huile où coule un disque (son niveau de pression ne tient qu'à la
@@ -481,8 +498,8 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
     moitié), le fluide balayé donne les mêmes écarts (−7 à +11 ½ρU²d) ;
   - ni l'ouverture des faces 1 − max(α_a, α_b) : la part géométrique de chaque face hors du corps donne aussi −12 à +9.
   - Ce qui le réduit : anticiper, pour un corps à mouvement imposé (et une pièce menée), le volume qu'il balaiera au pas suivant,
-    comme pour un corps libre (dt J·V dans le second membre, `push_src` pour ne pas le compter comme une erreur) — écarts de −2 à
-    +1 ½ρU²d, cinq fois moins. Mais une partie du volume est alors comptée deux fois : le disque qui suit le courant subit en moyenne
+    comme pour un corps libre (dt J·V dans le second membre, `push_src` pour ne pas le compter comme une erreur) — écarts de −2 à +1
+    ½ρU²d, cinq fois moins. Mais une partie du volume est alors comptée deux fois : le disque qui suit le courant subit en moyenne
     −1 ½ρU²d, et la traînée du disque tiré à Re = 20 passe de 2.68 à 3.44 : écarté. Piste : le même double compte (débit collé,
     volume anticipé, `push_src`) expliquerait le disque libre qui sédimente 23 % trop lentement ; il faut refaire le bilan de volume
     d'une maille que le corps balaie. Fait le 2026-12-03 : voir « Bilan de volume des mailles balayées » plus bas (C_D 2.06 et 2.11
@@ -560,16 +577,16 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   (plusieurs cylindres sur un vilebrequin).
 
 **Mécanismes généraux : roues, engrenages, pièces en formules (fait le 2026-11-27).**
-- Un mécanisme est un arbre d'angle θ et ses pièces, corps menés dont la pose est une fonction de θ ; la bielle-manivelle en est
-  un (état complet en version 20). Pièces : roues — disque, avec ses dents ou ses pales, solidaires d'un plateau d'angle phase + k θ :
+- Un mécanisme est un arbre d'angle θ et ses pièces, corps menés dont la pose est une fonction de θ ; la bielle-manivelle en est un
+  (état complet en version 20). Pièces : roues — disque, avec ses dents ou ses pales, solidaires d'un plateau d'angle phase + k θ :
   sur l'arbre (k = 1, ou le rapport d'une courroie), ou qui en engrènent une autre (k = −k′ r′/r, sens inverse) ; pièces quelconques
   dont la position et l'angle sont des formules de la rotation (crémaillère, came et poussoir, levier, pendule). Même équation de
   Lagrange ; dérivées exactes pour les pièces d'une roue, en différences centrées pour les autres.
 - Dents : en développante de cercle (angle de pression 20°, module m = 2r/n), un polygone convexe par dent, calées pour qu'une dent
   tombe dans un creux de la roue d'en face (la place des dents au point de contact se garde en roulant) ; jeux d'au moins une
   maille, une et demie au pied, pour que le fluide pris entre les dents s'échappe ; module d'au moins trois mailles. Des dents
-  trapézoïdales, essayées d'abord, se chevauchaient dans l'engrènement et coinçaient l'air dans des poches plus fines qu'une maille :
-  pointes de 35 kPa, divergence en 6 ms.
+  trapézoïdales, essayées d'abord, se chevauchaient dans l'engrènement et coinçaient l'air dans des poches plus fines qu'une
+  maille : pointes de 35 kPa, divergence en 6 ms.
 - Validations (mp_experiment_tests.rs) : engrenage 12/24 mené à 300 tr/min : rapports exacts, aucune dent dans une autre sur un pas
   de dent (aire commune < 1e-12 m²), air entre les dents à ±0.4 kPa ; roue libre sous un couple constant : ω = Γ t / I à 0.5 % ;
   pendule (pièce en formules au bout d'un bras de 10 cm, lâchée à 0.2 rad) : période 0.63595 s pour 0.63596 s ; vilebrequin : mêmes
@@ -839,7 +856,8 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone).
-- Couplage par domaine fictif (phase rigide dans le mélange), avec repli monolithique si les corps légers posent problème.
+- Couplage par domaine fictif (phase rigide dans le mélange), avec repli monolithique si les corps légers posent problème. Le repli
+  a servi dès l'étape 3 : les vitesses des corps libres sont des inconnues de la projection.
 - Ordre : corps fixes, puis mouvement imposé, puis mouvement libre, puis contacts (faits) ; une température par corps au début.
 - Pas de corps de forme quelconque au début : plus tard, par décomposition en polygones convexes.
 
@@ -864,12 +882,14 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
 - Flow Science, A fixed mesh method for general moving objects in fluid flow (note technique TN73, modèle GMO de FLOW-3D) —
   [PDF](https://flow3d.co.kr/wp-content/uploads/A-Fixed-Mesh-Method-for-General-Moving-Objects-in-Fluid-Flow.pdf).
 - F. Gibou, C. Min (2012), Efficient symmetric positive definite second-order accurate monolithic solver for fluid/solid
-  interactions, J. Comput. Phys. 231, 3246–3263 — [PDF](https://me.ucsb.edu/sites/me.ucsb.edu/files/publications/Gibou/FG_Pub38.pdf).
+  interactions, J. Comput. Phys. 231, 3246–3263 —
+  [PDF](https://me.ucsb.edu/sites/me.ucsb.edu/files/publications/Gibou/FG_Pub38.pdf).
 - R. Glowinski, T.-W. Pan, T. I. Hesla, D. D. Joseph (1999), A distributed Lagrange multiplier/fictitious domain method for
   particulate flows, Int. J. Multiphase Flow 25, 755–794 —
   [PDF](https://dept.aem.umn.edu/people/faculty/joseph/archive/docs/IJMF-1999.25-DLM-FDM.pdf).
 - R. Glowinski, T.-W. Pan, T. I. Hesla, D. D. Joseph, J. Périaux (2001), A fictitious domain approach to the direct numerical
-  simulation of incompressible viscous flow past moving rigid bodies: application to particulate flow, J. Comput. Phys. 169, 363–426.
+  simulation of incompressible viscous flow past moving rigid bodies: application to particulate flow, J. Comput. Phys. 169,
+  363–426.
 - P. Gondret, M. Lance, L. Petit (2002), Bouncing motion of spherical particles in fluids, Phys. Fluids 14, 643–652.
 - C. W. Hirt, J. M. Sicilian (1985), A porosity technique for the definition of obstacles in rectangular cell meshes, 4th Int. Conf.
   on Numerical Ship Hydrodynamics, Washington (méthode FAVOR).
@@ -877,10 +897,10 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   due to vortex shedding, JSME Int. J. Ser. B 44, 526–535.
 - T. Kempe, J. Fröhlich (2012), An improved immersed boundary method with direct forcing for the simulation of particle laden flows,
   J. Comput. Phys. 231, 3663–3684.
-- A. J. C. Ladd (1994), Numerical simulations of particulate suspensions via a discretized Boltzmann equation. Part 1, J. Fluid Mech.
-  271, 285–309.
-- J. Lee, J. Kim, H. Choi, K.-S. Yang (2011), Sources of spurious force oscillations from an immersed boundary method for moving-body
-  problems, J. Comput. Phys. 230, 2677–2695.
+- A. J. C. Ladd (1994), Numerical simulations of particulate suspensions via a discretized Boltzmann equation. Part 1, J. Fluid
+  Mech. 271, 285–309.
+- J. Lee, J. Kim, H. Choi, K.-S. Yang (2011), Sources of spurious force oscillations from an immersed boundary method for
+  moving-body problems, J. Comput. Phys. 230, 2677–2695.
 - I. Martínez-Estévez et al., Coupling of an SPH-based solver with a multiphysics library (DualSPHysics + Project Chrono) —
   [arXiv:2104.00537](https://arxiv.org/abs/2104.00537).
 - R. Mittal, G. Iaccarino (2005), Immersed boundary methods, Annu. Rev. Fluid Mech. 37, 239–261.

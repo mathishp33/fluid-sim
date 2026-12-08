@@ -4,6 +4,9 @@ Ce document recense les lois qu'emploie le solveur MULTIPHASIQUE (`src/simulatio
 brièvement à quoi chacune sert. Le CPU calcule en f64 et le GPU (`mp_gpu/*.wgsl`) applique les mêmes formules en f32. Le solveur
 monophasique (`src/simulation/mono/`) n'est plus suivi : il n'est pas décrit ici.
 
+Les §§ 1 à 10 donnent les lois et les méthodes ; le § 11 dit comment le solveur est construit et pourquoi (état, ordre d'un pas,
+pression, transport, cellules spéciales, grains, corps, CPU parallèle, GPU, protocoles).
+
 Pour aller plus loin : MULTIPHASE.md (solveur), GRANULAIRE.md (grains), SOLID.md (corps rigides), EXPERIENCES.md (protocoles et
 mesures) ; la simulation comparée aux références : MESURES.md.
 
@@ -133,12 +136,19 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Élément | Loi | À quoi il sert |
 |---|---|---|
 | Faces à vitesse imposée | vitesse normale fixée, condition de Neumann avec flux dans la pression | entrées et sorties de bord, émetteurs, puits, pompes |
-| Cellules épinglées | composition remise à une cible à chaque pas, δp = 0 (Dirichlet) | puits (aspirent), émetteurs (créent un fluide), téléporteurs |
+| Cellules épinglées | composition remise à une cible à chaque pas, δp = 0 (Dirichlet) | puits (aspirent), émetteurs (créent un fluide), téléporteurs, évents |
+| Puits | aspire le fluide voisin à une vitesse donnée sur chaque face ouverte et le fait disparaître (compté dans les bilans de bord) | vidange, aspiration |
+| Émetteur | crée en continu une phase à une température donnée et l'expulse à (v_x, v_y) par les faces qui sortent | jet, source de fumée, bulleur |
+| Téléporteur | aspire à une vitesse donnée ; le fluide absorbé (composition, T) réapparaît autour de sa destination avec le même débit volumique ; les sources d'une même destination additionnent leurs débits et mélangent leurs fluides | boucle de recirculation, circuit fermé |
+| Évent intérieur | maille épinglée sur un réservoir de fluide ambiant à la pression p : le fluide qui en sort vers le domaine a p pour pression totale (statique p − ½ ρ w²), celui qui y entre disparaît ; faces libres | ouverture au milieu du domaine, tirage d'une cheminée |
 | Accélérateur | accélération de volume ajoutée aux faces, comme la pesanteur | ventilateur, agitation |
 | Grille | faces fermées au mélange, le fluide passe par percolation (Ergun, trous de taille d) | sole d'un foyer, tamis |
 | Vanne | faces fermées sur la part fermée, le fluide reste | vanne à guillotine, réglable de 0 à 100 % |
 | Pompe (compresseur) | vitesse imposée sur les faces de la zone : débit volumique fixé | pompe, compresseur (en aval fermé, la pression monte) |
 | Clapet anti-retour | faces de la zone dans le sens permis σ, libres ou fermées (vitesse imposée nulle) ; les autres fermées. Au début du pas, poussée Δ = σ (p_a − p_b + ρ̄ g dx) (poids du fluide déduit) : une face fermée s'ouvre si Δ dépasse le seuil (porté par la face de sortie de chaque rangée) ; une face ouverte, de vitesse w > 0 dans le sens permis, se ferme si Δ < −10⁻³ p et w + dt Δ / (ρ̄ dx) < 0 (la contre-pression l'inverserait pendant le pas). Après la projection, une face où la vitesse s'inverse malgré tout est remise à zéro et fermée, avant le travail de pression (`close_reversed_check_valves`, k_cv_close) | clapet : une chambre gonflée garde sa pression quand la pompe s'arrête (la fermeture anticipée évite la détente de 2.4 % que prévoyait la projection) |
+| Ventilateur | force ρ σ ((u_x, u_y) − u) par unité de volume, explicite, pas borné à 1/σ ; en régime établi, saut de pression ρ σ L (\|v\| − u) à travers la zone de longueur L : une courbe Δp(Q) linéaire, réglée par la pression à débit nul et le débit à pression nulle ; composante transverse ramenée à 0 (redresseur) | ventilateur, soufflante, extracteur |
+| Chauffe-fluide | puissance volumique imposée (W/m³) apportée au fluide de la maille, répartie entre ses groupes au prorata de leur capacité calorifique (ils chauffent au même rythme) ; le fluide traverse | résistance plongée, effet Joule ; Rayleigh–Bénard à flux imposé |
+| Membrane sélective | grille (faces fermées au mélange, arrête les grains) qui ne laisse percoler que le GAZ : conductance de Darcy du gaz de la membrane, multipliée par la part de gaz du fluide de la maille amont ; seul le gaz est transporté | évent respirant, membrane hydrophobe : le liquide reste, le gaz passe |
 | Couche éponge | force de volume −σ (u − u_cible) aux faces (σ moyenne des deux mailles, 0 hors de l'éponge), implicite : −σ dt (u_n − u_cible) / (1 + σ dt) avec u_n la vitesse du début du pas — seule, la vitesse devient (u_n + σ dt u_cible) / (1 + σ dt) ; la pesanteur n'est pas amortie, l'équilibre hydrostatique reste. Taux en rampe quadratique depuis l'entrée de la zone | bord absorbant : plage d'un bac à houle, ondes de pression d'une explosion à l'air libre (vitesses amorties en exp(−σ t) à 1 % près, CPU et GPU) |
 
 ## 10. Méthodes mathématiques et numériques
@@ -162,3 +172,184 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Interpolation bilinéaire | entre les centres de mailles (vitesses : entre les faces) | sondes « T en (x, y) » des protocoles |
 | Comptage des flux | volume et masse de chaque phase passés par les faces suivies, comptés par le transport lui-même | débits exacts à travers une ligne |
 | Calcul parallèle déterministe | tranches de lignes, ordre des sommes fixé | même résultat au bit près quel que soit le nombre de fils |
+
+## 11. Architecture : ce qui a été choisi, et pourquoi
+
+### 11.1 Un seul mélange, une vitesse par maille
+
+- **État** (`multiphase.rs`), sur une grille décalée (MAC) :
+  - par maille, la masse partielle m_k de chaque phase (fluides, vapeurs, espèces chimiques, grains), l'énergie interne e_g de
+    chaque groupe thermique et la pression p ;
+  - par face, la vitesse normale u ou v.
+- **Grandeurs dérivées** (α, ρ, T, μ, k) : recalculées depuis l'état par `refresh`, jamais transportées.
+- **Pourquoi des masses.** Elles sont les variables conservées : chaque flux sort d'une maille et entre dans sa voisine, les bilans
+  tombent juste à l'arrondi près. Un changement d'état, une réaction, une cellule spéciale ne sont que des transferts de masse et
+  d'énergie entre phases d'une même maille.
+- **Une vitesse par maille** (modèle de mélange) : un seul système de pression pour toutes les phases, et le même schéma pour une
+  goutte, une flamme ou un tas de sable. Le prix : pas de glissement entre phases d'une même maille (lit fluidisé trop agité,
+  souffle d'un tas de poudre qui emporte ses grains, BUGFIXES.md § 1). Les grains glissent quand même par leur vitesse de
+  sédimentation et par la percolation (§ 11.6).
+- **Groupes thermiques.**
+  - Les phases miscibles (air, vapeur d'eau, gaz brûlés) forment un groupe et partagent une température.
+  - Deux groupes non miscibles d'une même maille gardent chacun la leur et s'échangent de la chaleur par une conductance (§ 4).
+  - Une huile à 2000 K posée sur l'eau ne se met donc pas à l'équilibre en un pas, et la vapeur suit le liquide dont elle vient.
+
+### 11.2 La pression vient de la fermeture
+
+- Pas de contrainte ∇·u = 0 : la pression est celle qui fait remplir exactement chaque maille,
+  Σ m_k/ρ_k(p, T_k) + α_corps = 1.
+- La projection de Helmholtz (§ 3) la résout implicitement :
+  - itérations de Newton sur la fermeture, avec la compressibilité du mélange κ_eff ;
+  - gradient conjugué préconditionné par multigrille (MGPCG) pour le système linéaire (`mp_pressure.rs`, `mp_mg.rs`).
+- **Pourquoi.** Un même schéma tient les gaz (explosions, piston), les liquides raides (Tait : coup de bélier) et leurs mélanges, et
+  l'acoustique implicite ne borne pas le pas par la vitesse du son. Un changement d'état devient une source de volume, absorbée par
+  la même résolution.
+- **Correction de fermeture.**
+  - L'écart de fermeture hérité du pas précédent, err0, est corrigé dans le second membre.
+  - On corrige f = err0 − dt ∇·uⁿ, l'erreur qui restera après l'advection du pas, et non err0 lui-même.
+  - Raison : la vitesse uⁿ porte déjà la correction décidée au pas précédent. Corriger err0 la refaisait, et l'on obtenait un
+    oscillateur neutre de période 6 pas : rupture de barrage avec ε jusqu'à 45 % dans l'eau pure et des pressions de 93 bar.
+
+### 11.3 Le pas : un découpage d'opérateurs
+
+`step_raw` (mp_step.rs), dans l'ordre :
+
+1. **Préparation.**
+   - `refresh` ;
+   - cellules spéciales : faces à vitesse imposée, mailles épinglées remises à leur cible ;
+   - choix du pas, avec les bornes du § 10.
+2. **Corps en mouvement.** Glissement des faces coupées et débit collé au corps.
+3. **Prédiction.**
+   - Forces de volume : pesanteur, tension de surface, accélérateurs, éponges, ventilateurs.
+   - Transport des masses et des énergies par PLIC avec uⁿ (débit relatif aux corps).
+   - Transport de la quantité de mouvement avec les mêmes flux de masse, d'où u*.
+4. **Corps, percolation, téléporteurs.**
+   - Les corps avancent ; le fluide qu'ils emportent passe les faces avec eux (`carry_fluid`).
+   - La percolation transporte le débit de Darcy du pas précédent.
+   - Les téléporteurs déplacent ce qu'ils ont absorbé.
+5. **Thermique et chimie, sur l'état transporté.**
+   - Grains : sédimentation, pyrolyse.
+   - Sources de chaleur, facteur d'épaississement des flammes.
+   - En sous-pas : conduction, diffusion des espèces, chimie.
+   - Chaleur des corps, rayonnement, changements d'état.
+   - Échanges entre groupes et avec les grains, fusion.
+6. **Avant la projection.** `refresh`, viscosité implicite, forçage des solides lisses.
+7. **Projection.**
+   - Elle donne pⁿ⁺¹ et uⁿ⁺¹, avec la percolation et les corps libres dans le même système (§§ 11.6 et 11.7).
+   - Puis fermeture des clapets dont l'écoulement s'inverse.
+8. **Fin du pas.**
+   - Travail de pression −p ∇·(u + q), avec la vitesse et le débit de Darcy finaux.
+   - Comblement des cavités, `refresh` final.
+
+**Pourquoi cet ordre.**
+- La thermique vient après le transport : la conduction et les changements d'état voient le fluide là où il est.
+- La projection vient après tout ce qui change les volumes : dilatation, changement d'état, réactions. Elle les absorbe dans la même
+  résolution.
+- Le travail de pression vient en dernier, avec la vitesse qui a réellement déplacé le fluide : la détente d'un gaz et la chaleur
+  latente sont rendues exactement.
+
+**Filet de sécurité** (`step`).
+- Un pas qui donne un état invalide (NaN, température aberrante, nombre de Courant dépassé) repart de l'instantané du début du pas,
+  à dt/4, jusqu'à cinq fois.
+- Les forces sur les corps et les ressorts des contacts reviennent avec l'état.
+- Un prédicteur-correcteur, qui transporte avec (uⁿ + uⁿ⁺¹)/2, existe en option. Il est désactivé : la correction de fermeture du
+  § 11.2 a ôté la boucle qu'il amortissait.
+
+### 11.4 Transport
+
+- **PLIC conservatif à balayages directionnels** (`mp_advect.rs`, `vof.rs`).
+  - Un balayage en x puis un en y, l'ordre alternant d'un pas à l'autre.
+  - Chaque phase non miscible a son interface reconstruite (normale de Youngs) ; la masse d'une bande de fluide se lit dans la
+    maille donneuse en m/α.
+  - Les flux sont appliqués face par face, dans l'ordre des indices.
+  - α n'est remis à jour qu'au `refresh` suivant.
+- **Quantité de mouvement** : ρu transportée avec les MÊMES flux de masse.
+- **Pourquoi.**
+  - L'interface reste nette et les volumes exacts.
+  - Avec des flux de masse et de quantité de mouvement différents, une face d'air qui reçoit un peu d'eau prenait des vitesses
+    absurdes : rapport de densité 1000.
+  - La forme « flux pure » (sans balayages) diverge sur un jet d'eau dans l'air (BUGFIXES.md § 1).
+
+### 11.5 Cellules spéciales : deux mécanismes partagés
+
+Toutes les cellules spéciales (`mp_cells.rs`, § 9) reposent sur l'un de deux mécanismes, plus des forces ou des sources.
+- **Faces imposées.** La vitesse normale d'une face est fixée ; la pression y voit un flux connu (Neumann).
+  - Utilisées par les pompes, les clapets, les vannes, les bords à vitesse imposée et les émetteurs.
+  - Les grilles et les membranes ont leurs faces fermées au mélange.
+- **Mailles épinglées.** La composition d'une maille est remise à une cible à chaque pas, et δp = 0 (Dirichlet).
+  - Utilisées par les puits, les émetteurs, les téléporteurs et les évents.
+- **Forces de volume** (accélérateurs, éponges, ventilateurs) et **sources de chaleur** (solides chauffants, chauffe-fluides).
+- **Pourquoi.** Un nouvel élément réutilise un mécanisme que la projection, le transport, les bilans et le GPU connaissent déjà ; il
+  ne reste qu'à décrire ce qu'il impose.
+
+### 11.6 Grains et milieux poreux
+
+- **Grains : une phase eulérienne dispersée** (`mp_granular.rs`, GRANULAIRE.md). Ce sont des fractions de maille, pas des
+  particules : un tas de millions de grains coûte une phase de plus.
+  - Ils suivent le mélange, plus une vitesse de dérive (Ferguson–Church, entravement de Richardson–Zaki), jusqu'au tassement.
+  - Leur frottement de Coulomb est une viscosité qui dépend de la pression de contact (`mp_friction.rs`).
+  - Leur chaleur passe par une conductance grain–fluide (§ 4).
+- **Percolation** (`mp_percolation.rs`). Le fluide traverse un squelette tassé, une grille ou une membrane selon Darcy–Forchheimer
+  (Ergun), DANS la projection :
+  - la conductance C/dx² de chaque face poreuse s'ajoute au stencil de la pression, et ∇·q au second membre ;
+  - le débit q de chaque face est gardé et transporté au pas suivant ;
+  - un lit tassé a deux pressions : celle du fluide de ses pores et σ′ ≥ 0, celle de son squelette incompressible (Terzaghi).
+    Quand σ′ s'annule, le lit se soulève.
+- **Pourquoi dans la projection.** Un débit de Darcy explicite serait instable : la pression diffuse dans un lit à D ~ 500 m²/s.
+  Implicite, le lit, son fluide et l'écoulement autour sont résolus ensemble, et la fermeture comme le travail de pression comptent
+  ∇·(u + q).
+
+### 11.7 Corps rigides
+
+Détails : SOLID.md § 6.
+- **Domaine fictif à fractions exactes.** La fraction de chaque maille couverte par un corps est recalculée depuis sa position
+  (découpage exact de polygones convexes) : aucun champ « corps » n'est transporté, il n'y a pas de marches d'escalier.
+  - Chaque face est ouverte au fluide à 1 − α.
+  - Le fluide qu'un corps emporte passe les faces avec lui, à l'aire exacte du corps qui les traverse.
+- **Couplage monolithique.** Les vitesses des corps libres sont des inconnues de la projection : un terme de rang faible J W Jᵀ,
+  trois inconnues par corps, garde le système symétrique défini positif.
+  - La masse ajoutée est donc implicite : un liège quatre fois plus léger que l'eau reste stable, quand le couplage explicite
+    essayé diverge.
+- **Contacts souples** (ressort-amortisseur par contact), explicites, avec la pesanteur ; amortisseur implicite.
+- **Mécanismes** (`mp_mechanism.rs`) : des corps menés, dont la pose découle de l'angle d'un arbre, et une équation de Lagrange à
+  un degré de liberté.
+- **Pourquoi.** C'est ce qui change le moins le solveur, sans maillage mobile ni intégrale de surface à part, et c'est stable
+  quelle que soit la densité du corps.
+- **Solides lisses** (`mp_ib.rs`) : une méthode à part, une frontière immergée par forçage direct, pour des parois fixes qui
+  coupent les mailles.
+
+### 11.8 Calcul parallèle sur le CPU
+
+- `mp_par.rs` découpe le travail en tranches de lignes (`for_rows`, `for_ranges`). Chaque maille n'est écrite que par sa ligne, et
+  les sommes se font dans un ordre fixé.
+- **Pourquoi.** Le résultat est identique au bit près quel que soit le nombre de fils. Les empreintes de non-régression
+  (`cpu_physics_fingerprints`) et le filet de sécurité (refaire un pas, au bit près) en dépendent.
+
+### 11.9 GPU résident
+
+`gpu_multiphase.rs`, `mp_gpu/*.wgsl`.
+- **L'état reste sur le GPU** d'un pas à l'autre, dans un seul tampon de stockage découpé en zones (décalages `O_*`). Les tables
+  des matériaux et des réactions sont dans un tampon en lecture seule.
+- **Les noyaux WGSL sont les miroirs des fonctions du CPU** : mêmes formules, en f32. Pour garder la précision, l'énergie est
+  relative à 298.15 K et la pression à 1 atm.
+- **Tout se décide sur le GPU** : le pas, les itérations de Newton et du gradient conjugué, les sous-pas de conduction, le filet de
+  sécurité. Ces décisions passent par des réductions dans un ordre fixé (`wg_reduce`).
+  - Environ 256 octets sont relus par pas.
+  - L'image est rendue sur place.
+  - L'état complet n'est relu que sur demande : statistiques, outils, sauvegarde.
+- **Ce que le GPU ne fait pas** (corps rigides, solides lisses, plus de phases qu'il n'en gère) : la scène se calcule sur le CPU, et
+  la fenêtre dit pourquoi (`gpu_unsupported_reason`).
+- **Pourquoi.** Une seule physique, deux exécutions. Les essais d'accord CPU / GPU (`mp_gpu_tests.rs`) valident l'une par l'autre,
+  et le GPU va jusqu'à vingt fois plus vite sur les grandes grilles (MESURES.md § 7).
+
+### 11.10 Protocoles d'expérience et état complet
+
+- **Un protocole est une chaîne de traitement** (EXPERIENCES.md) :
+  - un texte en français, lu par `mp_script.rs` ;
+  - une liste d'actions typées (`Action`, `mp_experiment.rs`) ;
+  - un `Runner` qui les applique au temps simulé et écrit les mesures.
+  - La fenêtre d'expérience et la ligne de commande passent par le même chemin.
+  - Les montages réutilisables sont des composants inclus avec leurs valeurs (`inclure`).
+- **L'état complet** (`mp_state.rs`, version 27) enregistre tout ce qu'il faut pour reprendre un calcul au bit près : champs,
+  corps, mécanismes, cellules spéciales, compteurs des bilans. Il est vérifié au chargement.
+- **Pourquoi.** Une expérience se rejoue à l'identique, et les essais rejouent les exemples de `experiences/`.

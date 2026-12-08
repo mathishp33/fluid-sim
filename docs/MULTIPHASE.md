@@ -1,22 +1,32 @@
-# Solveur multiphasique (CPU, f64) — notes d'intégration
+# Solveur multiphasique — fichiers, utilisation, interface
+
+Le solveur de l'application (`src/simulation/multi/`). Ses lois sont dans PHYSICS.md (§§ 1 à 10) et son architecture, avec les
+raisons de chaque choix, dans PHYSICS.md § 11 ; les chiffres de validation dans MESURES.md ; les défauts connus dans BUGFIXES.md.
+Le CPU calcule en f64 (référence), le GPU en f32.
 
 ## Fichiers (`src/simulation/multi/`)
-- Cœur : `multiphase.rs` (état `MultiphaseSim`), `phases.rs` (matériaux : phases, réactions, registre), `vof.rs` (géométrie PLIC),
-  `mp_step.rs` (pas de temps, filet de sécurité), `mp_advect.rs` (transport), `mp_pressure.rs` et `mp_mg.rs` (pression implicite,
-  multigrille), `mp_force.rs` (forces), `mp_thermo.rs` (conduction, changements de phase, travail de pression), `mp_groups.rs` (une
-  température par groupe de phases), `mp_species.rs` (diffusion, chimie), `mp_cells.rs` (cellules spéciales), `mp_par.rs` (fils),
-  `mp_ib.rs` (bords lisses des solides : frontière immergée).
-- Grains (GRANULAIRE.md) : `mp_granular.rs`, `mp_friction.rs`, `mp_percolation.rs`. Corps rigides (SOLID.md) : `mp_bodies.rs`,
-  `mp_contacts.rs`, `mp_body_heat.rs`.
-- Expériences (EXPERIENCES.md) : `mp_experiment.rs`, `mp_script.rs`, `mp_fields.rs`. Scénarios, pinceaux et rendu sans egui :
-  `mp_view.rs` ; état complet : `mp_state.rs` ; bibliothèque de matériaux : `mp_materials.rs`.
+
+- Cœur :
+  - `multiphase.rs` (état `MultiphaseSim`), `phases.rs` (phases, réactions, registre), `vof.rs` (géométrie PLIC) ;
+  - `mp_step.rs` (pas de temps, filet de sécurité), `mp_advect.rs` (transport) ;
+  - `mp_pressure.rs` et `mp_mg.rs` (pression implicite, multigrille), `mp_force.rs` (forces) ;
+  - `mp_thermo.rs` (conduction, changements d'état, travail de pression), `mp_groups.rs` (une température par groupe de phases),
+    `mp_species.rs` (diffusion, chimie) ;
+  - `mp_cells.rs` (cellules spéciales), `mp_ib.rs` (solides lisses : frontière immergée), `mp_par.rs` (calcul parallèle).
+- Grains (GRANULAIRE.md) : `mp_granular.rs`, `mp_friction.rs`, `mp_percolation.rs`.
+- Corps rigides (SOLID.md) : `mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`, `mp_mechanism.rs` (mécanismes).
+- Expériences (EXPERIENCES.md) : `mp_script.rs` (lecture), `mp_compose.rs` (paramètres, composants inclus), `mp_experiment.rs`
+  (actions, mesures, `Runner`), `mp_fields.rs` (champs de valeurs), `mp_video.rs` (vidéos).
+- Scénarios, pinceaux et rendu, sans egui : `mp_view.rs` ; état complet : `mp_state.rs` ; bibliothèque de matériaux :
+  `mp_materials.rs`.
 - GPU : `gpu_multiphase.rs` (hôte wgpu) et `mp_gpu/*.wgsl` (noyaux, assemblés à la compilation).
-- Essais : `mp_tests.rs`, `mp_chem_tests.rs`, `mp_gpu_tests.rs`, `mp_experiment_tests.rs`, `mp_perf_tests.rs`, et les `mod tests` des
-  modules.
-- Les lois de propriétés (`PropertyLaw`, `materials.rs`) sont communes avec le solveur monophasique (`src/simulation/mono/`), dont le
-  multiphasique est indépendant.
+- Essais : `mp_tests.rs`, `mp_chem_tests.rs`, `mp_gpu_tests.rs`, `mp_experiment_tests.rs`, `mp_perf_tests.rs`, et les `mod tests`
+  des modules.
+- Les lois de propriétés (`PropertyLaw`, `materials.rs`) sont communes avec le solveur monophasique (`src/simulation/mono/`, figé),
+  dont le multiphasique est indépendant.
 
 ## Utilisation
+
 ```rust
 let (reg, air, eau, vapeur) = Registry::water_air_steam();   // ou Registry::new() + add_phase / add_solid / add_phase_change
 let mut sim = MultiphaseSim::new(128, 96, 0.005, reg, air);  // dx = 5 mm
@@ -26,56 +36,51 @@ sim.paint_solid(|x, y| if (x - 0.3).abs() < 0.02 && y < 0.1 { Some(0) } else { N
 sim.finalize_init(|_, _| 293.15);                            // T, pression hydrostatique, masses, énergie
 loop { sim.step(); /* lire sim.alpha[eau], sim.temp, sim.p, sim.u, sim.v */ }
 ```
-Convention : j croît vers le **haut** (gravité (0, −9.81)) ; l'affichage doit inverser l'axe y si votre UI a y vers le bas.
 
-## Modèles physiques
-| Élément             | Modèle                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-|---------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Gaz                 | gaz parfait, cv = cp − R, μ(T) Sutherland, k(T)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Liquide             | équation de Tait (eau : B = 3,07e8 Pa, n = 7,15 → c = 1482 m/s, K = 2,2 GPa), ρ(T) de Kell (maximum à 4 °C), μ(T) Vogel                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Interface           | VOF géométrique PLIC (formules analytiques), flux conservatifs, N phases (priorité liquides puis gaz)                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Pression            | faiblement compressible **implicite** (Helmholtz, κ_eff du mélange à entropie constante, Newton + gradient conjugué préconditionné par multigrille) : dt non limité par le son                                                                                                                                                                                                                                                                                                                                                                |
-| Forces              | gravité, viscosité (tenseur symétrique, μ variable), tension de surface CSF + courbure par fonctions de hauteur                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| Énergie             | énergie interne conservative, conduction (k harmonique, fluides + solides), travail −p∇·u                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Changement de phase | p_sat(T) Clausius–Clapeyron avec chaleur latente de Kirchhoff cohérente avec les enthalpies (h_v − h_l = L(T) exactement) ; interface résolue : ancrage de Hardt–Wondra à T_sat ; germes : Schnerr–Sauer ; limité par la masse, l'énergie et le retour à p = p_sat                                                                                                                                                                                                                                                                            |
-| Solides             | cellules étanches avec ρ, cp, k propres (conduction fluide↔solide)                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Bords               | parois (glissement libre) ou ouverts : `Bc::Open { p }`, p au point le plus haut du domaine, la pression du bord suivant l'hydrostatique du fluide AMBIANT (`open_face_pressure`, colonne compressible au second ordre) ; ce qui entre est l'ambiant à `t_ambient`. À pression constante, une boîte d'air ouverte sur les côtés sous la gravité se mettait à 9 m/s (ρ g H d'écart entre le haut et le bas d'un côté) ; à masse volumique constante, un vent parasite croissait sans fin (4 mm/s après 5 s). Entrées de bord à vitesse imposée |
+Convention : j croît vers le **haut** (gravité (0, −9.81)) ; l'affichage inverse l'axe y.
 
-## Validation (tests, `cargo test --release`)
-hydrostatique (courants 5e-11 m/s, p_fond exact) · Δp = β/κ·ΔT de l'eau confinée (0,25 %) · ballottement ω² = gk·tanh(kh) (+1 %) ·
-Laplace Δp = σ/R (0,1 %) · barrage (front 1,3·√(gH), masse exacte) · ébullition en boîte fermée (masse 1e-14, énergie à 0,4 % de L·Δm) ·
-cavitation (p relâchée à p_sat, volume de vapeur = volume retiré) · eau/huile/air statique + goutte d'huile qui monte · éclaboussure (volume exact).
-Les 20 tests de `FluidSim` passent toujours.
+Le plus souvent, une scène se décrit plutôt par un protocole d'expérience (EXPERIENCES.md), qui pose les fluides, les solides, les
+bords, les cellules spéciales et les corps, et relève les mesures.
 
-## Advection conservative de la quantité de mouvement (défaut : `conservative_momentum = true`)
-ρ_f·u est advectée sur des volumes de contrôle de faces avec les MÊMES flux de masse que le VOF (moyennés aux faces des VC),
-valeur transportée reconstruite par minmod, u = q/ρ_new borné par les voisins. Éclaboussure : énergie +0,4 % (MacCormack : +10…78 %).
-`maccormack` reste désactivé (non conservatif avec ρ_eau/ρ_air = 1000).
+## Quantité de mouvement conservative (défaut : `conservative_momentum = true`)
 
-## Portage GPU (wgpu / WGSL, f32)
-* GPU RÉSIDENT : l'état reste sur le GPU ; ~256 octets relus par série de pas (dt, itérations, drapeaux), l'image rendue sur le GPU,
-  l'état complet relu seulement pour les statistiques, les outils et la sauvegarde. Un seul buffer de stockage `S` (tranches aux
-  décalages `O_*` générés par l'hôte) et un uniforme de paramètres : pas de limite de nombre de buffers.
-* Mêmes formules que le CPU, en f32 : jusqu'à 32 fluides, groupes de phases, chimie et flammes épaissies, rayonnement, Dalton,
-  ébullition et cavitation, cellules spéciales, entrées de bord, grains (frottement, percolation, solidification). Pas de temps,
-  Newton + gradient conjugué multigrille, sous-pas et filet de sécurité décidés sur le GPU. Les scènes avec des corps rigides se
-  calculent sur le CPU (`gpu_unsupported_reason`).
-* Accord avec le CPU vérifié par `mp_gpu_tests.rs` : un pas parti du même état, puis des durées entières (MESURES.md § 6). Un seul
-  périphérique wgpu par processus (`shared_gpu`), accès un fil à la fois (`GPU_IO`).
-* Limites f32 connues : boîte fermée entièrement remplie de liquide, fermeture à ~1e-7 près (BUGFIXES.md).
+ρ_f u est transportée sur des volumes de contrôle centrés sur les faces, avec les MÊMES flux de masse que le VOF (moyennés aux faces
+des volumes de contrôle). La valeur transportée est reconstruite par minmod, puis u = q/ρ_new est borné par les voisins.
+Éclaboussure : énergie +0.4 % (MacCormack : +10 à 78 %). `maccormack` reste désactivé : il n'est pas conservatif avec
+ρ_eau/ρ_air = 1000.
+
+## GPU (wgpu / WGSL, f32)
+
+- Résident : voir PHYSICS.md § 11.9. Un seul tampon de stockage `S` (tranches aux décalages `O_*` générés par l'hôte) et un
+  uniforme de paramètres : pas de limite du nombre de tampons.
+- Mêmes formules que le CPU, en f32 :
+  - jusqu'à 32 fluides, groupes de phases, chimie et flammes épaissies, rayonnement, Dalton ;
+  - ébullition, cavitation, gel et fusion ;
+  - cellules spéciales, bords ouverts, adhérents et à vitesse imposée ;
+  - grains (frottement, percolation, lits à deux pressions).
+- Se calculent sur le CPU, la raison affichée (`gpu_unsupported_reason`) : les corps rigides, les solides lisses, plus de 32
+  fluides, les réactions à plus de 6 réactifs ou produits.
+- Accord avec le CPU vérifié par `mp_gpu_tests.rs` : un pas parti du même état, puis des durées entières (MESURES.md § 6).
+- Un seul périphérique wgpu par processus (`shared_gpu`), accès un fil à la fois (`GPU_IO`).
 
 ## Interface (egui, `src/window/`)
-`starting_window.rs` (réglages, scénario, matériaux), `multiphase_window.rs` (scénarios, pinceaux de matériaux, cellules spéciales,
-bords en direct, options physiques, bascule CPU / GPU, fils CPU, profil du pas, état complet), `material_editor.rs` (matériaux,
-mélanges, réactions, paires de fusion), `experiment_window.rs` (protocoles d'expérience). Le rendu et les scénarios sont dans
-`mp_view.rs`, sans egui (testés). Convention : j croît vers le haut ; l'affichage inverse l'axe y.
 
-## Limites connues (honnêtes)
-* CPU : f64, référence. GPU : voir ci-dessus.
-* Parois en glissement libre, sauf les bords déclarés adhérents ou mobiles (`no_slip`, `bord … mur adhérent | mobile`) et les
-  surfaces adhérentes des solides (`solid_surface`, `solide … adhérent | mobile | rotation`), et les solides lisses, adhérents à leur vraie paroi (`smooth_solids`, `solide … lisse`, frontière immergée, CPU seulement) ; pas d'angle de contact ; tension liquide–liquide non modélisée (seulement liquide–gaz).
-* Vapeur et air ne se mélangent pas (pas de pression partielle / évaporation dans l'air humide) : l'ébullition utilise la pression totale.
-* Une seule T et une seule p par cellule (équilibre instantané entre phases d'une cellule mixte). cv(liquide) ≈ cp. Pas de chauffage visqueux. B(T) de Tait constant (c(80 °C) ≈ 1500 m/s au lieu de 1555).
-* p_sat de Clausius–Clapeyron/Kirchhoff : ±4 % par rapport aux tables (20–150 °C).
-* L'hydrostatique initiale suppose la gravité selon −y, colonnes depuis le bord haut.
-* Pas d'entrée dans `benchmarks.rs`.
+- `starting_window.rs` : réglages, scénario, matériaux.
+- `multiphase_window.rs` : scénarios, pinceaux de matériaux, cellules spéciales, bords en direct, options physiques, bascule
+  CPU / GPU, fils CPU, profil du pas, état complet.
+- `material_editor.rs` : matériaux, mélanges, réactions, paires de fusion.
+- `experiment_window.rs` : protocoles d'expérience (édition, outils de pose, exécution, courbes).
+- Le rendu et les scénarios sont dans `mp_view.rs`, sans egui (testés).
+
+## Limites de modélisation
+
+Les défauts mesurés (écarts, instabilités) sont dans BUGFIXES.md § 1. Ce qui n'est pas modélisé :
+- une seule vitesse par maille : pas de glissement entre les phases d'une même maille, hors sédimentation et percolation ;
+- une seule pression par maille (équilibre mécanique instantané) ;
+- pas d'angle de contact ; pas de tension liquide–liquide (seulement liquide–gaz) ;
+- pas de chauffage visqueux du fluide (le frottement des grains, lui, chauffe) ; c_v ≈ c_p pour les liquides ; B de Tait
+  indépendant de T (c(80 °C) ≈ 1500 m/s au lieu de 1555) ;
+- p_sat de Clausius–Clapeyron et Kirchhoff : ±4 % des tables de 20 à 150 °C ;
+- l'hydrostatique initiale suppose la pesanteur selon −y, les colonnes partant du bord haut ;
+- bords : mur (glissant ou adhérent, mobile), ouvert à pression imposée, entrée ou sortie à vitesse imposée ; pas de bords
+  périodiques ni de sortie convective.

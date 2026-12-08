@@ -25,9 +25,9 @@ le mettre au point, ou en **ligne de commande**, sans affichage, pour enchaîner
 - `protocole.exp` : la copie exacte du protocole exécuté.
 
 Exemples : `experiences/barrage.exp`, `experiences/chauffage.exp` (balayage de trois températures), `experiences/champs.exp`
-(conditions initiales par formules). Des montages réutilisables — un cylindre de moteur, deux moteurs, un réservoir, une soupape,
-un compresseur réglé, une chauffe par paliers — sont des **composants** (`experiences/composants/`), qu'une expérience inclut avec ses valeurs : voir
-« Composants » (§ 3).
+(conditions initiales par formules). Des montages réutilisables — un cylindre de moteur, deux moteurs, un réservoir, une soupape, un
+compresseur réglé, une chauffe par paliers — sont des **composants** (`experiences/composants/`), qu'une expérience inclut avec ses
+valeurs : voir « Composants » (§ 3).
 
 ## 1. Ce qui est garanti
 
@@ -243,9 +243,10 @@ mesurer toutes les 10 ms : stats, T en (0.2, 0.1), moyenne p dans rect (0, 0) (0
   - `<variable>` : la valeur d'une variable (`soit`), sans unité ;
   - `corps n x | y | angle | vx | vy | rotation | fx | fy | couple | température` : position (m), angle (°), vitesse (m/s, °/s) du
     n-ième corps posé (`corps "bille" y` : celui qui porte ce nom), force du fluide sur lui (pression et frottement, N/m ; couple
-    autour de son centre de masse, N) à la dernière projection, ou sa température (K). `fx`, `fy` et `couple` peuvent être suivis de `contact` (bords, solides et autres corps,
-    rebond et frottement compris), `loi` (force ou couple en formule d'un corps libre) ou `total` (fluide + contacts + loi + poids :
-    M a pour un corps libre sans pivot ni axe bloqué ; pour un corps fixe ou mené, l'opposé de ce que son support doit fournir) ;
+    autour de son centre de masse, N) à la dernière projection, ou sa température (K). `fx`, `fy` et `couple` peuvent être suivis de
+    `contact` (bords, solides et autres corps, rebond et frottement compris), `loi` (force ou couple en formule d'un corps libre) ou
+    `total` (fluide + contacts + loi + poids : M a pour un corps libre sans pivot ni axe bloqué ; pour un corps fixe ou mené,
+    l'opposé de ce que son support doit fournir) ;
   - `vilebrequin n angle | tours | rotation | couple | puissance` (ou `vilebrequin "gauche" …`, par son nom) : angle du n-ième
     vilebrequin depuis le point mort haut (°, de 0 à 360 : `quand vilebrequin 1 angle > 180 : …` mène une soupape à chaque tour),
     tours depuis le départ, rotation (°/s), couple des forces du fluide et des poids ramené au vilebrequin (N), puissance qu'il lui
@@ -254,8 +255,8 @@ mesurer toutes les 10 ms : stats, T en (0.2, 0.1), moyenne p dans rect (0, 0) (0
   - `force x | y sur <zone>` : force du fluide sur les mailles SOLIDES de la zone (N par mètre de profondeur), celles qui y sont au
     moment du relevé : la contrainte normale de chaque maille fluide voisine — sa pression, ramenée par l'hydrostatique au centre de
     la face commune, et sa contrainte visqueuse normale ; plus, contre une surface adhérente (`solide … adhérent`), le frottement
-    visqueux (une surface qui glisse librement ne frotte pas) ; plus, pour un solide `lisse` dont le centre est dans la zone, la force
-    de sa frontière immergée. Elle s'accorde au bilan de quantité de mouvement d'une boîte qui entoure l'obstacle (cylindre à
+    visqueux (une surface qui glisse librement ne frotte pas) ; plus, pour un solide `lisse` dont le centre est dans la zone, la
+    force de sa frontière immergée. Elle s'accorde au bilan de quantité de mouvement d'une boîte qui entoure l'obstacle (cylindre à
     Re = 20 : 1 à 3 %). Une face contre le bord du domaine ne reçoit rien (un solide posé sur le fond y est plaqué par la pression
     d'au-dessus) ;
   - `débit [massique] ["fluide"] à travers ligne (x1, y1) (x2, y2)` : débit volumique (m²/s, soit m³/s par mètre de profondeur)
@@ -395,6 +396,7 @@ allées au bout. `--sortie` change la racine des résultats ; `--fils` fixe le n
 | `simulation/multi/mp_compose.rs` | composants : paramètres, `$NOM` et `$(…)`, inclusions développées, lignes numérotées d'après leur fichier (`Includes`) |
 | `simulation/multi/mp_script.rs` | lecture du texte (unités, erreurs avec leur ligne), balayage, zones nommées, objets nommés (vérifiés en fin de lecture), écriture des zones (`zone_text`), insertion des lignes de conditions initiales |
 | `simulation/multi/mp_fields.rs` | champs de valeurs : CSV, PNG (crate `png`), formules, étalement sur la zone |
+| `simulation/multi/mp_video.rs` | vidéos (GIF) : une image tous les dt de temps simulé, palette par image, légende |
 | `window/experiment_window.rs` | la fenêtre egui |
 
 - **Les conditions initiales** sont le départ et les actions instantanées d'avant le premier `simuler` (`initial_state`). La fenêtre
@@ -405,16 +407,18 @@ allées au bout. `--sortie` change la racine des résultats ; `--fils` fixe le n
   - Le prochain pas vise la plus proche échéance : fin du `simuler` ou fin d'une action à durée. Sur le CPU, il s'appuie sur le pas
     prévu par `choose_dt`.
   - Sur le GPU, des séries de pas sont soumises, bornées pour s'arrêter avant l'échéance.
-  - Le chauffage passe par les cibles du pinceau « Chauffer », l'accélération par des cellules « accélérateur » : rien de nouveau
-    dans le solveur, ni sur le CPU ni sur le GPU.
+  - Les actions posent ce que le solveur sait déjà faire, sur le CPU comme sur le GPU :
+    - le chauffage vers une température passe par les cibles du pinceau « Chauffer » ;
+    - la puissance imposée passe par des chauffe-fluides ;
+    - l'accélération passe par des cellules « accélérateur ».
 - **Tests** (`mp_experiment_tests.rs`, et ceux de la fenêtre) :
   - lecture et erreurs ;
   - balayage ;
   - zones (un disque redonne exactement le pinceau) ;
   - champs CSV, PNG et formules, la fermeture restant juste ;
   - échéances exactes ; mesurer sans effet sur le résultat (débit compris) ; même résultat avec 1 et 3 fils ;
-  - sondes interpolées (champs linéaires rendus exactement) ; débit à travers une ligne : valeurs exactes sur un champ uniforme, débit
-    intégré égal à la masse passée (rupture de barrage, sable qui sédimente ; CPU au bit près, GPU) ;
+  - sondes interpolées (champs linéaires rendus exactement) ; débit à travers une ligne : valeurs exactes sur un champ uniforme,
+    débit intégré égal à la masse passée (rupture de barrage, sable qui sédimente ; CPU au bit près, GPU) ;
   - chauffage tenu puis relâché ;
   - sorties ; reprise depuis un état enregistré au bit près ;
   - ligne de commande avec balayage ; protocoles d'exemple ;
@@ -434,9 +438,9 @@ allées au bout. `--sortie` change la racine des résultats ; `--fils` fixe le n
   les nombres s'écrivent en SI, sans unité.
 - Blocs : `tant que`, `répéter n fois`, `si … sinon si … sinon` et les règles `quand` en bloc, fermés par `fin` (qui s'écrit aussi
   `fin tant que`, `fin répéter`, `fin si`, `fin quand`). Les répétitions (`toutes les T : <action>`) et les actions datées portent
-  sur une action. Les valeurs calculées `{…}` vont dans les actions, les durées, les nombres de tours, les seuils, les
-  repères et `soit`, pas dans les autres commandes (période d'une répétition, instant d'une action datée, départ, mesures). Au-delà du troisième tour d'une boucle ou de la
-  troisième fois d'une règle, le journal se tait (les comptes sont notés à la fin).
+  sur une action. Les valeurs calculées `{…}` vont dans les actions, les durées, les nombres de tours, les seuils, les repères et
+  `soit`, pas dans les autres commandes (période d'une répétition, instant d'une action datée, départ, mesures). Au-delà du
+  troisième tour d'une boucle ou de la troisième fois d'une règle, le journal se tait (les comptes sont notés à la fin).
 - Une ligne de débit est horizontale ou verticale (elle suit les faces des mailles) ; un débit à travers une ligne oblique se
   mesure en ligne brisée, par plusieurs mesures.
 - La commande `corps` pose des corps fixes, à mouvement imposé ou libres. Exemples : `experiences/piston.exp`,

@@ -1,74 +1,69 @@
 # Fait
 
-Résumé : une ligne par chantier. Les validations chiffrées sont dans MESURES.md, les défauts corrigés en route dans BUGFIXES.md, le
-détail dans les documents de conception et l'historique git.
+Ce que le simulateur sait faire, par thème : une ligne par chantier, dans l'ordre où ils ont été faits. Les validations chiffrées
+sont dans MESURES.md, les défauts corrigés en route dans BUGFIXES.md, les lois dans PHYSICS.md, le détail dans les documents de
+conception et l'historique git. Le monophasique (`src/simulation/mono/`), figé depuis le 2026-11-26, n'apparaît que dans la
+première section.
 
-## Documentation et organisation (2026-11-26)
-- TODO trié et élagué ; MESURES.md (la simulation face aux références) et BUGFIXES.md (défauts connus et corrigés) ; documents
-  rangés dans `docs/` ; README refait.
-- Code rangé en deux dossiers : `src/simulation/mono/` (monophasique) et `src/simulation/multi/` (multiphasique), lois de propriétés
-  communes dans `src/simulation/materials.rs` ; anciens fichiers WGSL et `build_wgsl.py`, inutilisés depuis le 2026-11-19, retirés.
-- Fenêtre monophasique retirée (elle ne sert plus) : l'écran de départ lance le multiphasique ; le solveur monophasique reste pour
-  ses essais.
+## Solveur, numérique, performances
 
-## Solides mobiles (2026-11-24 → 26, voir SOLID.md)
+- Solveur Red-Black Gauss-Seidel, SOR ; sous-pas adaptatifs CFL ; advection semi-lagrangienne, upwind et MacCormack ; viscosité
+  (faible) : le monophasique.
+- Grille MAC ; solides immobiles ; température fluide & solide ; équation low-Mach pour les gaz, Tait pour les liquides ;
+  diagnostics. (les deux solveurs)
+- Multiphasique : interface PLIC conservative, pression implicite (Newton + PCG multigrille), tension de surface, advection MUSCL de
+  la composition et de la température, quantité de mouvement conservative.
+- Filet de sécurité : pas refait à dt/4 (NaN, T aberrante, vitesses), pause au lieu de NaN ; chauffage au pinceau progressif.
+- Fermeture : l'erreur de remplissage n'est plus corrigée deux fois (barrage réaliste, flammes justes).
+- CPU parallèle (`mp_par.rs`) : résultat identique au bit près quel que soit le nombre de fils, réglage automatique du nombre de
+  fils.
+- GPU résident (f32) : tout ce que fait le CPU (sauf les corps rigides), accord pas à pas à l'arrondi f32 près ; un seul
+  périphérique par processus (fuite de mémoire corrigée).
+
+## Changements d'état et chimie
+
+- Ébullition, condensation, cavitation ; évaporation à la pression partielle (Dalton), diffusion propre à chaque espèce.
+- Cinétique chimique : Arrhenius, ordres partiels, réactions réversibles vers l'équilibre (dissociation de CO2 / H2O) ;
+  thermochimie (enthalpies de formation, entropies, cp(T) calé sur JANAF).
+- Flammes et explosions : flamme épaissie (vitesse juste quelle que soit la maille), rayonnement des gaz chauds, outil « Allumer »,
+  4 scénarios ; flammes justes au dt par défaut (S_L = 0.384 m/s).
+- Une température par groupe de phases dans les cellules mixtes (échange implicite entre groupes, énergie conservée).
+
+## Grains, poudres et feux (2026-11-22 → 24)
+
+Voir GRANULAIRE.md.
+
+- Grains : transport sans interface, chute (Ferguson–Church, Richardson–Zaki), échange thermique par leur surface ; portage GPU.
+- Frottement (Drucker–Prager implicite) : le sable forme des tas ; avalanches, étagères, chaleur de frottement ; viscosité implicite
+  (miel).
+- Réactions de surface, charbon (CO, CO2, Boudouard), flamme de CO ; percolation (Ergun dans la projection) et grilles ; feu de
+  charbon sur grille.
+- Pyrolyse du bois et feu de bois ; houille ; rayonnement dans le tas ; braséro à grande flamme qui tient.
+- Poudre noire : combustion sans air, tas qui fuse en fumée blanche.
+- Solidification eau ↔ glace (méthode enthalpique, Stefan) ; surfusion et front de dendrites ; cire et lave.
+- Fluidisation des lits de 1 mm et plus ; lits de grains fins perméables à deux pressions (fluide des pores, contacts).
+- Jet de méthane dont la flamme tient à l'air libre (bords ouverts à pression hydrostatique, combustion au rythme du mélange).
+
+## Corps rigides et mécanismes (2026-11-24 → 12-04)
+
+Voir SOLID.md.
+
 - Étude et architecture (domaine fictif à une vitesse, repli monolithique), choix validés le 2026-11-24.
 - Étape 0 : corps rigides préparés (géométrie exacte, fractions de maille, contraintes, rendu), aucun résultat changé.
 - Étape 1 : corps FIXES, l'eau les contourne sans y entrer ; commande `corps` et outil de la fenêtre d'expérience.
 - Étape 2 : mouvement IMPOSÉ (vitesse, rotation, oscillation, pivot) : piston, palette, batteur à vagues.
-- Étape 3 : corps LIBRES (axes bloqués, pivot, masse volumique propre), pression et corps résolus ensemble, force du fluide mesurable
-  ; traînée des corps en mouvement corrigée (le fluide collé au corps comptait deux fois).
+- Étape 3 : corps LIBRES (axes bloqués, pivot, masse volumique propre), pression et corps résolus ensemble, force du fluide
+  mesurable ; traînée des corps en mouvement corrigée (le fluide collé au corps comptait deux fois).
 - Étape 4 : contacts (bords, solides fixes, autres corps ; restitution et frottement ; peau de contact).
 - Étape 5, chaleur : une température par corps, échangée avec le fluide qui le borde (option `à T`, mesure `corps n température`).
 - Outil « Corps » de la fenêtre d'expérience : corps fixes, à mouvement imposé (vitesse, rotation, oscillation) ou libres
   (masse volumique propre, rebond, frottement, axes bloqués), pivot au milieu d'un côté, température.
-- Protocoles : `simuler jusqu'à ce que <relevé> < <seuil> [et | ou …] [au plus d]` (condition d'arrêt sur une ou plusieurs
-  mesures reliées par « et » ou par « ou », CPU et GPU).
-- Protocoles : sondes interpolées (`T en (x, y)` interpole entre les centres des mailles voisines, les vitesses entre les faces ; au
-  centre d'une maille, sa valeur).
-- Protocoles : `débit [massique] ["fluide"] à travers ligne (x1, y1) (x2, y2)` ; le solveur compte, par phase, ce qui passe par les
-  faces suivies (transport PLIC, chute des grains, percolation, fluide chassé par un corps ; CPU et GPU) : le débit intégré redonne
-  exactement la masse passée.
-- Bords : `bord … sortie (vx, vy)`, sortie à vitesse imposée (pompe, vidange ; débit ρ v L exact, CPU et GPU).
 - Corps : lois en formules (variables t, x, y, vx, vy, ax, ay, angle, rotation, x0, y0) — `position | vitesse | accélération
   formule`, `angle | rotation formule` pour un mouvement imposé (Runge–Kutta 4), `force | couple formule` ajoutés à un corps libre
   (ressort, amortisseur, moteur).
-- Protocoles : `toutes les T [à partir de t0] [jusqu'à t1] : <action>`, action répétée en parallèle du déroulement, à l'heure
-  pile (vanne, impulsions de chauffage) ; un bord qui redevient un mur arrête tout de suite l'écoulement de ses faces.
-- Cellules spéciales : `vanne <zone> fermée | ouverte [f | n %]`, vanne à guillotine (faces fermées sur la part fermée, fluide
-  gardé ; CPU et GPU), à ouvrir et fermer par des actions répétées.
-- Cellules spéciales : `pompe <zone> (vx, vy)` (ou `compresseur`), débit volumique fixé à travers la zone (vitesse imposée sur ses
-  faces) ; en aval fermé, le gaz se comprime (CPU et GPU).
-- Protocoles et fenêtre : action datée `à t : <action>` ; un geste fait pendant une expérience (en cours ou en pause) est fait tout
-  de suite et inscrit ainsi, rejoué à l'heure pile.
-- Affichage « Vorticité » (rotationnel ∂v/∂x − ∂u/∂y rapporté à son maximum), dans les fenêtres, les images et les séries d'images
-  des protocoles ; CPU et GPU.
-- Les solides immobiles subissent des forces : mesure `force x | y sur <zone>` (force du fluide sur les mailles solides ; un corps
-  fixe la mesurait déjà).
-- Protocoles : `sauver image "nom" [affichage]` (image PNG d'un champ dans le dossier des résultats) et `images toutes les d
-  [affichage]` (série d'images pour une animation).
 - Corps : mesures `corps n fx | fy | couple contact | loi | total` (force des contacts, d'une loi en formule, ou bilan avec le
   poids : M a au pas près, vérifié à 2e-14) ; disque fixe immergé : Archimède à 4e-6 près ; disque posé au fond : le fond porte
   son poids moins la poussée à 0.3 % près.
-- Cellules spéciales : `téléporteur <zone> vers (x, y) [v] [rayon r]` en protocole ; vanne, pompe, accélérateur et téléporteur
-  (destination choisie d'un clic) posables dans la fenêtre d'expérience, vanne et pompe dans la fenêtre multiphasique.
-- Protocoles : règles `quand <condition> : <action>` (faite chaque fois que la condition devient vraie, relevée après chaque pas ;
-  aussi `pause`) : soupape de sécurité (`experiences/soupape.exp` : pression tenue entre 102.2 et 104.1 kPa, au lieu de monter de
-  49 kPa/s), thermostat tout ou rien. CPU et GPU au même pas : le GPU relève pas à pas près d'un seuil (tendance prise aussi depuis
-  le relevé le plus éloigné, qu'une sonde qui oscille ne trompe pas) et après chaque action ; les conditions d'arrêt en profitent.
-- Protocoles : boucles `tant que <condition> [au plus d]` … `fin` (imbriquées ; le corps doit faire avancer le temps, une boucle
-  qui tourne sans que le temps avance arrête l'expérience), `attendre <durée> | jusqu'à <t> | [que] <condition> [au plus d]`,
-  relevé `temps` ; une règle ou une répétition écrite dans une boucle n'est posée qu'une fois ; exemple `experiences/bachees.exp`
-  (vidange par bâchées).
-- Protocoles : `répéter n fois … fin`, `si <condition> … sinon si … sinon … fin`, règles `quand <condition> … fin` en bloc (ses
-  lignes, attentes comprises, se déroulent en parallèle du protocole chaque fois que la condition devient vraie ; une suite à la
-  fois par règle) ; exemple `experiences/chasse.exp` (chasse d'eau automatique) ; journal muet au-delà du troisième tour.
-- Protocoles : conditions avec parenthèses (« et » et « ou » mêlés : `(A et B) ou C`) ; variables `soit <nom> = <relevé |
-  nombre | "formule">` (relevés, seuils recalculés à chaque relevé, colonnes de mesure, repères `{nom}`) ; exemple
-  `experiences/compteur.exp` (rebonds comptés par une règle).
-- Protocoles : valeurs calculées `{formule}` (en t et en variables) à la place d'un nombre — dans les actions (relues chaque fois
-  qu'elles sont faites, aussi dans une règle ou une répétition), les durées, le nombre de tours de `répéter`, les seuils, `soit` et
-  les repères ; exemple `experiences/rampe.exp` (chauffe par paliers calculés).
 - Corps : système bielle-manivelle `vilebrequin (x, y) rayon r bielle l …` (manivelle, bielle et piston menés par l'angle du
   vilebrequin, cylindre en option ; mené à vitesse imposée, ou libre sous les forces du fluide, les poids, un volant et un couple
   appliqué), mesures `vilebrequin n angle | tours | rotation | couple | puissance` ; exemple `experiences/moteur.exp` (moteur à
@@ -77,18 +72,41 @@ détail dans les documents de conception et l'historique git.
   point mort bas, étincelle à 355° dans le mélange hydrogène–air comprimé ≈ 9 atm ; combustion jusqu'à ≈ 44 atm, 3000 K ; ≈ 615
   tr/min tenus par un frein de banc d'essai) ; un remplissage dans une maille à demi couverte par un corps laisse au corps sa
   place.
-- Protocoles : composants réutilisables — `inclure "fichier.exp" avec NOM = valeur, …` (inclusions imbriquées), `paramètre NOM =
-  valeur`, valeurs `$NOM` et `$(expression)` remplacées à la lecture (aussi dans le protocole, et par un balayage) ; erreurs et
-  journal situés dans le composant ; copie développée dans les résultats ; zones nommées `zone "nom" = …` ; corps et vilebrequins
-  nommés (`nom "X"`, relevés `corps "X" y`, `vilebrequin "X" angle`) ; `mesurer : …` sans période. Composants
-  `experiences/composants/` (cylindre, moteur à deux temps, moteur à air, réservoir, soupape, chauffe par paliers) : les exemples
-  refaits avec eux (mêmes relevés au bit près), un moteur posé deux fois (`deux_moteurs.exp`), un balayage passé à un composant
-  (`avance.exp`).
 - Corps : mécanismes à un degré de liberté — `mécanisme "X"` (mené ou libre), roues `roue … sur "X" | engrène "R"` (dents en
   développante de cercle calées sur la roue d'en face, ou pales), pièces en formules de la rotation `pièce … sur "X" position "…"
   "…" angle "…"` (crémaillère, came, pendule) ; un vilebrequin est un mécanisme (ses roues tournent avec lui) ; relevés `mécanisme
   "X" …` ; exemples `engrenages.exp`, `moulin.exp` et `agitateur.exp` (composant `roue_a_aubes.exp`), `came.exp` (composant
   `excentrique.exp`) ; pendule en formules à 2e-5 près de sa période.
+- Groupes de contact `corps … groupe 2 [et 3]` (aussi `vilebrequin`, `roue`, `pièce` ; 32 groupes, le 1 par défaut) : deux corps
+  sans groupe commun se traversent, comme dans deux plans ; les bords et les solides les arrêtent toujours. Le fluide voit leur
+  union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à
+  la pression du fluide le plus proche et hors du bilan de volume. Un bloc du groupe 2 traverse un bloc posé au fond d'une cuve
+  d'air fermée et se pose au sol, dans lui : masse d'air gardée à 1e-14 près, l'air se détend de la place rendue (pression
+  × 0.9707, l'adiabatique 0.9706 ; l'isotherme 0.9789). Deux pendules lâchés à ±40° se croisent et remontent à 40.3° (de
+  groupes différents) ou se heurtent vers 22° (du même groupe) ; exemple `experiences/pendules_croises.exp` (composant
+  `pendule.exp`), outil de la fenêtre d'expérience (contour coloré par groupe) ; état version 26.
+- Bilan de volume des mailles balayées par les corps (2026-12-03, SOLID.md § 8) : le fluide qui avance avec un corps passe chaque
+  face avec lui, moins l'aire exacte du corps qui la traverse pendant le pas ; la projection tient la divergence du mélange fluide +
+  corps. Disque tiré à Re = 20 : C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre (2.68 et 1.61 avant ; Dennis & Chang 2.05) ;
+  disque qui suit le courant sans force (−12 à +10 ½ρU²d avant) ; cuve fermée d'eau où coule un disque à ±1 kPa (±26 kPa) ; un
+  bloc aligné sur la grille traverse à plat un bloc d'un autre groupe.
+- Glissement des faces coupées au bord des corps (2026-12-04, SOLID.md § 8) : le fluide des faces au moins à moitié ouvertes garde
+  son glissement par rapport au corps d'un pas à l'autre. Masse ajoutée d'un disque lâché dans l'eau stable, 0.95 à 1.02 après le
+  premier pas (elle croissait jusqu'à 1.15 au 40e) ; disque fixe à Re = 20 et 40 : C_D 1.99 et 1.51 (1.89 et 1.42 avant ; Dennis &
+  Chang 2.05 et 1.52).
+
+## Bords et cellules spéciales
+
+Lois : PHYSICS.md §§ 3 et 9.
+
+- Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
+- Bords : `bord … sortie (vx, vy)`, sortie à vitesse imposée (pompe, vidange ; débit ρ v L exact, CPU et GPU).
+- Cellules spéciales : `vanne <zone> fermée | ouverte [f | n %]`, vanne à guillotine (faces fermées sur la part fermée, fluide
+  gardé ; CPU et GPU), à ouvrir et fermer par des actions répétées.
+- Cellules spéciales : `pompe <zone> (vx, vy)` (ou `compresseur`), débit volumique fixé à travers la zone (vitesse imposée sur ses
+  faces) ; en aval fermé, le gaz se comprime (CPU et GPU).
+- Cellules spéciales : `téléporteur <zone> vers (x, y) [v] [rayon r]` en protocole ; vanne, pompe, accélérateur et téléporteur
+  (destination choisie d'un clic) posables dans la fenêtre d'expérience, vanne et pompe dans la fenêtre multiphasique.
 - Cellules spéciales : couche éponge `éponge <zone> [temps τ] [vers (vx, vy)] [uniforme]` (bord absorbant : vitesse ramenée vers le
   repos par −σ (u − u_cible), implicite, σ en rampe depuis l'entrée de la zone jusqu'à 1/τ au fond ; l'eau au repos le reste, à
   1e-7 m/s près) : les vagues d'une bosse d'eau reviennent d'une éponge de 0.5 m avec un quart de la hauteur que renvoie un mur,
@@ -113,6 +131,66 @@ détail dans les documents de conception et l'historique git.
   projection) : rien ne repasse (ballottement d'une rupture de barrage pompé à 87 % d'un côté), une chambre gonflée à 18 kPa
   garde sa pression quand la pompe s'arrête (sans clapet, elle retombe à 0 en quelques ms), un clapet de 10 kPa s'ouvre vers
   10.8 kPa ; CPU et GPU, enregistré avec la scène et l'état (version 25), au pinceau dans les deux fenêtres.
+- Protocoles : `ventilateur <zone> (vx, vy) pression Δp₀` (2026-12-04) : saut de pression Δp₀ (1 − u/U) à travers la zone, le
+  débit s'ajuste au circuit (`MpEffect::Fan` : force explicite, exacte en régime établi, pas borné à 1/σ ; CPU et GPU) ;
+  `experiences/ventilateur.exp`.
+- Protocoles : `évent <zone> [p]` (2026-12-04) : mailles ouvertes sur le dehors au milieu du domaine, comme un bord ouvert
+  (cheminée, prise d'air) ; à la pression du dehors à leur hauteur par défaut (`MpEffect::Vent` : mailles épinglées au fluide
+  ambiant, pression totale du dehors pour le fluide qui en sort, faces hors de l'advection ; CPU et GPU) ;
+  `experiences/cheminee.exp` (tirage d'une cheminée, égal à la perte d'entrée plus l'accélération à 0.4 % près).
+- Protocoles : `chauffer <zone> à P W/m3` (2026-12-06) : chauffe-fluide, puissance imposée au fluide de la zone
+  (`MpEffect::FluidHeater`, partagée entre les fluides au prorata de leur capacité calorifique ; CPU et GPU) ; seuil de
+  Rayleigh–Bénard à flux imposé retrouvé à 0.4 % près ; `experiences/rayleigh_benard.exp`.
+- Protocoles : `membrane <zone> [trous d] [ouverte f]` (2026-12-07) : membrane sélective, grille que le gaz seul traverse
+  (`MpEffect::Membrane` : conductance de Darcy × part de gaz de la maille amont, seul le gaz transporté ; CPU et GPU) ; débit
+  d'Ergun à 1e-3, colonne d'eau gardée à 1e-6 ; `experiences/flacon_respirant.exp`. La grille filtre déjà les poudres.
+
+## Protocoles d'expérience
+
+Voir EXPERIENCES.md.
+
+- Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir
+  EXPERIENCES.md) : actions à l'heure pile, mesures sans effet sur le résultat, CPU reproductible au bit près, balayages, champs de
+  valeurs (CSV, PNG, formules), exemples dans `experiences/`.
+- Protocoles : `simuler jusqu'à ce que <relevé> < <seuil> [et | ou …] [au plus d]` (condition d'arrêt sur une ou plusieurs
+  mesures reliées par « et » ou par « ou », CPU et GPU).
+- Protocoles : sondes interpolées (`T en (x, y)` interpole entre les centres des mailles voisines, les vitesses entre les faces ; au
+  centre d'une maille, sa valeur).
+- Protocoles : `débit [massique] ["fluide"] à travers ligne (x1, y1) (x2, y2)` ; le solveur compte, par phase, ce qui passe par les
+  faces suivies (transport PLIC, chute des grains, percolation, fluide chassé par un corps ; CPU et GPU) : le débit intégré redonne
+  exactement la masse passée.
+- Protocoles : `toutes les T [à partir de t0] [jusqu'à t1] : <action>`, action répétée en parallèle du déroulement, à l'heure
+  pile (vanne, impulsions de chauffage) ; un bord qui redevient un mur arrête tout de suite l'écoulement de ses faces.
+- Protocoles et fenêtre : action datée `à t : <action>` ; un geste fait pendant une expérience (en cours ou en pause) est fait tout
+  de suite et inscrit ainsi, rejoué à l'heure pile.
+- Les solides immobiles subissent des forces : mesure `force x | y sur <zone>` (force du fluide sur les mailles solides ; un corps
+  fixe la mesurait déjà).
+- Protocoles : `sauver image "nom" [affichage]` (image PNG d'un champ dans le dossier des résultats) et `images toutes les d
+  [affichage]` (série d'images pour une animation).
+- Protocoles : règles `quand <condition> : <action>` (faite chaque fois que la condition devient vraie, relevée après chaque pas ;
+  aussi `pause`) : soupape de sécurité (`experiences/soupape.exp` : pression tenue entre 102.2 et 104.1 kPa, au lieu de monter de
+  49 kPa/s), thermostat tout ou rien. CPU et GPU au même pas : le GPU relève pas à pas près d'un seuil (tendance prise aussi depuis
+  le relevé le plus éloigné, qu'une sonde qui oscille ne trompe pas) et après chaque action ; les conditions d'arrêt en profitent.
+- Protocoles : boucles `tant que <condition> [au plus d]` … `fin` (imbriquées ; le corps doit faire avancer le temps, une boucle
+  qui tourne sans que le temps avance arrête l'expérience), `attendre <durée> | jusqu'à <t> | [que] <condition> [au plus d]`,
+  relevé `temps` ; une règle ou une répétition écrite dans une boucle n'est posée qu'une fois ; exemple `experiences/bachees.exp`
+  (vidange par bâchées).
+- Protocoles : `répéter n fois … fin`, `si <condition> … sinon si … sinon … fin`, règles `quand <condition> … fin` en bloc (ses
+  lignes, attentes comprises, se déroulent en parallèle du protocole chaque fois que la condition devient vraie ; une suite à la
+  fois par règle) ; exemple `experiences/chasse.exp` (chasse d'eau automatique) ; journal muet au-delà du troisième tour.
+- Protocoles : conditions avec parenthèses (« et » et « ou » mêlés : `(A et B) ou C`) ; variables `soit <nom> = <relevé |
+  nombre | "formule">` (relevés, seuils recalculés à chaque relevé, colonnes de mesure, repères `{nom}`) ; exemple
+  `experiences/compteur.exp` (rebonds comptés par une règle).
+- Protocoles : valeurs calculées `{formule}` (en t et en variables) à la place d'un nombre — dans les actions (relues chaque fois
+  qu'elles sont faites, aussi dans une règle ou une répétition), les durées, le nombre de tours de `répéter`, les seuils, `soit` et
+  les repères ; exemple `experiences/rampe.exp` (chauffe par paliers calculés).
+- Protocoles : composants réutilisables — `inclure "fichier.exp" avec NOM = valeur, …` (inclusions imbriquées), `paramètre NOM =
+  valeur`, valeurs `$NOM` et `$(expression)` remplacées à la lecture (aussi dans le protocole, et par un balayage) ; erreurs et
+  journal situés dans le composant ; copie développée dans les résultats ; zones nommées `zone "nom" = …` ; corps et vilebrequins
+  nommés (`nom "X"`, relevés `corps "X" y`, `vilebrequin "X" angle`) ; `mesurer : …` sans période. Composants
+  `experiences/composants/` (cylindre, moteur à deux temps, moteur à air, réservoir, soupape, chauffe par paliers) : les exemples
+  refaits avec eux (mêmes relevés au bit près), un moteur posé deux fois (`deux_moteurs.exp`), un balayage passé à un composant
+  (`avance.exp`).
 - Protocoles : régulateur PI `réguler <relevé> à <consigne> par u gain K [intégrale Tᵢ] [entre a et b] [départ u₀] [toutes les T]
   [jusqu'à t1] [: <action>]` (commande u = u₀ + K (e + ∫e dt / Tᵢ) bornée, intégration conditionnelle contre l'emballement,
   consigne variable) et actionneur `chauffage <zone> P W/m³` (puissance des solides chauffants, température gardée) : plaque
@@ -120,28 +198,6 @@ détail dans les documents de conception et l'historique git.
   garde 1.65 K d'écart), chauffage coupé à la mise à jour qui suit une consigne abaissée après 3 s de saturation ; pression d'une
   cuve tenue par une pompe réversible, CPU et GPU d'accord à quelques Pa près, exemple `experiences/pression_reglee.exp` (composant
   `compresseur_regle.exp` : la pompe compense un consommateur sans écart restant).
-- Groupes de contact `corps … groupe 2 [et 3]` (aussi `vilebrequin`, `roue`, `pièce` ; 32 groupes, le 1 par défaut) : deux corps
-  sans groupe commun se traversent, comme dans deux plans ; les bords et les solides les arrêtent toujours. Le fluide voit leur
-  union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à
-  la pression du fluide le plus proche et hors du bilan de volume. Un bloc du groupe 2 traverse un bloc posé au fond d'une cuve
-  d'air fermée et se pose au sol, dans lui : masse d'air gardée à 1e-14 près, l'air se détend de la place rendue (pression
-  × 0.9707, l'adiabatique 0.9706 ; l'isotherme 0.9789). Deux pendules lâchés à ±40° se croisent et remontent à 40.3° (de
-  groupes différents) ou se heurtent vers 22° (du même groupe) ; exemple `experiences/pendules_croises.exp` (composant
-  `pendule.exp`), outil de la fenêtre d'expérience (contour coloré par groupe) ; état version 26.
-- Bilan de volume des mailles balayées par les corps (2026-12-03, SOLID.md § 8) : le fluide qui avance avec un corps passe chaque
-  face avec lui, moins l'aire exacte du corps qui la traverse pendant le pas ; la projection tient la divergence du mélange fluide +
-  corps. Disque tiré à Re = 20 : C_D 2.06 et 2.11 à 10 et 20 mailles par diamètre (2.68 et 1.61 avant ; Dennis & Chang 2.05) ;
-  disque qui suit le courant sans force (−12 à +10 ½ρU²d avant) ; cuve fermée d'eau où coule un disque à ±1 kPa (±26 kPa) ; un
-  bloc aligné sur la grille traverse à plat un bloc d'un autre groupe.
-- Glissement des faces coupées au bord des corps (2026-12-04, SOLID.md § 8) : le fluide des faces au moins à moitié ouvertes garde
-  son glissement par rapport au corps d'un pas à l'autre. Masse ajoutée d'un disque lâché dans l'eau stable, 0.95 à 1.02 après le
-  premier pas (elle croissait jusqu'à 1.15 au 40e) ; disque fixe à Re = 20 et 40 : C_D 1.99 et 1.51 (1.89 et 1.42 avant ; Dennis &
-  Chang 2.05 et 1.52).
-
-## Expériences et interface
-- Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir
-  EXPERIENCES.md) : actions à l'heure pile, mesures sans effet sur le résultat, CPU reproductible au bit près, balayages, champs de
-  valeurs (CSV, PNG, formules), exemples dans `experiences/`.
 - Protocoles : `vidéo "nom" <dt> [affichage] [zones] [cellules spéciales]` (2026-12-04) : GIF animé, une image tous les dt de
   temps simulé lue à 25 images/s, plusieurs vidéos à la fois, zones et contours des corps tracés, sans effet sur le calcul
   (`mp_video.rs`). Bandeau de légende sous l'image (2026-12-04) : temps simulé, grandeur affichée et barre de couleurs avec
@@ -150,56 +206,22 @@ détail dans les documents de conception et l'historique git.
 - Protocoles : mesure `front "fluide" [vers droite | gauche | haut | bas] [dans <zone>]` (2026-12-04) : point le plus avancé
   de la ligne α = ½ d'un fluide, interpolé dans la maille ; rupture de barrage de Martin & Moyce (1952) dans
   `experiences/martin_moyce.exp`, comparée à l'expérience dans MESURES.md.
-- Protocoles : `ventilateur <zone> (vx, vy) pression Δp₀` (2026-12-04) : saut de pression Δp₀ (1 − u/U) à travers la zone, le
-  débit s'ajuste au circuit (`MpEffect::Fan` : force explicite, exacte en régime établi, pas borné à 1/σ ; CPU et GPU) ;
-  `experiences/ventilateur.exp`.
-- Protocoles : `chauffer <zone> à P W/m3` (2026-12-06) : chauffe-fluide, puissance imposée au fluide de la zone
-  (`MpEffect::FluidHeater`, partagée entre les fluides au prorata de leur capacité calorifique ; CPU et GPU) ; seuil de
-  Rayleigh–Bénard à flux imposé retrouvé à 0.4 % près ; `experiences/rayleigh_benard.exp`.
-- Protocoles : `membrane <zone> [trous d] [ouverte f]` (2026-12-07) : membrane sélective, grille que le gaz seul traverse
-  (`MpEffect::Membrane` : conductance de Darcy × part de gaz de la maille amont, seul le gaz transporté ; CPU et GPU) ; débit
-  d'Ergun à 1e-3, colonne d'eau gardée à 1e-6 ; `experiences/flacon_respirant.exp`. La grille filtre déjà les poudres.
-- Protocoles : `évent <zone> [p]` (2026-12-04) : mailles ouvertes sur le dehors au milieu du domaine, comme un bord ouvert
-  (cheminée, prise d'air) ; à la pression du dehors à leur hauteur par défaut (`MpEffect::Vent` : mailles épinglées au fluide
-  ambiant, pression totale du dehors pour le fluide qui en sort, faces hors de l'advection ; CPU et GPU) ;
-  `experiences/cheminee.exp` (tirage d'une cheminée, égal à la perte d'entrée plus l'accélération à 0.4 % près).
+
+## Interface, matériaux, état
+
+- Fenêtre multiphasique : toutes les fonctionnalités de l'ancienne fenêtre monophasique (cellules spéciales, solides chauffants /
+  isothermes, bords en direct, raccourcis, scènes), panneaux rabattables.
+- Matériaux solides, liquides et gazeux ajoutables et personnalisables (défauts supprimables et restaurables), miscibilité par
+  paire, export/import JSON ; mélanges nommés (air sec, prémélanges) comme pinceaux et fluide ambiant.
 - Sauvegarde de l'ÉTAT COMPLET (`mp_state`) : exacte au bit près, versionnée ; « Géométrie seule » garde l'ancien format JSON.
-- Téléporteur réparé, destination de taille réglable, sources groupées (CPU et GPU).
-- Fenêtre multiphasique : toutes les fonctionnalités de `main_window.rs` (cellules spéciales, solides chauffants / isothermes, bords
-  en direct, raccourcis, scènes), panneaux rabattables. [M]
-- Matériaux solides, liquides et gazeux ajoutables et personnalisables (défauts supprimables et restaurables), miscibilité par paire,
-  export/import JSON ; mélanges nommés (air sec, prémélanges) comme pinceaux et fluide ambiant. [M]
+- Affichage « Vorticité » (rotationnel ∂v/∂x − ∂u/∂y rapporté à son maximum), dans les fenêtres, les images et les séries d'images
+  des protocoles ; CPU et GPU.
 
-## Phase granulaire, feux (2026-11-22 → 24, voir GRANULAIRE.md)
-- Grains : transport sans interface, chute (Ferguson–Church, Richardson–Zaki), échange thermique par leur surface ; portage GPU.
-- Frottement (Drucker–Prager implicite) : le sable forme des tas ; avalanches, étagères, chaleur de frottement ; viscosité implicite
-  (miel).
-- Réactions de surface, charbon (CO, CO2, Boudouard), flamme de CO ; percolation (Ergun dans la projection) et grilles ; feu de
-  charbon sur grille.
-- Pyrolyse du bois et feu de bois ; houille ; rayonnement dans le tas ; braséro à grande flamme qui tient.
-- Poudre noire : combustion sans air, tas qui fuse en fumée blanche.
-- Solidification eau ↔ glace (méthode enthalpique, Stefan) ; surfusion et front de dendrites ; cire et lave.
-- Fluidisation des lits de 1 mm et plus ; lits de grains fins perméables à deux pressions (fluide des pores, contacts).
-- Jet de méthane dont la flamme tient à l'air libre (bords ouverts à pression hydrostatique, combustion au rythme du mélange).
+## Documentation et organisation (2026-11-26)
 
-### Changements d'état et réactions chimiques [M]
-- Ébullition, condensation, cavitation ; évaporation à la pression partielle (Dalton), diffusion propre à chaque espèce.
-- Cinétique chimique : Arrhenius, ordres partiels, réactions réversibles vers l'équilibre (dissociation de CO2 / H2O) ;
-  thermochimie (enthalpies de formation, entropies, cp(T) calé sur JANAF).
-- Flammes et explosions : flamme épaissie (vitesse juste quelle que soit la maille), rayonnement des gaz chauds, outil « Allumer »,
-  4 scénarios ; flammes justes au dt par défaut (S_L = 0.384 m/s).
-- Une température par groupe de phases dans les cellules mixtes (échange implicite entre groupes, énergie conservée).
-
-## Solveur, numérique, performances
-- Solveur Red-Black Gauss-Seidel, SOR ; sous-pas adaptatifs CFL ; advection semi-lagrangienne, upwind et MacCormack ; viscosité
-  (faible). [1]
-- Grille MAC ; solides immobiles ; température fluide & solide ; équation low-Mach pour les gaz, Tait pour les liquides ;
-  diagnostics. [M+1]
-- Multiphasique : interface PLIC conservative, pression implicite (Newton + PCG multigrille), tension de surface, advection MUSCL de
-  la composition et de la température, quantité de mouvement conservative. [M]
-- Filet de sécurité : pas refait à dt/4 (NaN, T aberrante, vitesses), pause au lieu de NaN ; chauffage au pinceau progressif. [M]
-- Fermeture : l'erreur de remplissage n'est plus corrigée deux fois (barrage réaliste, flammes justes). [M]
-- CPU parallèle (`mp_par.rs`) : résultat identique au bit près quel que soit le nombre de fils, réglage automatique du nombre de
-  fils. [M]
-- GPU résident (f32) : tout ce que fait le CPU (sauf les corps rigides), accord pas à pas à l'arrondi f32 près ; un seul
-  périphérique par processus (fuite de mémoire corrigée). [M]
+- TODO trié et élagué ; MESURES.md (la simulation face aux références) et BUGFIXES.md (défauts connus et corrigés) ; documents
+  rangés dans `docs/` ; README refait.
+- Code rangé en deux dossiers : `src/simulation/mono/` (monophasique) et `src/simulation/multi/` (multiphasique), lois de propriétés
+  communes dans `src/simulation/materials.rs` ; anciens fichiers WGSL et `build_wgsl.py`, inutilisés depuis le 2026-11-19, retirés.
+- Fenêtre monophasique retirée (elle ne sert plus) : l'écran de départ lance le multiphasique ; le solveur monophasique reste pour
+  ses essais.

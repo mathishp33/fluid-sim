@@ -6,8 +6,9 @@ Deux solveurs sur une grille MAC 2D, avec une interface egui :
   depuis le 2026-11-26 (le multiphasique fait tout ce qu'elle faisait), il reste avec ses essais ;
 - **multiphasique** : plusieurs fluides à interfaces nettes (PLIC), pression implicite (Newton + gradient conjugué multigrille),
   tension de surface, ébullition, condensation, cavitation, évaporation, gel et fusion, chimie et flammes, poudres et grains (tas,
-  lits, feux de charbon et de bois), solides mobiles (corps qui flottent, coulent, rebondissent et échangent leur chaleur). Le CPU
-  calcule en f64 (référence), le GPU en f32 (wgpu / WGSL), avec les mêmes formules.
+  lits, feux de charbon et de bois), solides mobiles (corps qui flottent, coulent, rebondissent et échangent leur chaleur ;
+  mécanismes), cellules spéciales (pompes, clapets, ventilateurs, grilles, membranes…). Le CPU calcule en f64 (référence), le GPU
+  en f32 (wgpu / WGSL), avec les mêmes formules.
 
 ## Lancer
 
@@ -45,28 +46,30 @@ Les résultats (mesures en CSV, journal, états) vont dans `experiences/résulta
 ## Tests
 
 ```
-cargo test --release
+cargo test --release -- --skip simulation::mono
 ```
 
-Plus de 200 essais : bilans exacts, solutions analytiques, corrélations et expériences publiées, accord GPU / CPU. Comptez environ
-une heure sur la machine de développement (les essais GPU passent un par un). Les diagnostics longs sont ignorés par défaut
-(`cargo test --release -- --ignored nom_du_diagnostic`).
+Près de 300 essais : bilans exacts, solutions analytiques, corrélations et expériences publiées, accord GPU / CPU. Comptez un quart
+d'heure sur la machine de développement (les essais GPU passent un par un) ; le solveur monophasique, figé, est sauté. Une
+quarantaine de diagnostics longs sont ignorés par défaut (`cargo test --release -- --ignored nom_du_diagnostic`).
 
 ## Code
 
-- `src/simulation/mono/` — solveur monophasique (`fluid.rs`, `cpu/`, `gpu/`) ;
+- `src/simulation/mono/` — solveur monophasique (`fluid.rs`, `cpu/`, `gpu/`), figé ;
 - `src/simulation/multi/` — solveur multiphasique (`multiphase.rs`, `mp_*.rs`, GPU : `gpu_multiphase.rs` et `mp_gpu/*.wgsl`) ;
 - `src/simulation/materials.rs` — lois de propriétés communes aux deux ;
 - `src/window/` — interface egui ;
-- `experiences/` — protocoles d'expérience d'exemple.
+- `experiences/` — protocoles d'expérience d'exemple, et leurs composants réutilisables (`experiences/composants/`).
 
 ## Documentation (`docs/`)
 
+- **PHYSICS.md** — toutes les lois physiques, mathématiques et chimiques de la simulation, à quoi chacune sert, et l'architecture
+  du solveur (§ 11 : ce qui a été choisi, et pourquoi) ;
 - **MESURES.md** — la simulation face aux valeurs de référence, chiffres à l'appui ;
 - **BUGFIXES.md** — défauts connus et défauts corrigés ;
-- **TODO.md** — ce qui reste à faire, par priorité, et ce qui est fait ;
-- **PHYSICS.md** — toutes les lois physiques, mathématiques et chimiques de la simulation, et à quoi chacune sert ;
-- **MULTIPHASE.md** — le solveur multiphasique (modèles, validation, portage GPU) ;
+- **FEATURES.md** — ce que le simulateur sait faire, par thème ;
+- **TODO.md** — ce qui reste à faire, par priorité ;
+- **MULTIPHASE.md** — le solveur multiphasique (fichiers, utilisation, GPU, interface, limites de modélisation) ;
 - **GRANULAIRE.md** — poudres et grains (transport, chute, frottement, réactions, solidification) ;
 - **SOLID.md** — solides mobiles (corps rigides : couplage, contacts, chaleur) ;
 - **EXPERIENCES.md** — format des protocoles d'expérience et ligne de commande.

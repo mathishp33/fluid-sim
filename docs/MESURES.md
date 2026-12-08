@@ -3,10 +3,10 @@
 Ce que vaut le simulateur, chiffres à l'appui : chaque ligne compare une grandeur calculée à une valeur de référence (solution
 exacte, corrélation, expérience publiée, bilan). Les chiffres viennent des essais de `cargo test --release` (solveur multiphasique
 CPU f64, sauf mention), dont le nom est donné quand il aide à les refaire ; le détail est dans MULTIPHASE.md, GRANULAIRE.md et
-SOLID.md. Mis à jour le 2026-12-04.
+SOLID.md. Mis à jour le 2026-12-08.
 
-Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'arrondi près ; un pourcentage = écart relatif à la référence ;
-« sous-résolu » = résultat connu pour dépendre de la maille (voir la colonne « Conditions »).
+Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'arrondi près ; un pourcentage = écart relatif à la
+référence ; « sous-résolu » = résultat connu pour dépendre de la maille (voir la colonne « Conditions »).
 
 ## 1. Fluide au repos, ondes, interfaces
 
@@ -96,7 +96,7 @@ Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'ar
 | Lit au repos                                            | contact 1523 Pa                        | poids au-dessus : 1523 Pa               | exact           |                                                                               |
 | Lit fluidisé au-delà de U_mf                            | gonfle ×2, 4–6 m/s                     | ~×1.2, agitation modérée                | défaut connu    | une seule vitesse par maille (BUGFIXES.md)                                    |
 | Effondrement d'une colonne de sable 4 × 8 cm (φ = 32°)  | flancs à 17°, 3.0 cm de haut           | Lube et al. (2005) : ~17°, 3.5 cm       | 0° ; −14 %      | l'élan réel étale davantage le dépôt                                          |
-| Tas trop raide (50°)                                    | avalanche jusqu'à 28.9°                | sous l'angle de frottement (32°)        | —               | tas à 20° stable (                                                            |u| < 1e-4 m/s) |
+| Tas trop raide (50°)                                    | avalanche jusqu'à 28.9°                | sous l'angle de frottement (32°)        | —               | tas à 20° stable (\|u\| < 1e-4 m/s)                                           |
 | Conductivité de rayonnement à travers un tas de braises | 3.18 W/(m·K)                           | k_rad = 3.10 W/(m·K) (Damköhler)        | +2.6 %          | GPU à 0.2–0.3 %                                                               |
 | Miel (viscosité implicite)                              | décroissance d'un tourbillon           | loi visqueuse exacte                    | 1e-4            | 30 pas au lieu de 70                                                          |
 
@@ -153,8 +153,8 @@ Machine de développement : Ryzen 7 (8 cœurs, 16 fils), Radeon intégrée (Vulk
 | 300 × 300                 | 15.3             | 7.6              |
 | 400 × 400                 | 21.3             | 9.9              |
 
-Le CPU va 1.5 à 2.3 fois plus vite sur 8 fils quand la machine ne bride pas les cœurs (barrage 160 × 120 : 48 ms sur 1 fil, 33 sur 8),
-avec un résultat identique au bit près quel que soit le nombre de fils.
+Le CPU va 1.5 à 2.3 fois plus vite sur 8 fils quand la machine ne bride pas les cœurs (barrage 160 × 120 : 48 ms sur 1 fil, 33 sur
+8), avec un résultat identique au bit près quel que soit le nombre de fils.
 
 ## À mesurer
 
