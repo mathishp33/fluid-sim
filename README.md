@@ -72,4 +72,5 @@ quarantaine de diagnostics longs sont ignorés par défaut (`cargo test --releas
 - **MULTIPHASE.md** — le solveur multiphasique (fichiers, utilisation, GPU, interface, limites de modélisation) ;
 - **GRANULAIRE.md** — poudres et grains (transport, chute, frottement, réactions, solidification) ;
 - **SOLID.md** — solides mobiles (corps rigides : couplage, contacts, chaleur) ;
-- **EXPERIENCES.md** — format des protocoles d'expérience et ligne de commande.
+- **EXPERIENCES.md** — format des protocoles d'expérience et ligne de commande ;
+- **AUDIT.md** — audit numérique du solveur multiphasique : défauts mesurés, corrections proposées et tests associés.
