@@ -303,6 +303,10 @@ Toutes les cellules spéciales (`mp_cells.rs`, § 9) reposent sur l'un de deux m
   - Utilisées par les puits, les émetteurs, les téléporteurs et les évents.
   - La réserve d'un émetteur sans vitesse joint les deux : maille épinglée à sa pression, faces en clapets vers le dehors. Une
     maille épinglée à faces libres est un réservoir à deux sens : elle avale autant qu'elle donne.
+  - Une source (émetteur, destination d'un téléporteur) ne diffuse pas les espèces par ses faces : la diffusion de Fick échange
+    des masses égales, pas des volumes égaux. L'hydrogène qui sortait d'une réserve emportait 14.5 fois plus de moles que l'air
+    qui y entrait, et cet air était détruit à la remise à zéro : une boîte fermée montait au-dessus de la pression de sa réserve.
+    Une source n'alimente que par l'écoulement ; un évent, à faces libres, diffuse.
 - **Forces de volume** (accélérateurs, éponges, ventilateurs) et **sources de chaleur** (solides chauffants, chauffe-fluides).
 - **Pourquoi.** Un nouvel élément réutilise un mécanisme que la projection, le transport, les bilans et le GPU connaissent déjà ; il
   ne reste qu'à décrire ce qu'il impose.

@@ -142,6 +142,9 @@ fn corner_gamma(ub0: f32, ua0: f32, vl0: f32, vr0: f32, i: u32, j: u32, q: u32, 
     return ((ua - ub) + (vr - vl)) / P.dx;
 }
 fn pinned(c: u32) -> bool { return S[O_pin_kind + c] > 0.5; }
+// source de fluide (émetteur, destination d'un téléporteur ; pas un évent, vent_on = 1) : ses faces ne diffusent pas les espèces
+// (miroir de is_source)
+fn is_source(c: u32) -> bool { return S[O_pin_kind + c] > 1.5 && abs(S[O_vent_on + c] - 1.0) > 0.5; }
 fn has(f: u32) -> bool { return (P.flags & f) != 0u; }
 fn mass(k: u32, c: u32) -> f32 { return S[O_mass + k * ncell() + c]; }
 fn alpha(k: u32, c: u32) -> f32 { return S[O_alpha + k * ncell() + c]; }

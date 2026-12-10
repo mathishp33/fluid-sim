@@ -339,6 +339,14 @@ impl MultiphaseSim {
                 continue;
             }
             let bodies = self.has_bodies();
+            // Faces d'une SOURCE (émetteur, destination d'un téléporteur : `is_source`) : pas de diffusion. Le flux de Fick d'une face
+            // est à masse nulle (Σ_k J_k = 0), pas à volume nul : l'hydrogène qui sort d'une réserve d'hydrogène emporte 14.5 fois plus
+            // de moles que l'air qui y entre. Entre deux mailles ordinaires, l'écoulement barycentrique que la pression en tire rend cet
+            // excès ; une source ne laisse rien entrer, et l'air arrivé par diffusion y était détruit à la remise à zéro de sa
+            // composition : une boîte fermée montait au-dessus de la pression de sa réserve (+1.7 % en 0.5 s pour une réserve
+            // d'hydrogène de 4 × 4 cm dans 20 × 20 cm d'air), sans borne tant qu'il y restait de l'air. Une source n'alimente donc que
+            // par l'écoulement ; un évent, à faces libres, diffuse.
+            let source: Vec<bool> = (0..n).map(|c| self.is_source(c)).collect();
             // part ouverte de la face (a, b), a < b, b voisine de droite ou du haut de a (corps rigides ; 1 sans corps)
             let open = |s: &MultiphaseSim, a: usize, b: usize| -> f64 {
                 if !bodies {
@@ -363,9 +371,9 @@ impl MultiphaseSim {
             let (mut cfx, mut cfy) = (vec![-1.0; n], vec![-1.0; n]);
             {
                 let (px, py) = (SyncPtr(cfx.as_mut_ptr()), SyncPtr(cfy.as_mut_ptr()));
-                let (this, mg0_, dl_, open_) = (&*self, &mg0, &dl, &open);
+                let (this, mg0_, dl_, open_, src_) = (&*self, &mg0, &dl, &open, &source);
                 let coef = |a: usize, b: usize| -> f64 {
-                    if this.is_solid(a) || this.is_solid(b) || mg0_[a] <= 1e-12 || mg0_[b] <= 1e-12 {
+                    if this.is_solid(a) || this.is_solid(b) || src_[a] || src_[b] || mg0_[a] <= 1e-12 || mg0_[b] <= 1e-12 {
                         return -1.0;
                     }
                     let mut cm = 0.0f64;
@@ -448,9 +456,9 @@ impl MultiphaseSim {
                 // flux à travers la face (a, b), a < b, de a vers b, évalué une seule fois ⇒ conservation exacte
                 let this = &*self;
                 let (mg_, y_, md_, ek_, cs_, lim_) = (&mg, &y, &md, &ek, &csum, &limited);
-                let open_ = &open;
+                let (open_, src_) = (&open, &source);
                 let face = |a: usize, b: usize, out: &mut [f64; super::phases::MAX_PHASES], ef: &mut f64| -> bool {
-                    if this.is_solid(a) || this.is_solid(b) || mg_[a] <= 1e-12 || mg_[b] <= 1e-12 {
+                    if this.is_solid(a) || this.is_solid(b) || src_[a] || src_[b] || mg_[a] <= 1e-12 || mg_[b] <= 1e-12 {
                         return false;
                     }
                     // corps rigides : diffusion par la part ouverte de la face (b voisine de droite ou du haut de a) ; sans corps : 1

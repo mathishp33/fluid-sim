@@ -71,10 +71,23 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
   canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
 - **Angle de contact** : 90° seulement, aux parois de la courbure ; pas de tension liquide–liquide.
-- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 322 essais
+- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 323 essais
   le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Réserves : fuite par diffusion (2026-12-10)
+- **Une réserve de gaz faisait monter une boîte fermée au-dessus de sa pression** (collecteur fermé de
+  `experiences/vrai_moteur_4_temps.exp`, réserves à 1 atm : 1.02 → 1.05 bar en 0.14 s entre deux admissions) → la diffusion de
+  Fick échange des masses égales (Σ_k J_k = 0), pas des volumes : l'hydrogène sorti de la réserve emportait 14.5 fois plus de
+  moles que l'air qui y entrait, cet air était détruit à la remise à zéro de sa composition, et l'excès de volume ne pouvait pas
+  revenir par des faces qui ne laissent rien entrer → les faces d'une source (émetteur, destination d'un téléporteur :
+  `is_source`) ne diffusent plus, sur le CPU et le GPU ; un évent, à faces libres, diffuse toujours.
+- Réserve d'hydrogène de 4 × 4 cm dans 20 × 20 cm d'air, 0.5 s : la boîte montait de 1.7 % (101 325 → 103 075 Pa, 1.6e-5 kg/m
+  d'hydrogène sorti), CPU et GPU ; elle reste à 101 325 Pa (GPU : à 0.004 Pa près, 4e-11 kg/m).
+- Moteur 4 temps, 1.5 s : collecteur au plus à 1.019 bar au lieu de 1.055 (réserves à 1 atm), à 1.20 bar en régime au lieu de
+  1.11 à 1.25 (réserves à 1.2 bar).
+- Essai : `a_gas_reserve_does_not_leak_by_diffusion_into_a_closed_box`.
 
 ### Audit : constats N1, N2 et N4 (2026-12-10)
 - **Corps libres : Newton linéaire**, souvent au plafond de 4 itérations (clapet flottant : 100 projections sur 109 ;

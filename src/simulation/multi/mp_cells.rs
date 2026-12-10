@@ -280,6 +280,13 @@ impl MultiphaseSim {
     pub(crate) fn pinned(&self, c: usize) -> bool {
         self.pin[c].is_some()
     }
+    /// SOURCE de fluide : cellule épinglée dont rien n'entre — émetteur (buse ou réserve), destination d'un téléporteur ; pas un
+    /// évent (ses faces sont libres). Ses faces ne diffusent pas les espèces (`diffuse_species`) : la diffusion de Fick échange des
+    /// masses égales, l'air entré y serait détruit à la remise à zéro et l'excès de moles sorti ne pourrait pas revenir.
+    #[inline]
+    pub(crate) fn is_source(&self, c: usize) -> bool {
+        self.pin[c].is_some_and(|p| p.kind == 2) && !matches!(self.special[c], Some(MpEffect::Vent { .. }))
+    }
     #[inline]
     pub(crate) fn face_u_fixed(&self, f: usize) -> bool {
         !self.pf_u[f].is_nan()

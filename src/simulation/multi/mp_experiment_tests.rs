@@ -4467,6 +4467,46 @@ simuler 0.06 s
     assert!(p > 0.999 * 1.3e5, "p de la boîte {p} Pa");
 }
 
+/// Boîte d'air fermée (20 × 20 cm) avec une réserve d'hydrogène à sa pression (1 atm, sans `à p`) : rien ne doit en sortir, la
+/// boîte restant à la pression de la réserve. Relevés (pression moyenne de la boîte, hydrogène hors de la réserve) au bout de `t`.
+fn hydrogen_reserve_in_a_closed_air_box(gpu: bool, t: f64) -> Option<(f64, f64, f64)> {
+    let text = format!(
+        "départ scénario \"Explosion confinée (hydrogène–air)\" grille 20 x 20 maille 1 cm gravité 0
+remplir partout avec \"air sec (O2 + N2)\" à 20 °C
+émetteur rect (0.08, 0.08) (0.12, 0.12) \"hydrogène\" à 20 °C
+mesurer toutes les 50 ms : moyenne p dans rect (0, 0) (0.2, 0.08) comme \"p boîte\", masse \"hydrogène\" dans rect (0, 0) (0.2, 0.08) comme \"H2 dehors\"
+simuler {t} s
+"
+    );
+    if gpu && super::mp_gpu_tests::gpu_or_skip(&build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81)).is_none() {
+        return None;
+    }
+    let mut r = Runner::new(proto(&text), Path::new("."), None, Some(gpu)).unwrap();
+    assert_eq!(r.gpu.is_some(), gpu, "{}", r.log.join("\n"));
+    run_to_end(&mut r);
+    let last = usize::MAX;
+    Some((value_at(&r, 0, "p boîte (Pa)"), value_at(&r, last, "p boîte (Pa)"), value_at(&r, last, "H2 dehors (kg/m)")))
+}
+
+#[test]
+fn a_gas_reserve_does_not_leak_by_diffusion_into_a_closed_box() {
+    // La diffusion de Fick échange des MASSES égales à travers une face (Σ_k J_k = 0) : l'hydrogène qui sort de la réserve emporte
+    // 14.5 fois plus de moles que l'air qui y entre. Dans le domaine, l'écoulement barycentrique rend cet excès de volume ; à la
+    // réserve, dont les faces ne laissent rien entrer, il ne le pouvait pas, et l'air entré par diffusion était détruit à la remise
+    // à zéro de sa composition : la boîte montait au-dessus de la pression de la réserve, sans borne tant qu'il y restait de l'air
+    // (collecteur fermé de vrai_moteur_4_temps.exp : 1.02 → 1.05 bar en 0.14 s). Les faces d'une source (émetteur, destination
+    // d'un téléporteur) ne diffusent plus : elle n'alimente que par l'écoulement.
+    let (p0, p1, h2) = hydrogen_reserve_in_a_closed_air_box(false, 0.5).unwrap();
+    eprintln!("CPU : p boîte {p0} → {p1} Pa, hydrogène dehors {h2:e} kg/m");
+    assert!((p1 / p0 - 1.0).abs() < 1e-4, "CPU : la boîte passe de {p0} à {p1} Pa");
+    assert!(h2 < 1e-9, "CPU : {h2} kg/m d'hydrogène sorti de la réserve");
+    if let Some((p0, p1, h2)) = hydrogen_reserve_in_a_closed_air_box(true, 0.5) {
+        eprintln!("GPU : p boîte {p0} → {p1} Pa, hydrogène dehors {h2:e} kg/m");
+        assert!((p1 / p0 - 1.0).abs() < 1e-4, "GPU : la boîte passe de {p0} à {p1} Pa");
+        assert!(h2 < 1e-8, "GPU : {h2} kg/m d'hydrogène sorti de la réserve");
+    }
+}
+
 #[test]
 fn a_fluid_filled_at_a_pressure_has_it_at_the_top_of_the_zone_and_its_weight_below() {
     let text = "départ scénario \"cuve vide\" grille 10 x 20 maille 1 cm

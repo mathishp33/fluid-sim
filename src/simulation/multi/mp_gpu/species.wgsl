@@ -27,7 +27,7 @@ fn k_sp_dloc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocat
         // (réduite en max de Σ/(m dx²)) et parts du limiteur de positivité (miroir de diffuse_species, AUDIT.md D2)
         let mgc = sp_mg(gi, c);
         var cs = 0.0;
-        if (!is_solid(c) && mgc > 1e-12) {
+        if (!is_solid(c) && !is_source(c) && mgc > 1e-12) {
             let i = c % P.nx; let j = c / P.nx;
             for (var s = 0u; s < 4u; s++) {
                 var b = -1;
@@ -38,7 +38,7 @@ fn k_sp_dloc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocat
                 if (b < 0) { continue; }
                 let bu = u32(b);
                 let mgb = sp_mg(gi, bu);
-                if (is_solid(bu) || mgb <= 1e-12) { continue; }
+                if (is_solid(bu) || is_source(bu) || mgb <= 1e-12) { continue; }
                 var cm = 0.0;
                 for (var q = 0u; q < cnt; q++) {
                     cm = max(cm, harm(mgc * S[O_dloc + q * n + c], mgb * sp_d(gmember(gi, q), bu)));
@@ -87,7 +87,8 @@ fn k_sp_prep(@builtin(global_invocation_id) g: vec3<u32>) {
 fn sp_face(a: u32, b: u32, gi: u32, ds: f32, out: ptr<function, array<f32, NPMAX>>) -> f32 {
     let n = ncell();
     let mga = S[O_mgs + a]; let mgb = S[O_mgs + b];
-    if (is_solid(a) || is_solid(b) || mga <= 1e-12 || mgb <= 1e-12) { return -1.0e38; }
+    // faces d'une source : pas de diffusion (miroir de diffuse_species)
+    if (is_solid(a) || is_solid(b) || is_source(a) || is_source(b) || mga <= 1e-12 || mgb <= 1e-12) { return -1.0e38; }
     let cnt = gcount(gi);
     var jsum = 0.0;
     var cm = 0.0;
