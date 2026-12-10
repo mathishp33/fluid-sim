@@ -61,13 +61,15 @@ Sans friction, un tas s'étale comme un liquide lourd (sable tassé + air : ρ �
   haut du massif ; dans l'eau : poids déjaugé). Le poids des grains au-dessus (contrainte verticale) avait été essayé d'abord : il
   rend le sable cohésif — une falaise verticale tient dès que tan φ > ½ (colonne figée à 68°). Dans un lit perméable (deux
   pressions, § 6), p_s = σ', résolue sur la vitesse prédite juste avant le frottement ;
-- implicite : (ρ_f/dt)(u − u_f) = ∇·[μ(∇u + ∇uᵀ)], gradient conjugué préconditionné (Jacobi), 40–150 itérations ; u_f = u* − dt∇pⁿ/ρ
+- implicite : (ρ_f/dt)(u − u_f) = ∇·[μ(∇u + ∇uᵀ)], gradient conjugué préconditionné par un V-cycle multigrille par composante
+  (CPU, 320 × 240 : 12 itérations par résolution dans la colonne de sable, 16.5 dans le lit fluidisé, contre 82 et 385 en Jacobi ;
+  le GPU reste en Jacobi) ; u_f = u* − dt∇pⁿ/ρ
   (le frottement équilibre la force NETTE, sinon un tas au repos glisse d'un dt·g par pas), faces fixes (parois, solides) mises à 0
   — u* y porte encore dt·g, annulé par la projection : ce défaut cisaillait à tort la couche du fond et faisait fluer les tas ;
 - non-glissement du frottement contre les parois ET les obstacles solides (nœuds « paroi » : deux cellules bloquées alignées) ;
 - chaleur de frottement Φ = τ : D rendue aux grains (54 % de l'énergie mécanique perdue par une colonne qui s'effondre ; le reste
   part dans la dissipation numérique du transport) ;
-- viscosité implicite des fluides (`implicit_viscosity`, case « Viscosité implicite ») : la part de μ au-delà de 0.2 ρ dx²/dt passe
+- viscosité implicite des fluides (`implicit_viscosity`, case « Viscosité implicite ») : la part de μ au-delà de 0.15 ρ dx²/dt passe
   dans le même solveur (glissement libre aux parois, comme l'explicite), la borne de pas visqueuse disparaît — tourbillon de
   Taylor–Green à μ = 2 Pa·s : 30 pas au lieu de 70, énergie cinétique à 1e-4 de la loi e^(−4νπ²t/L²) ; sans fluide si visqueux, rien
   ne change. Contre une interface (lave à 50 Pa·s contre l'air), la borne explicite d'une cellule prend la masse volumique de ses

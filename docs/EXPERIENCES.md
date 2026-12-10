@@ -268,7 +268,12 @@ mesurer toutes les 10 ms : stats, T en (0.2, 0.1), moyenne p dans rect (0, 0) (0
     précision du f32 sur le GPU). Au premier relevé, faute d'intervalle, c'est une estimation instantanée : vitesse des faces ×
     contenu de la maille amont ;
   - `stats` : dt, itérations de pression, pas refaits, masse de chaque fluide, énergies cinétique et interne, T et p extrêmes,
-    vitesse maximale, chaleur injectée, et, s'il y a de la chimie, chaleur de réaction, puissance chimique et énergie rayonnée.
+    vitesse maximale, chaleur injectée, et, s'il y a de la chimie, chaleur de réaction, puissance chimique, énergie rayonnée et
+    mailles où la chimie a atteint son plafond de sous-pas (« chimie tronquée », signalée aussi au journal la première fois).
+    Suivent les garde-fous numériques, nuls dans un calcul sain (AUDIT.md § 12 ; comptés par le CPU depuis le début du calcul ou
+    la reprise d'un état complet) : plancher d'énergie (mailles, énergie ajoutée), travail de pression borné (mailles, énergie
+    créée), quantité de mouvement écrêtée (faces), diffusion des espèces limitée (flux) et sous-pas plafonnés, pas refaits pour un
+    état invalide et pour le nombre de Courant.
 - **Libellés** : `comme "nom"` donne le titre de la colonne. Deux mesures du même nom (majuscules comprises : « T » n'est pas
   « t ») sont refusées, avec la ligne de l'autre : leurs colonnes ne se distingueraient que par l'unité, ou pas du tout. Les noms
   `t` et `pas` sont pris par le temps et le numéro du pas, et avec `stats`, ceux de ses colonnes (`dt`, `p max`…).

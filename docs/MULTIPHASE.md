@@ -45,7 +45,8 @@ bords, les cellules spéciales et les corps, et relève les mesures.
 ## Quantité de mouvement conservative (défaut : `conservative_momentum = true`)
 
 ρ_f u est transportée sur des volumes de contrôle centrés sur les faces, avec les MÊMES flux de masse que le VOF (moyennés aux faces
-des volumes de contrôle). La valeur transportée est reconstruite par minmod, puis u = q/ρ_new est borné par les voisins.
+des volumes de contrôle). La valeur transportée est u₀ + ½(1 − ξ) σ, pente MC, ξ le nombre de Courant de la frontière (AUDIT.md
+A3), puis u = q/ρ_new est borné par les voisins (écrêtages comptés, rares).
 Éclaboussure : énergie +0.4 % (MacCormack : +10 à 78 %). `maccormack` reste désactivé : il n'est pas conservatif avec
 ρ_eau/ρ_air = 1000.
 
@@ -77,8 +78,8 @@ des volumes de contrôle). La valeur transportée est reconstruite par minmod, p
 Les défauts mesurés (écarts, instabilités) sont dans BUGFIXES.md § 1. Ce qui n'est pas modélisé :
 - une seule vitesse par maille : pas de glissement entre les phases d'une même maille, hors sédimentation et percolation ;
 - une seule pression par maille (équilibre mécanique instantané) ;
-- pas d'angle de contact ; pas de tension liquide–liquide (seulement liquide–gaz) ;
-- pas de chauffage visqueux du fluide (le frottement des grains, lui, chauffe) ; c_v ≈ c_p pour les liquides ; B de Tait
+- angle de contact de 90° seulement (parois de la courbure) ; pas de tension liquide–liquide (seulement liquide–gaz) ;
+- la dissipation visqueuse revient en chaleur, pas la dissipation numérique du transport ; c_v ≈ c_p pour les liquides ; B de Tait
   indépendant de T (c(80 °C) ≈ 1500 m/s au lieu de 1555) ;
 - p_sat de Clausius–Clapeyron et Kirchhoff : ±4 % des tables de 20 à 150 °C ;
 - l'hydrostatique initiale suppose la pesanteur selon −y, les colonnes partant du bord haut ;

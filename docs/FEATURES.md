@@ -19,6 +19,11 @@ première section.
   fils.
 - GPU résident (f32) : tout ce que fait le CPU (sauf les corps rigides), accord pas à pas à l'arrondi f32 près ; un seul
   périphérique par processus (fuite de mémoire corrigée).
+- Audit numérique (2026-12-09) et ses corrections (2026-12-10, AUDIT.md § 12), CPU et GPU : flux de masse et d'énergie cohérents aux
+  fronts thermiques, flux des bords, courbure par fonctions de hauteur, force capillaire de l'état transporté, viscosité
+  harmonique et déviatorique, chauffage visqueux, pesanteur aux interfaces, bords ouverts transparents au cisaillement, normales
+  MYC ; fermeture cohérente avec e(T) ; garde-fous numériques comptés ; pression −22 à −38 % d'itérations, frottement préconditionné
+  par multigrille, référence de pression du GPU recentrée.
 
 ## Changements d'état et chimie
 
@@ -26,7 +31,7 @@ première section.
 - Cinétique chimique : Arrhenius, ordres partiels, réactions réversibles vers l'équilibre (dissociation de CO2 / H2O) ;
   thermochimie (enthalpies de formation, entropies, cp(T) calé sur JANAF).
 - Flammes et explosions : flamme épaissie (vitesse juste quelle que soit la maille), rayonnement des gaz chauds, outil « Allumer »,
-  4 scénarios ; flammes justes au dt par défaut (S_L = 0.384 m/s).
+  4 scénarios ; flammes justes au dt par défaut (S_L = 0.390 m/s).
 - Une température par groupe de phases dans les cellules mixtes (échange implicite entre groupes, énergie conservée).
 
 ## Grains, poudres et feux (2026-11-22 → 24)

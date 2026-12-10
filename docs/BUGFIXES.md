@@ -2,7 +2,8 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-08.
+tâches à venir dans TODO.md. Mis à jour le 2026-12-10 ; le détail des corrections de l'audit numérique (constats A1 à P7, N1 à
+N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ## 1. Défauts connus
 
@@ -56,18 +57,79 @@ tâches à venir dans TODO.md. Mis à jour le 2026-12-08.
 - **Formes convexes seulement** ; un corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
 
 ### GPU (f32)
-- **Boîte FERMÉE entièrement remplie de liquide, sans gaz** : diverge en ~10 pas (Newton au plafond, p jusqu'à 1e9 Pa) ; le CPU
-  f64 tient, la moindre poche de gaz suffit (`gpu_closed_water_box_trace`).
+- **Boîte FERMÉE entièrement remplie de liquide, sans gaz** : diverge en ~10 pas au pas par défaut (Newton au plafond, p jusqu'à
+  4e12 Pa, masse d'eau +28 %), tient à dt ≤ 1 ms (eau, dx = 1 mm). Cause : l'opérateur de pression en f32, sous forme diagonale,
+  peut devenir indéfini dans une région fermée toute liquide au-delà de c dt/dx ≈ 1 000 (borne du pire cas ; divergence mesurée
+  entre 1 480 et 1 870, AUDIT.md N4). Le CPU f64 tient, la moindre poche de gaz suffit (`gpu_closed_water_box_trace`, pas
+  maximal `MP_DTMAX`). Remède s'il le faut : forme différence de l'opérateur et gradient conjugué flexible.
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.
 - **Corps rigides** : pas encore sur le GPU (les scènes avec corps se calculent sur le CPU).
+- **Garde-fous numériques** (planchers, écrêtages, chimie tronquée, pas refaits par cause) : comptés sur le CPU seulement ; le
+  frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
   l'air.
-- **Suite de tests** : environ 16 min en release sur la machine de développement libre (`--skip simulation::mono`), jusqu'à 70 min
-  quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
+- **Corps libres : Newton linéaire** (AUDIT.md N1) : la force du fluide sur un corps (morceaux de son bord) et le volume qu'il
+  déplace (faces) ne sont pas discrétisés par le même opérateur ; la jacobienne du système couplé est fausse, et Newton atteint
+  souvent son plafond de 4 itérations (clapet : 255 pas sur 303 ; flotteurs : tous). Résidu final jusqu'à 3.7e-5 (2e-12 sans
+  corps), repris au pas suivant par la correction de fermeture.
+- **Poche de gaz écrasée par un piston** (AUDIT.md N2) : l'incrément de Newton bute sur son plafond (4×), la pression monte
+  jusqu'à 5.5e7 Pa et le pas tombe à 2.4e-7 s ; le filet tient, le calcul ralentit.
+- **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
+  dans un Poiseuille qui sort).
+- **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma de transport ;
+  à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
+  canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
+- **Angle de contact** : 90° seulement, aux parois de la courbure ; pas de tension liquide–liquide.
+- **Suite de tests** : environ 17 min en release sur la machine de développement libre (`--skip simulation::mono` ; 314 essais
+  le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Audit numérique : corrections (2026-12-10)
+Détail, méthodes comparées et essais : AUDIT.md § 12.
+- **Vitesse parasite aux fronts thermiques** (+7.5 % à un front 293 → 600 K, +14 % → 1200 K, sans convergence en dt) → la masse
+  d'une bande de gaz était lue à la masse volumique moyenne de la donneuse, son énergie à la température reconstruite à la face
+  → masse prise à cette température : vitesse exacte à 1e-5 m/s près (A1).
+- **Vitesse tangentielle figée au bord ouvert de sortie** (rangée du bord environ 100 fois trop rapide, 1 s pour l'oublier au
+  lieu de 0.02) → flux de quantité de mouvement des bords omis → flux décentré : 1e-2 → 2.6e-8 m/s (A2).
+- **Cisaillement parasite à un bord ouvert** (Couette ouvert : vitesse du bout à 15 % de U, |v| 16 % de U, 1400 Pa/m de gradient
+  parasite) → traction nulle aux nœuds du bord → partie tangentielle de la condition « do-nothing », τxy = μ ∂u_t/∂n : 2.9e-3 U
+  au bout, comme au milieu (N6).
+- **Ballottement qui gagnait de l'énergie** (jusqu'à +40 %, air à 1 m/s au-dessus de la surface) → la pesanteur d'une face
+  d'interface prenait le potentiel au centre de la face : dans la rangée d'une surface inclinée, accélération g s/(2ā) au lieu de
+  g s → potentiel pris sur le segment PLIC (pesanteur « réduite ») : énergie à 3 % près, période à 0.8 % de la théorie. Avec lui,
+  un clapet fermé sous une surface libre ne reçoit plus 24.4 Pa de poussée parasite (N3).
+- **Courants parasites d'une goutte au repos qui croissaient sans fin** (6.8e-2 m/s en 0.43 s) → force capillaire de l'état
+  d'avant le transport : Euler explicite du couple (interface, vitesse) → force de l'état transporté (Euler symplectique) :
+  bornés à 4–9e-3 m/s à tout pas, saut de Laplace à 0.44 % (B2). Courbure : hauteurs sans contrôle, une bulle sous-maille sous
+  une surface plane la courbait (1.27 /maille) → fonctions de hauteur de Popinet, d'ordre 2, parois à 90° (B1).
+- **Air trop entraîné par un liquide visqueux** (Couette à deux couches à 5 % de ΔU) → viscosité des nœuds en moyenne
+  arithmétique → harmonique, et terme −⅔ μ ∇·u : 4e-5 (B3). **Gaz très visqueux qui divergeait en viscosité explicite**
+  (538 m/s en 200 pas) → pas borné à 0.2 ρ dx²/μ, au-dessus de la borne de von Neumann du tenseur complet (0.1875) → 0.15 (B4).
+- **Interdiffusion H₂–N₂ à 3 % de la solution exacte, limiteur actif** → moyenne arithmétique des masses aux faces (une maille
+  d'hydrogène voisine de l'air échangeait comme si elle était 8 fois plus dense) → moyenne harmonique de m D, borne par maille :
+  2e-4, limiteur jamais actif ; flamme de méthane 0.384 → 0.390 m/s (D2).
+- **Cellule d'air dans l'eau sortie des températures de ses voisines** (274.5–305.8 K entre 300 et 303 K) → borne des sous-pas
+  de conduction sans le facteur 2 de la moyenne harmonique → borne de Gershgorin par nœud : 300.0–303.0 K (D1).
+- **Fermeture des liquides incohérente avec leur énergie** (échauffement par compression prévu 1300 fois trop grand, son de
+  l'eau à 1487 m/s) → compressibilité isentropique thermodynamique, alors que e ne dépend que de T → fermeture tirée de e(T) :
+  1482 m/s, celle des coefficients de Tait (C5).
+- **Énergie dissipée par la viscosité perdue** → Φ = τ : D rendue à l'énergie interne (D4).
+- **Transport** : normales de Youngs du premier ordre → MYC, d'ordre 2 (A6) ; aire PLIC, annulation à 1.2e-7 près → forme
+  linéaire, 1e-16 (A7) ; quantité de mouvement antidiffusive, écrêtée 3.9 fois par pas dans un barrage → facteur ½(1 − ξ) et
+  pente MC : 1.2 (A3).
+- **GPU** : pression f32 bruitée dans les gaz loin de 1 atm (lit de sable sous l'air : 1e-2 K d'écart au CPU par pas) →
+  référence de pression recentrée (N5) ; pilote AMD qui perdait une valeur absolue (cavité entraînée : 3.8e-4 m/s d'écart au CPU
+  en un pas) → réécrit, 1.9e-7 ; Newton non convergé accepté → pas refait ; borne de la viscosité explicite appliquée sans
+  viscosité ; petites chaleurs absorbées par l'arrondi f32 → somme compensée (N7).
+- **Rendu de la vorticité** : bruit d'arrondi affiché à 6 % de l'échelle (flamme plane) → plancher relatif (N8).
+- **Coûts** (résultats identiques au bit près, sauf C1, C3 et P4, qui changent les itérés sous la même tolérance) : pression −22 à
+  −38 % d'itérations (C1, C2, C3) ; frottement préconditionné par multigrille (lit fluidisé 320 × 240 : 1314 → 620 ms par pas) ;
+  diffusion des espèces réécrite (flamme : 1111 → 869 ms) ; boucles parallèles, tampons persistants (P2, P5, P6). Pas complet
+  à 320 × 240, médiane de 4 passes : −1 à −33 % sur 1 fil, −8 à −27 % sur 8 fils (flamme −29 et −23 %, feu de charbon −33 et
+  −27 %) ; les corrections ajoutent du travail aux postes des forces (B3, D4, N3) et de la conduction (D1).
 
 ### Percolation : grilles d'une maille, maille en amont (2026-12-07)
 - **Air chauffé de 9.6 K juste en amont d'une grille, débit à travers elle 10 % au-dessus d'Ergun** (gaine d'air, grille d'une

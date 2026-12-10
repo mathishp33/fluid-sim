@@ -3,7 +3,7 @@
 Ce que vaut le simulateur, chiffres à l'appui : chaque ligne compare une grandeur calculée à une valeur de référence (solution
 exacte, corrélation, expérience publiée, bilan). Les chiffres viennent des essais de `cargo test --release` (solveur multiphasique
 CPU f64, sauf mention), dont le nom est donné quand il aide à les refaire ; le détail est dans MULTIPHASE.md, GRANULAIRE.md et
-SOLID.md. Mis à jour le 2026-12-08.
+SOLID.md. Mis à jour le 2026-12-10 (corrections de l'audit numérique, AUDIT.md § 12).
 
 Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'arrondi près ; un pourcentage = écart relatif à la
 référence ; « sous-résolu » = résultat connu pour dépendre de la maille (voir la colonne « Conditions »).
@@ -12,13 +12,16 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 
 | Grandeur                                                           | Simulé                              | Référence                                                          | Écart         | Conditions                                                                                          |
 |--------------------------------------------------------------------|-------------------------------------|--------------------------------------------------------------------|---------------|-----------------------------------------------------------------------------------------------------|
-| Courants parasites d'une cuve d'eau au repos                       | 5e-11 m/s                           | 0                                                                  | —             | hydrostatique ; pression au fond exacte                                                             |
+| Courants parasites d'une cuve d'eau au repos | 2e-11 m/s | 0 | — | hydrostatique ; pression au fond exacte ; surface libre au milieu d'une rangée de mailles : 2.4e-11 m/s (`a_flat_free_surface_inside_a_cell_row_stays_at_rest`) |
 | Poussée de l'eau sur un bloc de mailles solides immergé (6 × 4 cm) | 23.5017 N/m vers le haut, 0 de côté | Archimède ρ g A : 23.5017 N/m                                      | exact         | mesure `force y sur <zone>`                                                                         |
 | Poussée de 10 cm d'eau sur un muret de mailles solides             | 48.921 N/m                          | ½ (ρ_eau − ρ_air) g H² : 48.903 N/m                                | +0.04 %       | mesure `force x sur <zone>`                                                                         |
 | Air au repos dans une cuve aux côtés ouverts                       | 7.6e-8 m/s après 5 s                | 0                                                                  | —             | 60 × 40, maille 1 cm ; avant la colonne compressible du bord : 4 mm/s, croissant sans fin           |
 | Montée de pression d'une eau confinée chauffée                     | Δp = β/κ ΔT                         | β/κ ΔT (dilatation / compressibilité)                              | 0.25 %        | boîte fermée pleine d'eau                                                                           |
-| Pulsation du ballottement d'une surface libre                      | ω²                                  | g k tanh(k h)                                                      | +1 %          | mode fondamental                                                                                    |
-| Saut de pression d'une goutte (Laplace)                            | Δp                                  | σ / R                                                              | 0.1 %         | goutte au repos                                                                                     |
+| Période du ballottement d'une surface libre | 1.1908 s ; énergie mécanique entre 0.97 et 1.03 E₀ | 2π / √(g k tanh(k h)) = 1.1818 s | +0.8 % | mode fondamental ; air au-dessus ≤ 0.13 m/s ; CPU et GPU (avant la pesanteur des interfaces du 2026-12-10 : énergie jusqu'à +40 %, air à 1 m/s ; `sloshing_frequency_matches_linear_wave_theory`) |
+| Saut de pression d'une goutte (Laplace) | 3.656 Pa | σ / R = 3.640 Pa | +0.44 % | goutte de 2 cm de rayon (12.8 mailles), 120 pas ; goutte de 8 mailles : +0.84 %, courants parasites bornés à Ca < 1e-4 (`a_resting_drop_keeps_its_spurious_currents_bounded` ; ils croissaient sans fin avant le 2026-12-10) |
+| Courbure d'un cercle (fonctions de hauteur) | erreur relative 4.9e-2, 1.4e-2, 4.9e-3 | 1/R | ordre 2 | rayons de 4, 8 et 16 mailles (`height_functions_converge_on_a_circle`) ; demi-goutte posée sur un sol solide, à 90° : 7.7e-4 /maille contre le sol |
+| Forme d'un disque translaté (VOF PLIC) | erreur L1 1.32e-5 à 256 × 256 | forme initiale | ordre ≈ 2 | normales MYC (Youngs, avant le 2026-12-10 : 1.77e-4, ordre 0.9) ; masse à 4e-14 (`a_translated_disk_keeps_its_shape_to_second_order`) |
+| Disque étiré par un tourbillon puis ramené (T = 2) | erreur L1 3.05e-3, 6.72e-4, 1.41e-4 | forme initiale | ordre ≈ 2 | 32², 64², 128² (`the_single_vortex_brings_the_disk_back_with_a_second_order_shape_error`) |
 | Pression de l'eau d'un barrage qui frappe la paroi                 | 1.010–1.132 bar                     | 1.1–1.4 bar (mesures de cette taille : 0.1–0.4 bar de surpression) | dans la plage | barrage 74 × 120, jusqu'à 0.8 s ; aucune vapeur (avant la correction de fermeture : jusqu'à 93 bar) |
 | Front d'un barrage qui s'effondre (Martin & Moyce 1952) : vitesse en fin de course | dZ/dT = 1.32 entre Z = 2 et 4 | 1.33 (expérience) | −1 % | colonne a × 2a, a = 2¼ po, fond sec, dans l'air ; Z = front / a, T = t √(2g/a) ; 1.32 de a/12 à a/48 ; `experiences/martin_moyce.exp`, `a_dam_break_front_runs_like_martin_and_moyce_…` |
 | Front de ce barrage : instant de passage                            | 0.14 à 0.23 plus tôt en T (+5 à +15 % en Z) | série de Martin & Moyce, a = 2¼ po | avance connue | sauf au premier point (T = 0.41 : 0.08 plus tard) ; même avance de a/12 à a/48 (à 0.06 près) : celle que les calculs ont sur cette expérience (ouverture de la vanne, frottement du fond). Série reprise des validations qui la citent, pas relue sur le scan du tableau 2 |
@@ -35,13 +38,16 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 |-----------------------------------------------------------------|------------------------------------------------------|-------------------------------------------------------------------------------------------------|-------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Profil d'un canal fermé dont le couvercle glisse à U            | U (3η² − 2η) à 0.7 % de U près (0.15 % à 20 mailles) | U (3η² − 2η), débit nul, η = y/H                                                                | 0.7 % de U  | air, 10 mailles dans la hauteur ; de même pour un gaz très visqueux en viscosité implicite, pas 80 fois la borne explicite, CPU et GPU (`a_moving_wall_drags_a_very_viscous_fluid_…`) |
 | Profil de Poiseuille entre deux parois adhérentes               | 1.496 U au milieu, tout le profil à 0.4 % de U       | 6 U η (1 − η) : 1.5 U au milieu                                                                 | 0.4 % de U  | air entré à U = 5 cm/s, Re = 33, 20 mailles dans la hauteur, à 3.5 cm de l'entrée                                                                                                     |
-| Cavité entraînée à Re = 100 : extrema des vitesses sur les axes | u_min −0.2102 U, v_max +0.1758 U, v_min −0.2477 U    | solutions fines −0.2140, +0.1796, −0.2538 (Ghia, Ghia et Shin 1982 : −0.2109, +0.1753, −0.2453) | 1.8 à 2.4 % | 40 × 40 mailles, CPU et GPU au même chiffre ; 80 × 80 : −0.2130, +0.1787, −0.2520 (0.5 à 0.7 %, ordre 2) ; `experiences/cavite.exp`                                                   |
+| Cavité entraînée à Re = 100 : extrema des vitesses sur les axes | u_min −0.2098 U, v_max +0.1758 U, v_min −0.2484 U    | solutions fines −0.2140, +0.1796, −0.2538 (Ghia, Ghia et Shin 1982 : −0.2109, +0.1753, −0.2453) | 2.0 à 2.1 % | 40 × 40 mailles, CPU et GPU au même chiffre ; 80 × 80 (avant le 2026-12-10) : −0.2130, +0.1787, −0.2520 (0.5 à 0.7 %, ordre 2) ; `experiences/cavite.exp`                                                   |
+| Couette à deux couches (eau, huile 10 fois plus visqueuse) sous un couvercle mobile | profil linéaire par morceaux à 3.9e-5 ΔU (viscosité implicite), 2.8e-5 (explicite) ; GPU 4.8e-5 | contrainte continue à l'interface | exact | viscosité des nœuds en moyenne harmonique (en arithmétique, avant le 2026-12-10 : 5e-2) ; `two_sheared_layers_take_the_exact_piecewise_linear_profile` |
+| Chaleur de la dissipation visqueuse de ce Couette | τ ΔU au milieu, à 1e-4 près ; 10/11 dans l'eau | τ ΔU ; part τ²/μ par couche | exact | sur tout le canal, puissance des parois rendue à 0.9995 à dt = 0.1 ms, 0.869 à 1 ms (découpage viscosité implicite / projection, près des bouts) ; `two_sheared_layers_are_heated_by_their_viscous_dissipation` |
+| Couette qui sort par un bord ouvert | rangée de sortie à 2.86e-3 U du profil (milieu : 2.87e-3) ; \|v\| 4.9e-6 U | profil linéaire | comme au milieu | μ = 0.5 Pa·s, viscosité explicite ; μ = 20 Pa·s implicite : 7.2e-5 U ; sorties horizontale et verticale, CPU et GPU (traction nulle au bord, avant le 2026-12-10 : 15 % de U) ; `a_couette_flow_leaves_through_an_open_end_without_spurious_shear` |
 
 ### Viscosité contre les solides (surfaces adhérentes des mailles solides, solides lisses)
 
 | Grandeur | Simulé | Référence | Écart | Conditions |
 |---|---|---|---|---|
-| Profil de Poiseuille entre deux rangées de mailles solides adhérentes | tout le profil à 0.4 % de U (GPU : 0.5 %) | 6 U η (1 − η) | 0.4 % de U | air, Re = 33, 20 mailles dans la hauteur |
+| Profil de Poiseuille entre deux rangées de mailles solides adhérentes | tout le profil à 0.40 % de U (GPU : 0.40 %) | 6 U η (1 − η) | 0.4 % de U | air, Re = 33, 20 mailles dans la hauteur |
 | Frottement de cet écoulement sur 2 cm de paroi (mesure `force x sur <zone>`) | 1.0813e-5 N/m | 6 μ U / H × 2 cm : 1.0860e-5 N/m | −0.4 % | même calcul |
 | Profil d'un canal fermé sous un tapis (rangée solide qui glisse à U) | U (3η² − 2η) à 0.7 % de U | U (3η² − 2η) | 0.7 % de U | air, 10 mailles dans la hauteur ; de même en viscosité implicite, CPU et GPU |
 | Traînée d'un cylindre à Re = 20 (mesure `force x sur <zone>`) | lisse : C_D 2.302 à 10 mailles par diamètre, 2.189 à 20 ; en escalier adhérent : 2.262, 2.247 | 2.05 en milieu libre (Dennis & Chang 1970, Fornberg 1980) ; ≈ 2.09 dans ce canal | lisse +10 %, puis +5 % ; escalier +8 %, presque sans changer en raffinant | domaine de 30 × 15 diamètres, à 5 s ; le confinement compte pour 2 % (40 diamètres de haut au lieu de 15) ; `smooth_cylinder_drag_diag`. Avant la correction de la mesure (contrainte visqueuse normale, BUGFIXES.md) : 1.91 en escalier |
@@ -55,6 +61,8 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 | Grandeur                                      | Simulé                                               | Référence                                                        | Écart          | Conditions                                                      |
 |-----------------------------------------------|------------------------------------------------------|------------------------------------------------------------------|----------------|-----------------------------------------------------------------|
 | Énergie d'une ébullition en boîte fermée      | bilan                                                | L Δm                                                             | 0.4 %          | masse conservée à 1e-14                                         |
+| Front de température advecté à pression constante (air, 293 → 600 et 1200 K) | vitesse 1 m/s à 1e-5 près | 1 m/s | exact | masse des bandes de gaz prise à leur température de face (avant le 2026-12-10 : +7.5 et +14 %, sans convergence en dt) ; restent les creux, physiques, de la dilatation par conduction (−9.5e-4 et −4.2e-3 m/s) ; protocoles d'AUDIT.md § 11 |
+| Cellule d'air isolée dans l'eau, voisines à 300 et 303 K | entre 300.00 et 303.00 K | principe du maximum | exact | borne des sous-pas de Gershgorin par nœud (avant le 2026-12-10 : 274.5 à 305.8 K) ; CPU et GPU |
 | Cavitation                                    | p relâchée à p_sat, volume de vapeur = volume retiré | —                                                                | exact          |                                                                 |
 | Pression de vapeur saturante                  | Clausius–Clapeyron / Kirchhoff                       | tables (20–150 °C)                                               | ±4 %           |                                                                 |
 | Fraction gelée d'une eau à −10 °C             | 12.5498 %                                            | c ΔT / L_f                                                       | exact          | méthode enthalpique                                             |
@@ -69,8 +77,9 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 
 | Grandeur                                                     | Simulé                             | Référence                                       | Écart                  | Conditions                                                     |
 |--------------------------------------------------------------|------------------------------------|-------------------------------------------------|------------------------|----------------------------------------------------------------|
-| Vitesse de flamme CH4–air stœchiométrique                    | 0.384 m/s                          | 0.36–0.40 m/s (mesures ; cible du calage 0.38)  | dans la plage          | flamme épaissie, quelle que soit la maille                     |
-| Température des gaz brûlés de cette flamme                   | 2231 K                             | 2226 K (adiabatique)                            | +0.2 %                 | sans radicaux, les flammes réelles sont ~50–90 K plus froides  |
+| Vitesse de flamme CH4–air stœchiométrique | 0.390 m/s | 0.36–0.40 m/s (mesures ; cible du calage 0.38) | dans la plage | flamme épaissie, quelle que soit la maille ; 0.384 avant la diffusion des espèces en moyenne harmonique (2026-12-10) |
+| Température des gaz brûlés de cette flamme | 2234 K | 2226 K (adiabatique) | +0.4 % | sans radicaux, les flammes réelles sont ~50–90 K plus froides |
+| Interdiffusion H₂–N₂ de deux couches | écart de Y au plus 1.95e-4 | solution exacte à deux couches | exact | limiteur jamais actif (avant le 2026-12-10 : 3.1e-2, limiteur actif) ; `hydrogen_and_nitrogen_interdiffuse_like_the_two_layer_solution_without_the_limiter` |
 | Chaleur dégagée par la flamme de prémélange au dt par défaut | 252                                | 270.5 (à dt ≤ 5e-6)                             | −7 %                   | 64 × 12, dx = 1 mm, 0.02 s (convergence en temps du 1er ordre) |
 | Jet de méthane à l'air libre                                 | 2.2e5 W/m                          | 2.0e5 W/m (combustion complète du méthane émis) | +10 %                  | 3 s, mailles de 6 mm (de même à 4 mm)                          |
 | Chaleur d'explosion de la poudre noire                       | 3.02 MJ/kg                         | 3.04 MJ/kg (Noble & Abel)                       | −0.7 %                 | 75/15/10, 42 % de gaz                                          |
@@ -139,7 +148,8 @@ Le GPU refait les mêmes formules en f32 ; on compare un pas parti du même éta
 
 ## 7. Vitesse de calcul
 
-Machine de développement : Ryzen 7 (8 cœurs, 16 fils), Radeon intégrée (Vulkan).
+Machine de développement : Ryzen 7 (8 cœurs, 16 fils), Radeon intégrée (Vulkan). Les deux premiers tableaux datent du
+2026-11-26, avant l'audit numérique.
 
 | Scène                          | CPU f64 (ms/pas) | GPU f32 (ms/pas)                            |
 |--------------------------------|------------------|---------------------------------------------|
@@ -155,6 +165,17 @@ Machine de développement : Ryzen 7 (8 cœurs, 16 fils), Radeon intégrée (Vulk
 
 Le CPU va 1.5 à 2.3 fois plus vite sur 8 fils quand la machine ne bride pas les cœurs (barrage 160 × 120 : 48 ms sur 1 fil, 33 sur
 8), avec un résultat identique au bit près quel que soit le nombre de fils.
+
+Pas du CPU avant → après les corrections de l'audit numérique (AUDIT.md § 12, détail par poste) : `cpu_profile_benchmark` à
+320 × 240, ms par pas, médiane de 4 passes alternées entre le commit de l'audit (18bd70a) et l'état corrigé, 2026-12-10.
+
+| Scène | 1 fil | 8 fils |
+|---|---|---|
+| Rupture de barrage | 213 → 212 (−1 %) | 116 → 107 (−8 %) |
+| Ébullition sur plaque chauffante | 252 → 236 (−7 %) | 124 → 101 (−19 %) |
+| Flamme de prémélange (méthane–air) | 1135 → 807 (−29 %) | 474 → 367 (−23 %) |
+| Effondrement d'une colonne de sable | 578 → 488 (−16 %) | 287 → 261 (−9 %) |
+| Feu de charbon sur grille | 1661 → 1110 (−33 %) | 737 → 537 (−27 %) |
 
 ## À mesurer
 

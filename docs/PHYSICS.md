@@ -42,16 +42,16 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Viscosité d'Arrhenius | μ = μ_réf exp[E/R (1/T − 1/T_réf)] | huiles, cire fondue, liquides très visqueux |
 | Conductivité linéaire | k = k_réf [1 + pente (T − T_réf)] | conductivité de l'eau (+0.35 %/K) |
 | Diffusivité moléculaire | gaz : D ∝ T^1.75 / p (Fuller, Chapman–Enskog) ; liquides : D ∝ T / μ(T) (Stokes–Einstein) | mélange des gaz et des liquides miscibles, flammes |
-| Compressibilité isentropique d'un mélange | κ_eff = Σ V_i κ_T,i − T (Σ V_i β_i)² / Σ m_i c_p,i | réponse de la pression d'une maille mixte : gaz → 1/(γ p), bulle dans l'eau → quasi isotherme |
+| Compressibilité d'un mélange (réponse adiabatique du modèle d'énergie e(T)) | κ_eff = Σ V_i κ_T,i − (Σ V_i β_i) dT/dp, dT/dp = p Σ V_i κ_T,i / (C + p Σ V_i β_i), C = Σ m_i de_i/dT (par groupe thermique) : C dT = −p dV, le travail réversible que l'énergie interne recevra | réponse de la pression d'une maille mixte, cohérente avec e(T) : gaz parfait → V/(γ p) exactement ; liquide de Tait → ≈ κ_T (son de l'eau 1482 m/s) ; bulle dans l'eau → quasi isotherme |
 | Solides | ρ, c_p, k constants | parois, obstacles, corps rigides |
 
 ## 3. Écoulement
 
 | Loi | Forme | À quoi elle sert |
 |---|---|---|
-| Pesanteur et hydrostatique | ∇p = ρ g au repos ; la pression et les forces utilisent le même ρ aux faces | un liquide au repos reste au repos (courants résiduels 5e-11 m/s) ; poussée d'Archimède |
-| Viscosité (tenseur des contraintes) | τ = μ (∇u + ∇uᵀ), μ variable ; explicite sous μ dt < 0.2 ρ dx², implicite au-delà (`mp_friction.rs`) | traînée, couches limites ; le miel ne réduit plus le pas de temps |
-| Tension de surface, CSF (Brackbill, Kothe et Zemach 1992) | f_σ = σ κ ∇α, courbure κ par fonctions de hauteur | gouttes, bulles, ménisques ; saut de Laplace Δp = σ/R (vérifié à 0.1 %) |
+| Pesanteur et hydrostatique | ∇p = ρ g au repos ; la pression et les forces utilisent le même ρ aux faces ; aux interfaces liquide–gaz, ρ_f g + (φ_f − φ̃_f)(ρ_b − ρ_a)/dx, φ = g·x, φ̃_f pris au milieu du segment PLIC (pesanteur « réduite », Wroniszewski et al. 2014) | un liquide au repos reste au repos (courants résiduels 2e-11 m/s, surface au milieu d'une rangée comprise) ; poussée d'Archimède ; ondes de surface sans gain d'énergie (ballottement à 3 % près) |
+| Viscosité (tenseur des contraintes de Stokes) | τ = μ (∇u + ∇uᵀ) − ⅔ μ (∇·u) I, μ variable, aux nœuds en moyenne harmonique des mailles ; explicite sous μ dt < 0.15 ρ dx² (borne de von Neumann du tenseur complet : 0.1875), implicite au-delà (`mp_friction.rs`) | traînée, couches limites ; cisaillement à travers une interface (Couette à deux couches à 4e-5 près) ; le miel ne réduit plus le pas de temps |
+| Tension de surface, CSF (Brackbill, Kothe et Zemach 1992) | f_σ = σ κ ∇α ; courbure κ par fonctions de hauteur (Popinet 2009 : hauteurs contrôlées, sinon ajustements paraboliques ; angle de contact de 90° aux parois, `mp_curvature.rs`) ; force tirée de l'état transporté et divisée par la même masse volumique de face que la pression | gouttes, bulles, ménisques ; saut de Laplace Δp = σ/R (vérifié à 0.44 %) ; courants parasites bornés (Ca < 1e-4) |
 | Pression faiblement compressible implicite (Helmholtz) | −∇·(dt/ρ_f ∇δp) + (κ_eff/dt) δp = (V − 1)/dt − ∇·(Ũ − uⁿ), uⁿ⁺¹ = Ũ − dt/ρ_f ∇δp | projection qui rend la vitesse compatible avec la fermeture ; l'acoustique implicite ne limite pas dt par la vitesse du son |
 | Parois | glissement libre : vitesse normale nulle, pas de frottement tangentiel | mailles solides et bords du domaine, par défaut |
 | Paroi adhérente ou mobile (bords du domaine, surfaces des solides) | non-glissement à la vitesse U de la paroi : τxy = 2 μ (u − U) / dx sur la rangée de faces qui la longe, à une demi-maille ; au coin saillant d'un solide, le schéma intérieur μ (∂u/∂y + ∂v/∂x), ses deux faces prenant la vitesse de sa surface (viscosité explicite et implicite ; les grains y adhèrent à cette vitesse) | profils de Couette et de Poiseuille, couches limites, cavité entraînée (solutions de référence à 2 % près en 40 × 40), allée de Kármán (Strouhal à 7 % en escalier) |
@@ -59,13 +59,15 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Bord ouvert, colonne compressible | p = p_o + ρ_a Φ (1 + ½ ρ′ Φ) + ⅛ ρ_a ρ′ (g dx)², Φ potentiel de pesanteur depuis le haut, ρ′ = dρ/dp | un côté ouvert suit l'hydrostatique de l'air extérieur, sans vent parasite (7.6e-8 m/s après 5 s) |
 | Bord ouvert, fluide qui entre | à une face où le fluide du dehors entre à v : p = p_bord − ½ ρ v² (sa pression totale est celle du dehors au repos, Bernoulli) | l'air aspiré par un bord ouvert ne s'emballe pas : un filet plus rapide ne reçoit pas plus d'énergie que ses voisins |
 | Bord ouvert, fluide qui sort | à une face où le fluide sort à w quand le centre de la maille sort à w_c < w : p = p_bord + ½ ρ (w² − w_c²) (Bernoulli depuis le centre de la maille : la convection que l'advection de la quantité de mouvement ne donne pas aux faces du bord ; vitesses prédites) | un jet qui sort par un bord ouvert ne s'emballe pas (tas de poudre posé sur un bas ouvert : moins de 500 m/s, au lieu de 1000 m/s et d'une divergence) |
+| Bord ouvert, cisaillement | partie tangentielle de la condition « do-nothing » (Heywood, Rannacher et Turek 1996) : ∂u_t/∂n = 0, soit τxy = μ ∂u/∂y sur un côté, μ ∂v/∂x en bas ou en haut, tirée des faces du bord (donnée de bord, fluides seulement) | un écoulement cisaillé sort sans force parasite : Couette ouvert à 2.9e-3 U au bord de sortie, comme au milieu (15 % avec une traction nulle) |
 
 ## 4. Chaleur
 
 | Loi | Forme | À quoi elle sert |
 |---|---|---|
-| Conduction (Fourier) | q = −k ∇T, k harmonique entre deux mailles, sous-pas explicites stables | conduction dans les fluides, les solides et de l'un à l'autre |
+| Conduction (Fourier) | q = −k ∇T, k harmonique entre deux mailles ; sous-pas explicites sous la borne de Gershgorin de chaque nœud, ds ≤ 0.9 C / Σ K_f (principe du maximum) | conduction dans les fluides, les solides et de l'un à l'autre ; une maille presque vide reste entre les températures de ses voisines |
 | Travail de pression | −p ∇·u, après la projection | refroidissement d'un gaz qui se détend, chauffage d'un gaz comprimé ; restitue la chaleur latente exacte |
+| Chauffage visqueux | Φ = τ : D ≥ 0 (tenseur déviatorique), rendu à l'énergie interne des groupes de la maille, en viscosité explicite et implicite | l'énergie mécanique que dissipe la viscosité revient en chaleur (Couette : τ ΔU par unité de surface, à 1e-4 près) ; pas celle que dissipe le schéma de transport |
 | Échange entre groupes d'une maille mixte | G_g = λ 2 k_g / (α_g dx²) ; T_i = Σ G_g T_g/(1 + a_g) / Σ G_g/(1 + a_g), a_g = dt G_g / C_g, implicite exact | équilibre thermique progressif entre phases non miscibles (huile à 2000 °C au contact de l'eau) |
 | Échange grains ↔ fluide (Ranz–Marshall) | aire volumique 6 α_s/d, Nu = 2 : G = 12 α_s k_f / d² | une poudre se met en quelques millisecondes à la température du gaz qui la baigne |
 | Rayonnement des gaz chauds (optiquement mince, TNF Workshop) | q = 4 σ_SB Σ_k p_k a_P,k(T) (T⁴ − T_amb⁴), coefficients moyens de Planck de H₂O et CO₂ (RADCAL) | refroidissement des fumées et des gaz brûlés |
@@ -96,8 +98,8 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Équilibre thermodynamique | K_c = exp(−ΔG°/(R T)) (P°/(R T))^Δn, ΔG° tiré des h_f°, s° et c_p(T) des espèces | réactions réversibles : dissociation de CO₂ et de H₂O dans les flammes |
 | Chaleur de réaction | portée par les enthalpies de formation (décalages e₀) : e inchangée par la réaction, T monte d'elle-même | dégagement de chaleur cohérent avec la thermochimie |
 | Mécanismes globaux | Westbrook–Dryer (CH₄, CO), Marinov (H₂) | flammes de méthane, d'hydrogène, explosions |
-| Diffusion des espèces (Fick, correction de Hirschfelder–Curtiss) | J_k = −ρ D_k ∇Y_k + Y_k Σ_j ρ D_j ∇Y_j (Σ J_k = 0) | mélange des gaz ; chaque espèce a sa diffusivité (H₂ diffuse 3 à 4 fois plus vite que O₂) |
-| Flamme épaissie dynamique (TFM, Colin et al. 2000 ; Légier et al. 2000) | diffusivités × F, vitesse de réaction ÷ F dans la flamme : S_L ∝ √(D ω) conservée | une flamme de 0.4 mm résolue sur quelques mailles (vitesse de flamme du méthane : 0.384 m/s) |
+| Diffusion des espèces (Fick, correction de Hirschfelder–Curtiss) | J_k = −ρ D_k ∇Y_k + Y_k Σ_j ρ D_j ∇Y_j (Σ J_k = 0) ; coefficient de face en moyenne harmonique de ρ D_k (exacte pour deux couches en série), sous-pas explicites sous une borne par maille | mélange des gaz ; chaque espèce a sa diffusivité (H₂ diffuse 3 à 4 fois plus vite que O₂) ; interdiffusion H₂–N₂ à 2e-4 de la solution exacte |
+| Flamme épaissie dynamique (TFM, Colin et al. 2000 ; Légier et al. 2000) | diffusivités × F, vitesse de réaction ÷ F dans la flamme : S_L ∝ √(D ω) conservée | une flamme de 0.4 mm résolue sur quelques mailles (vitesse de flamme du méthane : 0.390 m/s) |
 | Flammes de diffusion | dans une maille chaude où combustible et comburant arrivent de part et d'autre (indice de Takeno négatif), avancement au moins au rythme du mélange τ = √(2Δ/g) | un jet de méthane brûle à l'air libre sans décrocher |
 | Réactions de surface des grains | r = S_v C_ox / (1/k_s + 1/k_d), S_v = 6 α_s/d, k_s Arrhenius, k_d = Sh D_ox/d avec Sh = 2 | combustion du charbon (C + O₂ → CO₂, C + ½ O₂ → CO) et réaction de Boudouard (C + CO₂ → 2 CO), limitées par la cinétique puis par la diffusion de l'oxygène |
 | Réactions en volume des grains (pyrolyse) | premier ordre en quantité de grains, Arrhenius, à la température du grain | bois → charbon de bois + gaz ; houille → charbon + méthane |
@@ -158,13 +160,13 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Grille décalée (MAC) | p, T, m_k aux centres ; u sur les faces verticales, v sur les horizontales | couplage pression–vitesse sans oscillations en damier |
 | Volumes finis conservatifs | flux échangés face par face | masse et énergie conservées à l'arrondi près |
 | Projection (Chorin), implicite en pression | vitesse prédite, puis corrigée par ∇p | incompressibilité approchée et compressibilité ensemble |
-| Méthode de Newton | 2 à 4 itérations sur la fermeture V(p) ≈ V(p_k) − κ_eff (p − p_k) | pression d'une maille dont les fluides ont des équations d'état non linéaires |
-| Gradient conjugué préconditionné par multigrille (MGPCG, McAdams et al. 2010) | V-cycle : agrégation 2×2, opérateur grossier rediscrétisé, Gauss–Seidel rouge-noir ; ou Cholesky incomplet IC(0) | système de pression symétrique défini positif, en 10 à 30 itérations quelle que soit la grille |
-| VOF géométrique PLIC | normale de Youngs, formules analytiques de Scardovelli et Zaleski (2000), balayages directionnels, limiteur de sortie | interface nette entre fluides non miscibles, volumes exacts |
-| Quantité de mouvement conservative | ρ u transportée avec les mêmes flux de masse que le VOF, reconstruction minmod | stabilité des grands rapports de densités (eau/air = 1000) |
+| Méthode de Newton | 2 à 4 itérations sur la fermeture V(p) ≈ V(p_k) − κ_eff (p − p_k) ; inexact : les résolutions suivantes d'un pas visent le résidu absolu de la première | pression d'une maille dont les fluides ont des équations d'état non linéaires |
+| Gradient conjugué préconditionné par multigrille (MGPCG, McAdams et al. 2010) | V-cycle : agrégation 2×2, opérateur grossier rediscrétisé, Gauss–Seidel rouge-noir ; hiérarchie gardée d'une itération de Newton à l'autre (seule la diagonale change) ; ou Cholesky incomplet IC(0) | système de pression symétrique défini positif, en 10 à 30 itérations quelle que soit la grille |
+| VOF géométrique PLIC | normale MYC (Aulisa et al. 2007), d'ordre 2, formules analytiques de Scardovelli et Zaleski (2000), balayages directionnels, limiteur de sortie | interface nette entre fluides non miscibles, volumes exacts |
+| Quantité de mouvement conservative | ρ u transportée avec les mêmes flux de masse que le VOF ; valeur transportée u₀ + ½(1 − ξ) σ, pente MC, ξ le nombre de Courant de la frontière ; flux des bords décentrés (sortie : vitesse de la face ; entrée : vitesse tangentielle du dehors) | stabilité des grands rapports de densités (eau/air = 1000) |
 | Semi-lagrangien MacCormack limité | remontée des caractéristiques, correction d'erreur bornée | transport de la vitesse (option) |
 | MUSCL, limiteur de van Leer | température reconstruite aux faces | transport de la chaleur peu diffusif sans oscillations |
-| Viscosité implicite | gradient conjugué préconditionné de Jacobi sur l'opérateur symétrique (ρ/dt) − ∇·μ(∇ + ∇ᵀ) | fluides très visqueux et frottement des grains sans réduire le pas |
+| Viscosité implicite | gradient conjugué préconditionné par un V-cycle multigrille par composante (Jacobi sur le GPU) sur l'opérateur symétrique (ρ/dt) − ∇·μ(∇ + ∇ᵀ) | fluides très visqueux et frottement des grains sans réduire le pas |
 | Intégration de la chimie | sous-pas adaptatifs : point milieu pour les réactions irréversibles, Euler implicite (Newton) pour les réversibles | chimie raide près de l'équilibre |
 | Runge–Kutta d'ordre 4 | intégration sur un pas des lois de vitesse et d'accélération des corps | mouvements imposés en formules |
 | Bornes du pas de temps | CFL dt ≤ cfl dx/\|u\| ; pesanteur dt ≤ ½ √(dx/g) ; capillarité dt ≤ √((ρ_min + ρ_max) dx³ / (4π σ)) ; viscosité explicite ; chimie, flammes, grains (½ maille), corps (0.15 maille), contacts (8 pas par période) ; croissance ≤ ×2 | stabilité sans limite acoustique |
@@ -209,6 +211,13 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
   - On corrige f = err0 − dt ∇·uⁿ, l'erreur qui restera après l'advection du pas, et non err0 lui-même.
   - Raison : la vitesse uⁿ porte déjà la correction décidée au pas précédent. Corriger err0 la refaisait, et l'on obtenait un
     oscillateur neutre de période 6 pas : rupture de barrage avec ε jusqu'à 45 % dans l'eau pure et des pressions de 93 bar.
+- **κ_eff et l'échauffement dT/dp** de la fermeture sont ceux que réalisera le modèle d'énergie e(T) (§ 2) : la fin du pas ne
+  contredit pas la projection. La forme thermodynamique κ_T − T β²/(ρ c_p) supposait un échauffement isentropique que e(T) ne
+  produit pas : l'écart revenait chaque pas dans err0 (AUDIT.md C5).
+- **Newton inexact.** La première résolution d'un pas fixe le résidu absolu visé, `pressure_tol` ‖b₁‖ ; les suivantes, dont le
+  second membre est 1e3 à 1e6 fois plus petit, s'arrêtent au même résidu absolu au lieu de reprendre la même précision relative.
+  Gradient conjugué −22 à −38 % par pas, résidu final du même ordre (AUDIT.md C1). La hiérarchie du multigrille est gardée
+  d'une itération à l'autre : seule la diagonale κ/dt change (C2).
 
 ### 11.3 Le pas : un découpage d'opérateurs
 
@@ -220,7 +229,7 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
    - choix du pas, avec les bornes du § 10.
 2. **Corps en mouvement.** Glissement des faces coupées et débit collé au corps.
 3. **Prédiction.**
-   - Forces de volume : pesanteur, tension de surface, accélérateurs, éponges, ventilateurs.
+   - Forces de volume, sur l'état n : pesanteur, viscosité explicite, accélérateurs, éponges, ventilateurs.
    - Transport des masses et des énergies par PLIC avec uⁿ (débit relatif aux corps).
    - Transport de la quantité de mouvement avec les mêmes flux de masse, d'où u*.
 4. **Corps, percolation, téléporteurs.**
@@ -233,7 +242,11 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
    - En sous-pas : conduction, diffusion des espèces, chimie.
    - Chaleur des corps, rayonnement, changements d'état.
    - Échanges entre groupes et avec les grains, fusion.
-6. **Avant la projection.** `refresh`, viscosité implicite, forçage des solides lisses.
+6. **Avant la projection**, sur l'état transporté.
+   - `refresh` ;
+   - tension de surface et pesanteur des interfaces, divisées par la masse volumique de face de la projection ;
+   - viscosité implicite, puis la chaleur de la dissipation visqueuse du pas (parts explicite et implicite) ;
+   - forçage des solides lisses.
 7. **Projection.**
    - Elle donne pⁿ⁺¹ et uⁿ⁺¹, avec la percolation et les corps libres dans le même système (§§ 11.6 et 11.7).
    - Puis fermeture des clapets dont l'écoulement s'inverse.
@@ -247,6 +260,12 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
   résolution.
 - Le travail de pression vient en dernier, avec la vitesse qui a réellement déplacé le fluide : la détente d'un gaz et la chaleur
   latente sont rendues exactement.
+- La tension de surface et la pesanteur des interfaces sont tirées de l'état transporté, juste avant la projection.
+  - Elles voient la même interface et la même masse volumique de face que le gradient de pression : une interface au repos est
+    en équilibre discret exact (« balanced force », Francois et al. 2006).
+  - L'interface avance avec uⁿ : tirée de xⁿ, la force ferait un Euler explicite du couple (x, u), qui amplifie chaque onde
+    capillaire de √(1 + ω² dt²) par pas. Tirée de xⁿ⁺¹, c'est un Euler symplectique, neutre tant que ω dt < 2, la borne capillaire
+    du pas (AUDIT.md B2).
 
 **Filet de sécurité** (`step`).
 - Un pas qui donne un état invalide (NaN, température aberrante, nombre de Courant dépassé) repart de l'instantané du début du pas,
@@ -259,8 +278,11 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 
 - **PLIC conservatif à balayages directionnels** (`mp_advect.rs`, `vof.rs`).
   - Un balayage en x puis un en y, l'ordre alternant d'un pas à l'autre.
-  - Chaque phase non miscible a son interface reconstruite (normale de Youngs) ; la masse d'une bande de fluide se lit dans la
-    maille donneuse en m/α.
+  - Chaque phase non miscible a son interface reconstruite (normale MYC, d'ordre 2) ; la masse d'une bande de fluide se lit dans
+    la maille donneuse en m/α.
+  - Une bande de gaz part à la température reconstruite à la face, T_f : sa masse est celle de son volume à T_f,
+    m/α · ρ(p, T_f)/ρ(p, T̄). Prise en m/α seul, un gaz qui part plus chaud que sa maille emportait trop de volume : vitesse
+    parasite de 7.5 % à un front 293 → 600 K, sans convergence en dt (AUDIT.md A1).
   - Les flux sont appliqués face par face, dans l'ordre des indices.
   - α n'est remis à jour qu'au `refresh` suivant.
 - **Quantité de mouvement** : ρu transportée avec les MÊMES flux de masse.
@@ -310,6 +332,9 @@ Détails : SOLID.md § 6.
   trois inconnues par corps, garde le système symétrique défini positif.
   - La masse ajoutée est donc implicite : un liège quatre fois plus léger que l'eau reste stable, quand le couplage explicite
     essayé diverge.
+  - La force du fluide (sommée sur les morceaux du bord) et le volume que le corps déplace (passé par les faces) ne sont pas
+    discrétisés par le même opérateur : ce terme n'est pas la jacobienne exacte, et Newton ne converge plus que linéairement
+    (clapet, flotteurs : souvent au plafond de 4 itérations ; AUDIT.md N1).
 - **Contacts souples** (ressort-amortisseur par contact), explicites, avec la pesanteur ; amortisseur implicite.
 - **Mécanismes** (`mp_mechanism.rs`) : des corps menés, dont la pose découle de l'angle d'un arbre, et une équation de Lagrange à
   un degré de liberté.
@@ -331,7 +356,11 @@ Détails : SOLID.md § 6.
 - **L'état reste sur le GPU** d'un pas à l'autre, dans un seul tampon de stockage découpé en zones (décalages `O_*`). Les tables
   des matériaux et des réactions sont dans un tampon en lecture seule.
 - **Les noyaux WGSL sont les miroirs des fonctions du CPU** : mêmes formules, en f32. Pour garder la précision, l'énergie est
-  relative à 298.15 K et la pression à 1 atm.
+  relative à 298.15 K et la pression à une référence p_ref.
+  - Le gradient d'une face porte un bruit de vitesse dt · ulp(p − p_ref)/(ρ dx) : grand dans un gaz loin de p_ref.
+  - p_ref est donc recentrée à la fin de chaque pas accepté sur le centre pondéré qui minimise max |p − p_ref|/ρ, quand le gain
+    dépasse un tiers. Le déplacement est borné à ±p_ref/2 pour que la soustraction reste exacte (lemme de Sterbenz), et les
+    pressions des bords ouverts, absolues, passent en deux f32 (hi + lo) (AUDIT.md N5).
 - **Tout se décide sur le GPU** : le pas, les itérations de Newton et du gradient conjugué, les sous-pas de conduction, le filet de
   sécurité. Ces décisions passent par des réductions dans un ordre fixé (`wg_reduce`).
   - Environ 256 octets sont relus par pas.
