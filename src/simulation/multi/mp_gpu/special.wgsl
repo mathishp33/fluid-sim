@@ -98,14 +98,30 @@ fn k_pin_reset(@builtin(global_invocation_id) g: vec3<u32>) {
     if (kind < 0.5) { return; }
     var before: array<f32, NPMAX>;
     for (var k = 0u; k < P.np; k++) { before[k] = mass(k, c); }
-    // évent : pression p − ½ ρ w², w la plus grande vitesse de sortie de ses faces (miroir de vent_pressure)
-    if (S[O_vent_on + c] > 0.5) {
-        let i = c % P.nx; let j = c / P.nx;
+    // évent (1) ou réserve d'émetteur (2) : pression p − ½ ρ w², w la plus grande vitesse de sortie de ses faces, ρ celle du fluide
+    // ambiant ou du fluide émis (miroir de vent_pressure, reservoir_pressure, pin_density) ; autre cellule épinglée : pression du
+    // fluide qui l'entoure, moyenne de ses voisines fluides non épinglées (miroir de surrounding_pressure ; aucune n'est écrite ici)
+    let von = S[O_vent_on + c];
+    let i = c % P.nx; let j = c / P.nx;
+    if (von > 0.5) {
         let w = max(max(max(S[O_U + uidx(i + 1u, j)], -S[O_U + uidx(i, j)]), max(S[O_V + vidx(i, j + 1u)], -S[O_V + vidx(i, j)])), 0.0);
         let pv = S[O_vent_p + c];
+        let ph_r = i32(S[O_pin_phase + c]);
+        let tr = select(P.t_amb, S[O_pin_temp + c], von > 1.5);
         var rho = 0.0;
-        for (var k = 0u; k < P.np; k++) { rho += amb_alpha(k) * rho_k(k, pv, P.t_amb); }
+        if (von > 1.5 && ph_r >= 0) {
+            rho = rho_k(u32(ph_r), pv, tr);
+        } else {
+            for (var k = 0u; k < P.np; k++) { rho += amb_alpha(k) * rho_k(k, pv, tr); }
+        }
         S[O_prel + c] = pv - 0.5 * rho * w * w;
+    } else {
+        var sum = 0.0; var cnt = 0.0;
+        if (i > 0u && S[O_solid + c - 1u] < 0.0 && S[O_pin_kind + c - 1u] < 0.5) { sum += S[O_prel + c - 1u]; cnt += 1.0; }
+        if (i + 1u < P.nx && S[O_solid + c + 1u] < 0.0 && S[O_pin_kind + c + 1u] < 0.5) { sum += S[O_prel + c + 1u]; cnt += 1.0; }
+        if (j > 0u && S[O_solid + c - P.nx] < 0.0 && S[O_pin_kind + c - P.nx] < 0.5) { sum += S[O_prel + c - P.nx]; cnt += 1.0; }
+        if (j + 1u < P.ny && S[O_solid + c + P.nx] < 0.0 && S[O_pin_kind + c + P.nx] < 0.5) { sum += S[O_prel + c + P.nx]; cnt += 1.0; }
+        if (cnt > 0.0) { S[O_prel + c] = sum / cnt; }
     }
     let slot = i32(S[O_pin_tp + c]);
     var done = false;

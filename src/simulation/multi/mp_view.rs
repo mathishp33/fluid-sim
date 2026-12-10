@@ -576,7 +576,7 @@ pub fn build_scenario_with(lib: &MaterialLibrary, sc: MpScenario, nx: usize, ny:
             s.finalize_init(&*t_fn);
             for i in ic.saturating_sub(half)..(ic + half).min(nx) {
                 let c = s.idx(i, 0);
-                s.set_effect(c, Some(MpEffect::Emitter { vx: 0.0, vy: 0.25, phase: ch4, temp: 293.15 }));
+                s.set_effect(c, Some(MpEffect::Emitter { vx: 0.0, vy: 0.25, phase: ch4, temp: 293.15, p: None }));
             }
             return Ok(s);
         }
@@ -1293,9 +1293,12 @@ pub fn cell_info(sim: &MultiphaseSim, i: usize, j: usize) -> Vec<(String, String
     }
     match sim.special[c] {
         Some(MpEffect::Sink { rate }) => v.push(("Cellule spéciale".into(), format!("puits, aspiration {rate:.3} m/s"))),
-        Some(MpEffect::Emitter { vx, vy, phase, temp }) => v.push((
+        Some(e @ MpEffect::Emitter { vx, vy, phase, temp, p }) => v.push((
             "Cellule spéciale".into(),
-            format!("émetteur {} à {temp:.1} K, v = ({vx:.2}, {vy:.2}) m/s", sim.reg.phases.get(phase).map_or("?", |p| p.name.as_str())),
+            match (e.is_emitter_reserve(), p) {
+                (true, Some(p)) => format!("émetteur {} à {temp:.1} K, réserve à {p:.0} Pa", sim.reg.phases.get(phase).map_or("?", |p| p.name.as_str())),
+                _ => format!("émetteur {} à {temp:.1} K, v = ({vx:.2}, {vy:.2}) m/s", sim.reg.phases.get(phase).map_or("?", |p| p.name.as_str())),
+            },
         )),
         Some(MpEffect::Accelerator { ax, ay }) => v.push(("Cellule spéciale".into(), format!("accélérateur ({ax:.2}, {ay:.2}) m/s²"))),
         Some(MpEffect::Grille { hole, open }) => v.push(("Cellule spéciale".into(), format!("grille, trous de {:.1} mm, {:.0} % ouverte", hole * 1e3, open * 100.0))),
@@ -1394,7 +1397,15 @@ pub fn reset_temperature(sim: &mut MultiphaseSim, t: f64) {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum EffectFile {
     Sink { rate: f64 },
-    Emitter { vx: f64, vy: f64, phase: String, temp: f64 },
+    /// `p` : pression de la réserve d'un émetteur sans vitesse (absente des scènes enregistrées avant elle : celle de la maille)
+    Emitter {
+        vx: f64,
+        vy: f64,
+        phase: String,
+        temp: f64,
+        #[serde(default)]
+        p: Option<f64>,
+    },
     Accelerator { ax: f64, ay: f64 },
     Grille { hole: f64, open: f64 },
     /// maille fermée d'une vanne
@@ -1451,7 +1462,7 @@ pub fn scene_to_json(sim: &MultiphaseSim) -> Result<String, String> {
         let name = |k: usize| sim.reg.phases.get(k).map(|p| p.name.clone()).unwrap_or_default();
         match sim.special[c] {
             Some(MpEffect::Sink { rate }) => f.effects.push((c, EffectFile::Sink { rate })),
-            Some(MpEffect::Emitter { vx, vy, phase, temp }) => f.effects.push((c, EffectFile::Emitter { vx, vy, phase: name(phase), temp })),
+            Some(MpEffect::Emitter { vx, vy, phase, temp, p }) => f.effects.push((c, EffectFile::Emitter { vx, vy, phase: name(phase), temp, p })),
             Some(MpEffect::Accelerator { ax, ay }) => f.effects.push((c, EffectFile::Accelerator { ax, ay })),
             Some(MpEffect::Grille { hole, open }) => f.effects.push((c, EffectFile::Grille { hole, open })),
             Some(MpEffect::Valve) => f.effects.push((c, EffectFile::Valve)),
@@ -1519,8 +1530,8 @@ pub fn scene_from_json(sim: &mut MultiphaseSim, json: &str) -> Result<Vec<String
             EffectFile::Membrane { hole, open } => Some(MpEffect::Membrane { hole: *hole, open: *open }),
             EffectFile::CheckValve { sx, sy, crack } => MpEffect::check_valve([*sx as f64, *sy as f64], *crack),
             EffectFile::Teleporter { dest, speed, radius } => Some(MpEffect::Teleporter { dest: *dest, speed: *speed, radius: *radius }),
-            EffectFile::Emitter { vx, vy, phase, temp } => match sim.reg.phases.iter().position(|p| &p.name == phase) {
-                Some(k) => Some(MpEffect::Emitter { vx: *vx, vy: *vy, phase: k, temp: *temp }),
+            EffectFile::Emitter { vx, vy, phase, temp, p } => match sim.reg.phases.iter().position(|q| &q.name == phase) {
+                Some(k) => Some(MpEffect::Emitter { vx: *vx, vy: *vy, phase: k, temp: *temp, p: *p }),
                 None => {
                     warn.push(format!("fluide « {phase} » inconnu : émetteur de la cellule {c} ignoré"));
                     None
@@ -1612,7 +1623,7 @@ mod tests {
     fn scene_roundtrip_keeps_solids_effects_and_thermal_and_rejects_other_grid() {
         let mut s = build_scenario(MpScenario::Empty, 30, 20, 0.01, 9.81);
         apply_tool_with(&mut s, MpTool::Solid(ACIER), &brush_cells(30, 20, 5, 5, 2, false), &ToolOpts { temp: 293.15, cursor: (0.0, 0.0), dt: 0.0, thermal: MpThermal::Heater(1e6), surface: None });
-        apply_tool(&mut s, MpTool::Effect(MpEffect::Emitter { vx: 0.0, vy: 1.0, phase: EAU, temp: 300.0 }), &[(20, 3)], 293.15, (0.0, 0.0), 0.0);
+        apply_tool(&mut s, MpTool::Effect(MpEffect::Emitter { vx: 0.0, vy: 1.0, phase: EAU, temp: 300.0, p: None }), &[(20, 3)], 293.15, (0.0, 0.0), 0.0);
         let dest = s.idx(25, 15);
         apply_tool(&mut s, MpTool::Effect(MpEffect::Teleporter { dest, speed: 0.4, radius: 2 }), &[(10, 10)], 293.15, (0.0, 0.0), 0.0);
         let json = scene_to_json(&s).unwrap();
@@ -1683,7 +1694,7 @@ mod tests {
         assert!(s.temp.iter().all(|&t| (t - 293.15).abs() < 1e-6));
         // surcouche : un puits rouge, un émetteur vert ; sans surcouche rien ne change
         apply_tool(&mut s, MpTool::Effect(MpEffect::Sink { rate: 0.1 }), &[(5, 20)], 293.15, (0.0, 0.0), 0.0);
-        apply_tool(&mut s, MpTool::Effect(MpEffect::Emitter { vx: 0.0, vy: 0.5, phase: EAU, temp: 293.15 }), &[(7, 20)], 293.15, (0.0, 0.0), 0.0);
+        apply_tool(&mut s, MpTool::Effect(MpEffect::Emitter { vx: 0.0, vy: 0.5, phase: EAU, temp: 293.15, p: None }), &[(7, 20)], 293.15, (0.0, 0.0), 0.0);
         let (mut a, mut b) = (vec![], vec![]);
         let base = RenderOpts::new(MpDisplay::Phases, 100.0, 0.0);
         render_rgba(&s, base, &mut a);

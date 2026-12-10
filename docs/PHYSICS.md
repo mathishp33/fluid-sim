@@ -138,9 +138,9 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Élément | Loi | À quoi il sert |
 |---|---|---|
 | Faces à vitesse imposée | vitesse normale fixée, condition de Neumann avec flux dans la pression | entrées et sorties de bord, émetteurs, puits, pompes |
-| Cellules épinglées | composition remise à une cible à chaque pas, δp = 0 (Dirichlet) | puits (aspirent), émetteurs (créent un fluide), téléporteurs, évents |
+| Cellules épinglées | composition remise à une cible à chaque pas, δp = 0 (Dirichlet) ; leur pression : celle d'un évent ou d'une réserve, sinon la moyenne de leurs voisines fluides non épinglées (le fluide d'une buse est créé à la pression du lieu) | puits (aspirent), émetteurs (créent un fluide), téléporteurs, évents |
 | Puits | aspire le fluide voisin à une vitesse donnée sur chaque face ouverte et le fait disparaître (compté dans les bilans de bord) | vidange, aspiration |
-| Émetteur | crée en continu une phase à une température donnée et l'expulse à (v_x, v_y) par les faces qui sortent | jet, source de fumée, bulleur |
+| Émetteur | SOURCE : ajoute une phase à une température donnée sans jamais en avaler. Buse : l'expulse à (v_x, v_y) par les faces qui sortent (débit massique ρ(p_lieu, T) v A). Réserve (sans vitesse) : maille épinglée à sa pression p, faces vers le fluide voisin en clapets sans seuil vers le dehors, pression totale p à la sortie (p − ½ ρ w²) ; une boîte fermée monte jusqu'à p | jet, source de fumée, bulleur ; alimentation à pression donnée (bouteille, réseau) |
 | Téléporteur | aspire à une vitesse donnée ; le fluide absorbé (composition, T) réapparaît autour de sa destination avec le même débit volumique ; les sources d'une même destination additionnent leurs débits et mélangent leurs fluides | boucle de recirculation, circuit fermé |
 | Évent intérieur | maille épinglée sur un réservoir de fluide ambiant à la pression p : le fluide qui en sort vers le domaine a p pour pression totale (statique p − ½ ρ w²), celui qui y entre disparaît ; faces libres | ouverture au milieu du domaine, tirage d'une cheminée |
 | Accélérateur | accélération de volume ajoutée aux faces, comme la pesanteur | ventilateur, agitation |
@@ -300,6 +300,8 @@ Toutes les cellules spéciales (`mp_cells.rs`, § 9) reposent sur l'un de deux m
   - Les grilles et les membranes ont leurs faces fermées au mélange.
 - **Mailles épinglées.** La composition d'une maille est remise à une cible à chaque pas, et δp = 0 (Dirichlet).
   - Utilisées par les puits, les émetteurs, les téléporteurs et les évents.
+  - La réserve d'un émetteur sans vitesse joint les deux : maille épinglée à sa pression, faces en clapets vers le dehors. Une
+    maille épinglée à faces libres est un réservoir à deux sens : elle avale autant qu'elle donne.
 - **Forces de volume** (accélérateurs, éponges, ventilateurs) et **sources de chaleur** (solides chauffants, chauffe-fluides).
 - **Pourquoi.** Un nouvel élément réutilise un mécanisme que la projection, le transport, les bilans et le GPU connaissent déjà ; il
   ne reste qu'à décrire ce qu'il impose.

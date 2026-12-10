@@ -644,7 +644,7 @@ fn extras_scene() -> MultiphaseSim {
         s.set_thermal_cell(c, if i < 29 { MpThermal::Isothermal(360.0) } else { MpThermal::Heater(5e7) });
     }
     let e = s.idx(20, 20);
-    s.set_effect(e, Some(MpEffect::Emitter { vx: 0.0, vy: -0.4, phase: water, temp: 300.0 }));
+    s.set_effect(e, Some(MpEffect::Emitter { vx: 0.0, vy: -0.4, phase: water, temp: 300.0, p: None }));
     let k = s.idx(35, 25);
     s.set_effect(k, Some(MpEffect::Sink { rate: 0.2 }));
     for j in 2..6 {

@@ -87,6 +87,31 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ## 2. Défauts corrigés
 
+### Émetteurs : des sources qui ajoutent du fluide (2026-12-10)
+- **Un émetteur sans vitesse remplaçait le fluide au lieu d'en ajouter** : maille épinglée à faces libres, réservoir à deux sens à
+  la pression de sa pose, qui avalait ce qu'on poussait vers lui (une buse et une telle réserve dans une boîte fermée : la boîte
+  restait à 1 atm, la réserve avalant tout ce que la buse ajoutait) → réserve à sa pression (protocole `à p`, sinon celle du
+  lieu), faces en clapets sans seuil vers le dehors : la même boîte garde 1.3 bar à 1e-9 près, une réserve à 1.5 bar emplit une
+  boîte fermée jusqu'à 1.52 bar et s'arrête. Une pression qui suivrait celle des voisines pompait : avec des faces à sens unique,
+  le bruit acoustique ouvrait une face à chaque pas (boîte à 1.5 bar montée à 1.65 bar en 0.4 s).
+- **Une buse gardait la pression de sa pose** (1 atm dans une boîte fermée montée à 1.05 bar : l'air créé avait la masse
+  volumique d'1 atm) → les mailles épinglées sans pression propre (buses, puits, téléporteurs) prennent la moyenne de leurs
+  voisines fluides non épinglées.
+- **La réserve n'agissait qu'au second pas** (ses clapets décidés sur la pression d'avant sa pose : un pas entier de 10 ms faces
+  fermées) → sa maille est mise à sa pression dès la pose.
+- **GPU : évents et réserves perdaient des recentrages de pression** : leur pression, relative à la référence p_ref, était dans la
+  partie statique de l'état ; une série de pas refusée rendait l'ancienne référence sans annuler les recentrages des pas acceptés
+  de la série (une réserve à 1.5 bar perdait 15 kPa en trois retours arrière : boîte arrêtée à 1.39 bar, 1.52 sur le CPU) → dans
+  la partie persistante, rendue avec l'instantané : 1.52 bar.
+- Essais : `a_nozzle_adds_its_fluid_at_the_local_pressure_and_fills_a_closed_box`,
+  `a_reserve_fills_a_closed_box_up_to_its_pressure_and_never_swallows`,
+  `on_the_gpu_a_reserve_fills_a_closed_box_up_to_its_pressure_too`,
+  `a_fluid_filled_at_a_pressure_has_it_at_the_top_of_the_zone_and_its_weight_below`,
+  `the_pressure_of_a_fluid_is_read_next_to_its_temperature_and_checked`.
+- Effet sur les exemples : `experiences/ecoulement.exp` (réserve d'eau dans un domaine ouvert) donne 35.5 kg/m d'eau à 1 s au
+  lieu de 32.8, à 2.7 m/s au plus au lieu de 7.3 (la chute libre de 26 cm donne 2.3 m/s), en 639 pas au lieu de 1 087 ; la chambre
+  fermée de `experiences/valve.exp` ne s'emplit plus (0.1 kg/m d'eau au lieu de 4.3 : la réserve en avalait l'air).
+
 ### Audit numérique : corrections (2026-12-10)
 Détail, méthodes comparées et essais : AUDIT.md § 12.
 - **Vitesse parasite aux fronts thermiques** (+7.5 % à un front 293 → 600 K, +14 % → 1200 K, sans convergence en dt) → la masse

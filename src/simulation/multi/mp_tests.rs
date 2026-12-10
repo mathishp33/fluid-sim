@@ -822,7 +822,7 @@ fn emitter_creates_the_chosen_phase_with_exact_bookkeeping() {
     let (mut s, air, eau) = open_tank(16, 24, 0.0);
     // aucun liquide au départ : l'émetteur (eau, 1 m/s vers le haut) au fond du réservoir ouvert
     let c = s.idx(8, 1);
-    s.set_effect(c, Some(MpEffect::Emitter { vx: 0.0, vy: 1.0, phase: eau, temp: 300.0 }));
+    s.set_effect(c, Some(MpEffect::Emitter { vx: 0.0, vy: 1.0, phase: eau, temp: 300.0, p: None }));
     run_for(&mut s, 0.15);
     let w = s.total_mass(eau);
     assert!(w > 0.0, "l'émetteur n'a rien créé");
@@ -989,7 +989,7 @@ fn extras_survive_a_dam_break_without_nan() {
     let c = s.idx(40, 3);
     s.set_effect(c, Some(MpEffect::Sink { rate: 0.5 }));
     let c = s.idx(2, 25);
-    s.set_effect(c, Some(MpEffect::Emitter { vx: 0.5, vy: 0.0, phase: 1, temp: 293.15 }));
+    s.set_effect(c, Some(MpEffect::Emitter { vx: 0.5, vy: 0.0, phase: 1, temp: 293.15, p: None }));
     s.bc[3] = Bc::Open { p: P_ATM };
     for _ in 0..150 {
         s.step();

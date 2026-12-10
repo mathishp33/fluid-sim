@@ -178,7 +178,8 @@ ZONES
   zone \"cuve\" = rect (0.1, 0) (0.3, 0.2)   puis   zone \"cuve\" à la place d'une zone (d'un point : zone \"capteur\" = point (x, y))
 
 CONDITIONS INITIALES ET ACTIONS (instantanées)
-  remplir <zone> avec \"eau\" [à 20 °C]           température <zone> 350 K
+  remplir <zone> avec \"eau\" [à 20 °C] [à 2 bar]   (pression absolue en haut de la zone, le poids du fluide en dessous)
+  température <zone> 350 K
   solide <zone> \"acier\" [isotherme 400 K | chauffant 1e6 W/m³] [à T]
         [adhérent | mobile (0.1, 0) m/s | rotation 60 tr/min [autour de (x, y)]]   (le fluide colle à sa surface, qui peut glisser ou tourner)
   corps disque (x, y) rayon r \"acier\" | corps rect (x1, y1) (x2, y2) \"verre\" [angle 30] | corps polygone (x1, y1) (x2, y2) (x3, y3) \"acier\"
@@ -197,7 +198,10 @@ CONDITIONS INITIALES ET ACTIONS (instantanées)
         (dents en développante, module 2r/n d'au moins trois mailles ; engrène : sens inverse, rapport des rayons)
   pièce rect (x1, y1) (x2, y2) [\"acier\"] sur \"train\" position \"x0 + 0.02*theta\" \"y0\" [angle \"a0 + angle\"]   (formules de la rotation)
   effacer <zone>     allumer <zone> [à 2200 K]    vitesse <zone> (vx, vy) m/s
-  puits <zone> [0.2 m/s]   émetteur <zone> \"eau\" (0, 1) m/s [à T]   grille <zone> [trous 1 cm] [ouverte 0.6]
+  puits <zone> [0.2 m/s]   grille <zone> [trous 1 cm] [ouverte 0.6]
+  émetteur <zone> \"eau\" (0, 1) m/s [à T]   (buse : ajoute son fluide au débit v·A, à la pression du lieu)
+        · émetteur <zone> \"air\" [à T] [à 1.5 bar]   (réserve à sa pression, celle du lieu sans p : son fluide sort tant qu'elle
+        l'emporte, rien n'y entre ; une boîte fermée monte jusqu'à p)
   vanne <zone> fermée | ouverte [0.4 | 40 %]   (vanne à guillotine : la part ouverte depuis la gauche ou le bas du plus grand côté)
   pompe <zone> (0.5, 0) m/s   (débit volumique fixé à travers la zone ; en aval fermé, compresseur ; (0, 0) la retire)
   ventilateur <zone> (2, 0) m/s pression 20 Pa   (saut de pression 20 Pa à débit nul, nul à 2 m/s : le débit s'ajuste au circuit)

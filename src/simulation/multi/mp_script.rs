@@ -653,6 +653,35 @@ impl<'a> P<'a> {
         }
         Ok(None)
     }
+    /// température et pression facultatives d'un fluide posé, dans un ordre quelconque : « à 20 °C » (ou « 20 °C »), « à 2 bar »,
+    /// « sous 2 bar », « pression 2 bar ». Après « à », l'unité dit laquelle des deux ; un nombre sans unité est une température (K).
+    /// La pression est absolue.
+    fn opt_temp_pressure(&mut self) -> R<(Option<f64>, Option<f64>)> {
+        let (mut t, mut p) = (None, None);
+        loop {
+            let said_p = self.eat_w("sous") || self.eat_w("pression");
+            let said_at = !said_p && self.eat_w("a");
+            if !(said_p || said_at || matches!(self.peek(), Some(Tok::N(_)))) {
+                return Ok((t, p));
+            }
+            let unit_p = matches!(self.t.get(self.i + 1), Some(Tok::W(w, _)) if matches!(unit_of(w), Some((Dim::Pressure, _, _))));
+            if said_p || unit_p {
+                if p.is_some() {
+                    return self.err("deux pressions pour le même fluide");
+                }
+                let v = self.quantity(Dim::Pressure, "la pression")?;
+                if !(v > 0.0) {
+                    return self.err("la pression d'un fluide est absolue et positive (1 atm : 101325 Pa)");
+                }
+                p = Some(v);
+            } else {
+                if t.is_some() {
+                    return self.err("deux températures pour le même fluide");
+                }
+                t = Some(self.quantity(Dim::Temp, "la température")?);
+            }
+        }
+    }
     fn opt_duration(&mut self) -> R<Option<f64>> {
         if self.eat_w("pendant") {
             let d = self.quantity(Dim::Time, "la durée")?;
@@ -1501,9 +1530,9 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 return p.err(format!("il faut « avec \"fluide\" »{}", p.here()));
             }
             let fluid = p.string("le fluide ou le mélange")?;
-            let temp = p.opt_temp()?;
+            let (temp, pressure) = p.opt_temp_pressure()?;
             p.end()?;
-            push(proto, Action::Fill { zone, fluid, temp }, ln);
+            push(proto, Action::Fill { zone, fluid, temp, p: pressure }, ln);
         }
         "temperature" => {
             let zone = p.zone()?;
@@ -2080,12 +2109,20 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             push(proto, Action::Sink { zone, rate }, ln);
         }
         "emetteur" => {
+            // émetteur <zone> "fluide" [(vx, vy)] [à T] [à p] : buse (vitesse d'éjection), ou réserve à la pression p (sans vitesse ;
+            // sans pression : celle du lieu où il est posé)
             let zone = p.zone()?;
             let fluid = p.string("le fluide émis")?;
-            let v = p.vector(Dim::Speed, "la vitesse d'éjection")?;
-            let temp = p.opt_temp()?;
+            let v = if p.peek() == Some(&Tok::LP) { p.vector(Dim::Speed, "la vitesse d'éjection")? } else { [0.0, 0.0] };
+            let (temp, pressure) = p.opt_temp_pressure()?;
+            if pressure.is_some() && v != [0.0, 0.0] {
+                return p.err(
+                    "un émetteur a une vitesse d'éjection (buse, au débit fixé) ou une pression (réserve), pas les deux : la buse éjecte à \
+                     la pression du fluide où elle débouche",
+                );
+            }
             p.end()?;
-            push(proto, Action::Emitter { zone, fluid, v, temp }, ln);
+            push(proto, Action::Emitter { zone, fluid, v, temp, p: pressure }, ln);
         }
         "pompe" | "compresseur" => {
             // pompe <zone> (vx, vy) : vitesse imposée sur les faces de la zone ; (0, 0) retire la pompe

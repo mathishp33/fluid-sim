@@ -149,6 +149,10 @@ Lois : PHYSICS.md §§ 3 et 9.
 - Protocoles : `membrane <zone> [trous d] [ouverte f]` (2026-12-07) : membrane sélective, grille que le gaz seul traverse
   (`MpEffect::Membrane` : conductance de Darcy × part de gaz de la maille amont, seul le gaz transporté ; CPU et GPU) ; débit
   d'Ergun à 1e-3, colonne d'eau gardée à 1e-6 ; `experiences/flacon_respirant.exp`. La grille filtre déjà les poudres.
+- Émetteurs : des SOURCES, qui ajoutent du fluide sans jamais en avaler (2026-12-10). Buse (avec une vitesse) : fluide créé à la
+  pression du lieu. Réserve (sans vitesse) : à sa pression, `émetteur <zone> "fluide" à p` (celle du lieu sans p), ses faces en
+  clapets vers le dehors ; une boîte fermée monte jusqu'à p. Pression des fluides dans les protocoles : `remplir … à p` (p en haut
+  de la zone, le poids du fluide en dessous). CPU et GPU ; état version 28.
 
 ## Protocoles d'expérience
 

@@ -1258,7 +1258,7 @@ impl MultiphaseWindow {
             }
             CellKind::Sink => Some((MpTool::Effect(MpEffect::Sink { rate: self.sink_rate }), MpThermal::Passive)),
             CellKind::Emitter => Some((
-                MpTool::Effect(MpEffect::Emitter { vx: self.emit_vx, vy: self.emit_vy, phase: self.emit_phase, temp: self.emit_temp }),
+                MpTool::Effect(MpEffect::Emitter { vx: self.emit_vx, vy: self.emit_vy, phase: self.emit_phase, temp: self.emit_temp, p: None }),
                 MpThermal::Passive,
             )),
             CellKind::Accelerator => Some((MpTool::Effect(MpEffect::Accelerator { ax: self.acc_ax, ay: self.acc_ay }), MpThermal::Passive)),

@@ -346,8 +346,9 @@ impl MultiphaseGpu {
 
         // ---------------------------------------------------------------- disposition de S
         let mut sl = Layout::default();
-        // (évents : 1, pression relative à p_ref ; chauffe-fluides : puissance W/m³)
-        for name in ["solid", "pin_kind", "pin_phase", "pin_temp", "pin_tp", "grl_d", "grl_e", "vent_on", "vent_p", "fl_pow"] {
+        // (évents : 1, réserves d'émetteur : 2 — leur pression est dans la partie persistante, vent_p ; chauffe-fluides : puissance
+        // W/m³)
+        for name in ["solid", "pin_kind", "pin_phase", "pin_temp", "pin_tp", "grl_d", "grl_e", "vent_on", "fl_pow"] {
             sl.add(name, n);
         }
         sl.add("pfu_on", nfu);
@@ -370,6 +371,11 @@ impl MultiphaseGpu {
         sl.add("epsg", ng.max(1) * n);
         sl.add("tg", ng.max(1) * n);
         sl.add("prel", n);
+        // pression des évents et des réserves d'émetteur, relative à p_ref comme prel, et recentrée avec elle (k_shift_p) : dans la
+        // partie persistante, pour que l'instantané d'une série refusée la rende avec D_PREF. Statique, elle gardait les recentrages
+        // des pas acceptés de la série quand D_PREF revenait en arrière : une réserve à 1.5 bar perdait 15 kPa en trois retours
+        // arrière et ne remplissait plus une boîte fermée qu'à 1.39 bar (le CPU : 1.52 bar).
+        sl.add("vent_p", n);
         sl.add("U", nfu);
         sl.add("V", nfv);
         // flux de percolation (Darcy) de la dernière projection, transportés au pas suivant ; lits perméables : pression de contact σ'
@@ -1005,6 +1011,14 @@ impl MultiphaseGpu {
             if let (Some(MpEffect::Vent { p }), false) = (sim.special[c], sim.is_solid(c)) {
                 s[o_von + c] = 1.0;
                 s[o_vp + c] = (p - p_ref) as f32;
+            }
+            // réserve d'émetteur : comme un évent, de son propre fluide (pression non encore fixée : celle de la maille, comme
+            // `prepare_special`)
+            if let (Some(e), false) = (sim.special[c], sim.is_solid(c)) {
+                if e.is_emitter_reserve() {
+                    s[o_von + c] = 2.0;
+                    s[o_vp + c] = (e.emitter_reserve().unwrap_or(sim.p[c]) - p_ref) as f32;
+                }
             }
             if let (Some(MpEffect::FluidHeater { w }), false) = (sim.special[c], sim.is_solid(c)) {
                 s[o_flp + c] = w as f32;

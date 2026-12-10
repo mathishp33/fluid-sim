@@ -79,7 +79,7 @@ simuler jusqu'à 2.5 s
     assert!(matches!(&p.measures[3].0, Measure::Mass { label: Some(l), .. } if l == "eau totale"));
     let acts: Vec<&Action> = p.steps.iter().filter_map(|(s, _)| if let Step::Do(a) = s { Some(a) } else { None }).collect();
     match acts[0] {
-        Action::Fill { zone: Zone::Disque { c, r }, fluid, temp } => {
+        Action::Fill { zone: Zone::Disque { c, r }, fluid, temp, p: None } => {
             assert_eq!((*c, *r, fluid.as_str()), ([0.2, 0.1], 0.02, "eau"));
             assert!((temp.unwrap() - 293.15).abs() < 1e-9);
         }
@@ -4399,4 +4399,141 @@ simuler 1 s
         assert!(below.abs() < 1e-9, "{what} : membrane, {below} kg/m d'eau dessous");
         assert!(g1 < 0.5 * g0, "{what} : grille, eau dessus {g0} → {g1}");
     }
+}
+
+/// valeur de la colonne `name` au relevé k (le dernier pour usize::MAX)
+fn value_at(r: &Runner, k: usize, name: &str) -> f64 {
+    let row = if k == usize::MAX { r.rows.last().unwrap() } else { &r.rows[k] };
+    row[column(r, name)]
+}
+
+/// boîte d'air fermée de 20 × 20 cm, sans pesanteur, à 1 atm
+const CLOSED_AIR_BOX: &str = "départ scénario \"cuve vide\" grille 20 x 20 maille 1 cm gravité 0\nbord haut mur\n";
+
+#[test]
+fn a_nozzle_adds_its_fluid_at_the_local_pressure_and_fills_a_closed_box() {
+    // buse d'air de 2 × 2 mailles à 1 m/s vers le haut : ses deux faces hautes débitent Q = v·A = 0.02 m²/s par m de profondeur (les
+    // autres sont fermées). Elle AJOUTE de l'air : la masse croît de ρ(p du lieu, 20 °C)·Q·t, la pression de la boîte monte, et
+    // celle des mailles de la buse la suit (elle restait à sa pression de pose, 1 atm : l'air créé avait la masse volumique d'1 atm)
+    let text = format!(
+        "{CLOSED_AIR_BOX}émetteur rect (0.095, 0.095) (0.105, 0.105) \"air\" (0, 1) m/s à 20 °C
+mesurer toutes les 20 ms : stats, moyenne p dans partout comme \"p moy\", masse \"air\" comme \"m air\"
+simuler 0.1 s
+"
+    );
+    let r = run(&text, None);
+    let last = usize::MAX;
+    let (m0, m1) = (value_at(&r, 0, "m air (kg/m)"), value_at(&r, last, "m air (kg/m)"));
+    let (p0, p1) = (value_at(&r, 0, "p moy (Pa)"), value_at(&r, last, "p moy (Pa)"));
+    let t = value_at(&r, last, "t (s)");
+    assert!(p1 > 1.03 * p0, "la boîte ne s'emplit pas : {p0} → {p1} Pa");
+    // ρ(1 atm, 20 °C) : la boîte au départ ; l'air créé l'est à la pression du lieu, entre p0 et p1
+    let added = (m1 - m0) / (m0 / 0.04 * 0.02 * t);
+    assert!(added > 0.98 && added < 1.02 * p1 / p0, "masse ajoutée / ρ(1 atm)·Q·t = {added} (p1/p0 = {})", p1 / p0);
+    let pmin = value_at(&r, last, "p min (Pa)");
+    assert!(pmin > 0.995 * p1, "la buse reste à {pmin} Pa dans une boîte à {p1} Pa");
+}
+
+#[test]
+fn a_reserve_fills_a_closed_box_up_to_its_pressure_and_never_swallows() {
+    // réserve d'air à 1.5 bar (émetteur sans vitesse) dans une boîte fermée de 40 × 40 cm : ses faces sont des clapets sans seuil vers
+    // le dehors ; l'air en sort jusqu'à ce que la boîte atteigne 1.5 bar (en 5 ms), puis plus rien ne passe. L'élan de l'afflux la
+    // laisse un peu au-dessus, que le clapet ne rend pas : 1.2 % ici, 5 % dans une boîte de 20 cm, que la même réserve emplit en
+    // 1 ms (elle y est quatre fois plus grande).
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 0
+bord haut mur
+émetteur rect (0.195, 0.195) (0.205, 0.205) \"air\" à 20 °C à 1.5 bar
+mesurer toutes les 10 ms : stats, moyenne p dans partout comme \"p moy\", masse \"air\" comme \"m air\"
+simuler 0.04 s
+";
+    let r = run(text, None);
+    let n = r.rows.len();
+    let p = value_at(&r, usize::MAX, "p moy (Pa)");
+    assert!(p > 0.995 * 1.5e5 && p < 1.03 * 1.5e5, "p finale {p} Pa");
+    let (ma, mb) = (value_at(&r, n - 2, "m air (kg/m)"), value_at(&r, n - 1, "m air (kg/m)"));
+    assert!((mb / ma - 1.0).abs() < 1e-6, "la réserve débite encore : {ma} → {mb}");
+    // boîte remplie à 1.3 bar, réserve à 1 atm : elle n'avale rien (à faces libres, elle vidait la boîte vers 1 atm)
+    let text = format!(
+        "{CLOSED_AIR_BOX}remplir partout avec \"air\" à 20 °C à 1.3 bar
+émetteur rect (0.095, 0.095) (0.105, 0.105) \"air\" à 20 °C à 1 atm
+mesurer toutes les 10 ms : masse \"air\" comme \"m air\", p en (0.05, 0.05) comme \"p boîte\"
+simuler 0.06 s
+"
+    );
+    let r = run(&text, None);
+    let (m1, m2) = (value_at(&r, 1, "m air (kg/m)"), value_at(&r, usize::MAX, "m air (kg/m)"));
+    assert!((m2 / m1 - 1.0).abs() < 1e-9, "la réserve a avalé : {m1} → {m2}");
+    let p = value_at(&r, usize::MAX, "p boîte (Pa)");
+    assert!(p > 0.999 * 1.3e5, "p de la boîte {p} Pa");
+}
+
+#[test]
+fn a_fluid_filled_at_a_pressure_has_it_at_the_top_of_the_zone_and_its_weight_below() {
+    let text = "départ scénario \"cuve vide\" grille 10 x 20 maille 1 cm
+remplir rect (0, 0) (0.1, 0.1) avec \"eau\" à 20 °C à 2 bar
+remplir rect (0, 0.1) (0.1, 0.2) avec \"air\" sous 5 bar
+émetteur rect (0.03, 0.12) (0.07, 0.16) \"eau\"
+simuler 1 ms
+";
+    let (s, _, _) = initial_state(&proto(text), Path::new(".")).unwrap();
+    let eau = s.reg.phases.iter().position(|p| p.name == "eau").unwrap();
+    let g = -s.gravity[1];
+    // eau : 2 bar au centre de sa plus haute maille (j = 9), son poids en dessous (9 cm jusqu'à j = 0)
+    let (top, bottom) = (s.p[s.idx(5, 9)], s.p[s.idx(5, 0)]);
+    assert!((top - 2e5).abs() < 1e-6, "haut de l'eau : {top} Pa");
+    let w = s.mass[eau][s.idx(5, 9)] * g * 0.09;
+    assert!((bottom - top - w).abs() < 0.005 * w, "poids de l'eau : {} Pa, ρ g h = {w} Pa", bottom - top);
+    // air : 5 bar en haut (j = 19), quelques pascals de son poids en dessous
+    let (atop, abot) = (s.p[s.idx(5, 19)], s.p[s.idx(5, 10)]);
+    assert!((atop - 5e5).abs() < 1e-6 && abot > atop && abot - atop < 10.0, "air : {atop} / {abot} Pa");
+    // réserve d'eau posée sans pression : celle du lieu en haut de la zone, le poids de SON fluide en dessous (une cuve pleine)
+    let res = |j: usize| s.special[s.idx(5, j)].and_then(|e| e.emitter_reserve()).unwrap();
+    assert!((res(15) - s.p[s.idx(5, 15)]).abs() < 1e-6, "haut de la réserve : {} / {} Pa", res(15), s.p[s.idx(5, 15)]);
+    let w = 998.0 * g * 0.03;
+    assert!((res(12) - res(15) - w).abs() < 0.01 * w, "poids dans la réserve : {} Pa, ≈ {w}", res(12) - res(15));
+}
+
+#[test]
+fn the_pressure_of_a_fluid_is_read_next_to_its_temperature_and_checked() {
+    let read = |line: &str| parse(&format!("départ scénario \"cuve vide\"\n{line}"), None).map(|_| ()).map_err(|e| e[0].msg.clone());
+    for line in [
+        "remplir partout avec \"eau\" à 2 bar",
+        "remplir partout avec \"eau\" à 2 bar à 20 °C",
+        "remplir partout avec \"eau\" 300 K sous 2 bar",
+        "remplir partout avec \"eau\" pression 200 kPa à 300 K",
+        "émetteur rect (0, 0) (0.01, 0.01) \"air\" à 1.5 bar",
+        "émetteur rect (0, 0) (0.01, 0.01) \"air\" (0, 0) m/s à 20 °C à 1.5 bar",
+    ] {
+        assert!(read(line).is_ok(), "{line} : {:?}", read(line));
+    }
+    for (line, what) in [
+        ("remplir partout avec \"eau\" à 2 bar à 3 bar", "deux pressions"),
+        ("remplir partout avec \"eau\" à 20 °C à 30 °C", "deux températures"),
+        ("remplir partout avec \"eau\" sous 0 bar", "absolue et positive"),
+        ("émetteur rect (0, 0) (0.01, 0.01) \"air\" (0, 1) m/s à 1.5 bar", "pas les deux"),
+    ] {
+        let e = read(line).expect_err(line);
+        assert!(e.contains(what), "{line} : {e}");
+    }
+}
+
+#[test]
+fn on_the_gpu_a_reserve_fills_a_closed_box_up_to_its_pressure_too() {
+    // la pression d'une réserve, relative à la référence du GPU, est recentrée avec elle ; rangée hors de l'instantané, une série de
+    // pas refusée la gardait recentrée en rendant l'ancienne référence : la réserve perdait 15 kPa, la boîte s'arrêtait à 1.39 bar
+    let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+    if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
+        return;
+    }
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 0
+bord haut mur
+émetteur rect (0.195, 0.195) (0.205, 0.205) \"air\" à 20 °C à 1.5 bar
+mesurer toutes les 10 ms : stats, moyenne p dans partout comme \"p moy\"
+simuler 0.04 s
+";
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(true)).unwrap();
+    assert!(r.gpu.is_some(), "{}", r.log.join("\n"));
+    run_to_end(&mut r);
+    let p = value_at(&r, usize::MAX, "p moy (Pa)");
+    assert!(p > 0.995 * 1.5e5 && p < 1.04 * 1.5e5, "GPU : p finale {p} Pa");
 }

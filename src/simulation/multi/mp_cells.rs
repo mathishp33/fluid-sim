@@ -9,7 +9,18 @@
 //! Les cellules « épinglées » (`pin`) — puits, émetteurs, téléporteurs — sont remises à une composition cible à chaque pas (air ambiant
 //! pour un puits ; phase choisie à T pour un émetteur ; mélange absorbé par le puits source pour la destination d'un téléporteur). La masse
 //! créée / détruite est inscrite dans `boundary_flux` : le bilan M_k(t) − M_k(0) = flux_k reste exact. Dans la matrice de pression
-//! elles sont des conditions de Dirichlet (δp = 0) : elles ne perturbent pas le champ de pression voisin.
+//! elles sont des conditions de Dirichlet (δp = 0) : elles ne perturbent pas le champ de pression voisin. Leur pression est celle du
+//! fluide qui les entoure, sauf celle d'un évent et de la réserve d'un émetteur sans vitesse, qui ont la leur (`pin_reset`).
+//!
+//! Émetteur : une SOURCE, qui ajoute du fluide sans jamais en avaler. Avec une vitesse, c'est une buse (débit volumique imposé :
+//! dans une boîte fermée, la pression monte sans fin). Sans vitesse, une réserve à sa pression propre p, fixe (celle du protocole,
+//! sinon celle du lieu où elle est posée) : une alimentation extérieure, dont les faces vers le fluide voisin sont des clapets sans
+//! seuil dans le sens de la sortie. Son fluide en sort quand p l'emporte, poids du fluide déduit, à la pression totale p comme d'un
+//! évent (p − ½ ρ w² à la sortie), et n'y entre jamais : la pression d'une boîte fermée monte jusqu'à p. Une réserve à faces libres
+//! (Dirichlet des deux côtés) avalait au contraire tout ce qu'on poussait vers elle : une buse et une réserve posées dans la même
+//! boîte fermée la laissaient à 1 atm, la réserve avalant tout ce que la buse ajoutait. Une pression qui suivrait celle du fluide
+//! voisin (une alimentation qui ne retiendrait jamais rien) pomperait : avec des faces à sens unique, le bruit acoustique de la
+//! boîte ouvre une face dès qu'une voisine passe sous la réserve (une boîte remplie à 1.5 bar montait à 1.65 bar en 0.4 s).
 //!
 //! Accélérateur : accélération de volume ajoutée aux faces (comme la gravité). Couche éponge : force de volume −σ (u − u_cible) sur
 //! les faces, qui ramène l'écoulement au repos (bord absorbant). Solide thermique : `ThermalCell`.
@@ -31,8 +42,10 @@ use super::multiphase::{Bc, MultiphaseSim};
 pub enum MpEffect {
     /// aspire le fluide voisin à `rate` m/s sur chaque face ouverte et le fait disparaître
     Sink { rate: f64 },
-    /// crée en continu la phase `phase` à `temp` K et l'expulse à (vx, vy) m/s (composantes sortantes de chaque face)
-    Emitter { vx: f64, vy: f64, phase: usize, temp: f64 },
+    /// crée en continu la phase `phase` à `temp` K. Avec une vitesse : buse, qui l'expulse à (vx, vy) m/s (composantes sortantes
+    /// de chaque face) à la pression du fluide où elle débouche. Sans vitesse : réserve à la pression `p` (Pa, absolue ; `None` à la
+    /// pose : celle de la maille, fixée par `set_effect`), à sens unique (voir l'en-tête du module).
+    Emitter { vx: f64, vy: f64, phase: usize, temp: f64, p: Option<f64> },
     /// accélération de volume
     Accelerator { ax: f64, ay: f64 },
     /// aspire à `speed` m/s ; le fluide absorbé (composition, T) réapparaît autour de `dest` (indice de cellule), sur un disque de
@@ -102,6 +115,17 @@ impl MpEffect {
             MpEffect::Membrane { .. } => "Membrane",
         }
     }
+    /// pression de la réserve (Pa) d'un émetteur sans vitesse, une fois fixée ; None pour une buse ou un autre effet
+    pub fn emitter_reserve(&self) -> Option<f64> {
+        match *self {
+            MpEffect::Emitter { vx, vy, p, .. } if vx == 0.0 && vy == 0.0 => p,
+            _ => None,
+        }
+    }
+    /// émetteur sans vitesse (réserve), que sa pression soit fixée ou non
+    pub fn is_emitter_reserve(&self) -> bool {
+        matches!(*self, MpEffect::Emitter { vx, vy, .. } if vx == 0.0 && vy == 0.0)
+    }
     /// clapet anti-retour vers (dx, dy) (signes des composantes ; (0, 0) : aucun) au seuil d'ouverture `crack` (Pa)
     pub fn check_valve(dir: [f64; 2], crack: f64) -> Option<MpEffect> {
         let s = |x: f64| if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 };
@@ -159,6 +183,7 @@ pub fn offset_factor(x: usize, size: usize, offset: usize) -> f64 {
 impl MultiphaseSim {
     // ---------------------------------------------------------------- édition
     /// Pose (ou retire) un effet sur la cellule c. Une cellule solide devient fluide (ambiant) ; un effet pur ne change pas le fluide.
+    /// Un émetteur sans vitesse ni pression prend pour réserve la pression de la maille au moment où il est posé.
     pub fn set_effect(&mut self, c: usize, effect: Option<MpEffect>) {
         if effect.is_some() && self.is_solid(c) {
             self.solid[c] = -1;
@@ -167,7 +192,23 @@ impl MultiphaseSim {
             let t = self.t_ambient;
             self.fill_ambient(c, t);
         }
+        let effect = effect.map(|e| self.with_reserve_pressure(c, e));
+        // une réserve est à sa pression dès sa pose : le premier pas décide de ses clapets sur elle (sur la pression d'avant, ses
+        // faces restaient fermées tout le premier pas, 10 ms au pas maximal) ; son contenu suit au premier `pin_reset`
+        if let Some(p) = effect.and_then(|e| e.emitter_reserve()) {
+            self.p[c] = p;
+        }
         self.special[c] = effect;
+    }
+
+    /// l'effet `e` posé sur la maille c, la pression d'une réserve d'émetteur fixée (celle de la maille si elle ne l'est pas)
+    fn with_reserve_pressure(&self, c: usize, e: MpEffect) -> MpEffect {
+        match e {
+            MpEffect::Emitter { vx, vy, phase, temp, p: None } if e.is_emitter_reserve() => {
+                MpEffect::Emitter { vx, vy, phase, temp, p: Some(self.p[c]) }
+            }
+            e => e,
+        }
     }
 
     /// Fixe le comportement thermique d'une cellule solide (sans effet sur une cellule fluide).
@@ -276,6 +317,12 @@ impl MultiphaseSim {
     // ---------------------------------------------------------------- préparation d'un pas
     /// Reconstruit `pin`, `pf_u`, `pf_v` depuis les effets et les entrées de bord. Appelé au début de chaque pas.
     pub(crate) fn prepare_special(&mut self) {
+        // réserves d'émetteur posées sans passer par `set_effect` : à la pression de leur maille
+        for c in 0..self.nx * self.ny {
+            if let Some(e) = self.special[c] {
+                self.special[c] = Some(self.with_reserve_pressure(c, e));
+            }
+        }
         let (pin, pf_u, pf_v, cv) = self.special_tables_cv();
         self.pin = pin;
         self.pf_u = pf_u;
@@ -335,7 +382,8 @@ impl MultiphaseSim {
                     pin[c] = Some(PinInfo { kind: 1, phase: self.ambient_phase, temp: self.t_ambient, tp_dest: None });
                     fx.fix_faces(i, j, -rate.abs());
                 }
-                Some(MpEffect::Emitter { vx, vy, phase, temp }) => {
+                // émetteur : buse (faces imposées), ou réserve (faces libres, à sens unique : `check_valve_faces`)
+                Some(MpEffect::Emitter { vx, vy, phase, temp, .. }) => {
                     pin[c] = Some(PinInfo { kind: 2, phase: phase.min(self.reg.phases.len() - 1), temp, tp_dest: None });
                     fx.fix_nozzle(i, j, vx, vy);
                 }
@@ -441,8 +489,8 @@ impl MultiphaseSim {
                 }
             }
         }
-        // 4. clapets anti-retour, en dernier (seules les faces qu'aucun autre effet n'impose) : ouverts ou fermés selon l'état du
-        // début du pas
+        // 4. clapets anti-retour et faces des réserves d'émetteur, en dernier (seules les faces qu'aucun autre effet n'impose) :
+        // ouverts ou fermés selon l'état du début du pas
         let cv = self.check_valve_faces(&mut fx.pf_u, &mut fx.pf_v);
         if let Some((cu, cvv)) = &cv {
             let psi = self.interface_potential_offsets();
@@ -466,9 +514,14 @@ impl MultiphaseSim {
     /// un clapet du même sens) : l'entrée et les faces intérieures (seuil nul) ne font qu'empêcher le reflux, la rangée suit la
     /// pression d'amont et s'ouvre d'un coup quand l'amont dépasse l'aval du seuil. Un seuil sur chaque face faisait d'un clapet de
     /// deux mailles d'épaisseur deux clapets en série (ouverture à 13 kPa pour un seuil de 10 kPa).
+    /// Une réserve d'émetteur est un clapet sans seuil sur chacune de ses faces vers une maille fluide (non épinglée : les faces
+    /// entre deux cellules épinglées sont déjà fermées), dans le sens de la sortie. Une face qu'un clapet voisin ouvre dans l'autre
+    /// sens est fermée.
     #[allow(clippy::type_complexity)]
     fn check_valve_faces(&self, pf_u: &mut [f64], pf_v: &mut [f64]) -> Option<(Vec<f64>, Vec<f64>)> {
-        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::CheckValve { .. }))) {
+        let reserve = |c: usize| self.special[c].is_some_and(|e| e.is_emitter_reserve()) && !self.is_solid(c);
+        let n = self.nx * self.ny;
+        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::CheckValve { .. }))) && !(0..n).any(reserve) {
             return None;
         }
         let (nx, ny) = (self.nx, self.ny);
@@ -521,6 +574,32 @@ impl MultiphaseSim {
                         cv[f] = d(sy, false, downstream, next);
                     }
                 }
+            }
+        }
+        // réserves d'émetteur : sortie vers −x par la face de gauche (σ = −1), +x à droite, −y en bas, +y en haut
+        let one_way = |desc: &mut [f64], pf: &mut [f64], f: usize, s: f64| {
+            if pf[f].is_nan() {
+                if desc[f] == 0.0 {
+                    desc[f] = s;
+                } else if desc[f].signum() != s {
+                    desc[f] = 0.0;
+                    pf[f] = 0.0;
+                }
+            }
+        };
+        for c in (0..n).filter(|&c| reserve(c)) {
+            let (i, j) = (c % nx, c / nx);
+            if i > 0 && fluid(i - 1, j) {
+                one_way(&mut cu, pf_u, j * (nx + 1) + i, -1.0);
+            }
+            if i + 1 < nx && fluid(i + 1, j) {
+                one_way(&mut cu, pf_u, j * (nx + 1) + i + 1, 1.0);
+            }
+            if j > 0 && fluid(i, j - 1) {
+                one_way(&mut cv, pf_v, j * nx + i, -1.0);
+            }
+            if j + 1 < ny && fluid(i, j + 1) {
+                one_way(&mut cv, pf_v, (j + 1) * nx + i, 1.0);
             }
         }
         Some((cu, cv))
@@ -583,14 +662,26 @@ impl MultiphaseSim {
         }
     }
 
-    /// Remet les cellules épinglées à leur composition cible ; la masse créée / détruite est comptée dans `boundary_flux`.
+    /// Remet les cellules épinglées à leur composition cible ; la masse créée / détruite est comptée dans `boundary_flux`. Leur
+    /// pression, avant le remplissage : celle d'un évent, ou de la réserve d'un émetteur sans vitesse, p − ½ ρ w² (`vent_pressure` ;
+    /// pour la réserve, ρ celle du fluide émis) ; sinon celle du fluide qui les entoure (`surrounding_pressure`) : une buse crée son
+    /// fluide à la pression où elle débouche (son débit volumique v·A est pris aux conditions du lieu), et ni elle, ni un puits, ni
+    /// un téléporteur ne gardent la pression du moment où ils ont été posés (une buse restait à 1 atm dans une boîte fermée montée
+    /// à 1.05 bar). Les voisines lues ne sont pas épinglées : l'ordre du parcours n'y change rien.
     pub(crate) fn pin_reset(&mut self) {
         let np = self.reg.phases.len();
         let a2 = self.dx * self.dx;
         for c in 0..self.nx * self.ny {
             let Some(pin) = self.pin[c] else { continue };
-            if let Some(MpEffect::Vent { p }) = self.special[c] {
-                self.p[c] = self.vent_pressure(c, p);
+            let reserve = self.special[c].and_then(|e| e.emitter_reserve());
+            match (self.special[c], reserve) {
+                (Some(MpEffect::Vent { p }), _) => self.p[c] = self.vent_pressure(c, p),
+                (_, Some(p)) => self.p[c] = self.reservoir_pressure(c, p, self.pin_density(&pin, p)),
+                _ => {
+                    if let Some(p) = self.surrounding_pressure(c) {
+                        self.p[c] = p;
+                    }
+                }
             }
             let before: Vec<f64> = (0..np).map(|k| self.mass[k][c]).collect();
             match (pin.kind, pin.tp_dest.and_then(|k| self.tp_mix.get(&k))) {
@@ -612,11 +703,52 @@ impl MultiphaseSim {
     /// entre dans le domaine a pour pression TOTALE celle du dehors (sans quoi un filet rapide recevrait plus d'énergie que ses
     /// voisins et s'emballerait).
     pub(crate) fn vent_pressure(&self, c: usize, p: f64) -> f64 {
+        self.reservoir_pressure(c, p, self.ambient_density(p))
+    }
+
+    /// p − ½ ρ w² d'une réserve de pression totale p et de masse volumique ρ (évent, réserve d'émetteur), w comme dans `vent_pressure`
+    pub(crate) fn reservoir_pressure(&self, c: usize, p: f64, rho: f64) -> f64 {
         let (i, j) = (c % self.nx, c / self.nx);
         let w = [self.u[self.uidx(i + 1, j)], -self.u[self.uidx(i, j)], self.v[self.vidx(i, j + 1)], -self.v[self.vidx(i, j)]]
             .into_iter()
             .fold(0.0f64, f64::max);
-        p - 0.5 * self.ambient_density(p) * w * w
+        p - 0.5 * rho * w * w
+    }
+
+    /// masse volumique du fluide de remplissage d'une cellule épinglée (sa phase, ou le fluide ambiant) à la pression p
+    pub(crate) fn pin_density(&self, pin: &PinInfo, p: f64) -> f64 {
+        if pin.phase == self.ambient_phase {
+            let a = self.ambient_alpha();
+            (0..self.reg.phases.len()).map(|k| a[k] * self.reg.phases[k].rho(p, pin.temp)).sum()
+        } else {
+            self.reg.phases[pin.phase].rho(p, pin.temp)
+        }
+    }
+
+    /// pression du fluide qui entoure la cellule c : moyenne de ses voisines fluides non épinglées (None s'il n'y en a pas)
+    pub(crate) fn surrounding_pressure(&self, c: usize) -> Option<f64> {
+        let (nx, ny) = (self.nx, self.ny);
+        let (i, j) = (c % nx, c / nx);
+        let (mut sum, mut cnt) = (0.0, 0.0);
+        let mut add = |d: usize| {
+            if !self.is_solid(d) && self.pin[d].is_none() {
+                sum += self.p[d];
+                cnt += 1.0;
+            }
+        };
+        if i > 0 {
+            add(c - 1);
+        }
+        if i + 1 < nx {
+            add(c + 1);
+        }
+        if j > 0 {
+            add(c - nx);
+        }
+        if j + 1 < ny {
+            add(c + nx);
+        }
+        (cnt > 0.0).then(|| sum / cnt)
     }
 
     /// Faces entre un évent et une maille fluide qui n'en est pas un : comme celles d'un bord ouvert, l'advection de la quantité de

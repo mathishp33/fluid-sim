@@ -634,7 +634,9 @@ impl BodySpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Fill { zone: Zone, fluid: String, temp: Option<f64> },
+    /// `p` : pression (Pa, absolue) au centre de la plus haute maille fluide de la zone, l'hydrostatique du fluide posé en dessous
+    /// (`hydrostatic_pressures`) ; sans elle, la pression de chaque maille est gardée
+    Fill { zone: Zone, fluid: String, temp: Option<f64>, p: Option<f64> },
     /// corps rigide, fixe ou à mouvement imposé (solides mobiles : voir SOLID.md)
     /// `temp` : température du corps au départ (sinon celle du fluide ambiant)
     /// `name` : nom du corps (`nom "X"`), pour ses relevés `corps "X" …`
@@ -651,7 +653,8 @@ pub enum Action {
     Velocity { zone: Zone, v: [f64; 2] },
     Ignite { zone: Zone, temp: f64 },
     Sink { zone: Zone, rate: f64 },
-    Emitter { zone: Zone, fluid: String, v: [f64; 2], temp: Option<f64> },
+    /// émetteur : buse de vitesse `v`, ou réserve (`v` nul) à la pression `p` (comme pour `Fill`), celle de chaque maille sans elle
+    Emitter { zone: Zone, fluid: String, v: [f64; 2], temp: Option<f64>, p: Option<f64> },
     /// grille (trous de `hole` m, fraction ouverte `open`) ; `membrane` : membrane sélective, le gaz seul la traverse
     Grille { zone: Zone, hole: f64, open: f64, membrane: bool },
     /// vanne à guillotine sur la zone : la part `open` (0 fermée à 1 ouverte) de ses rangées le long de son plus grand côté, depuis la
@@ -1516,13 +1519,23 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
     let t_amb = sim.t_ambient;
     let cells = |sim: &MultiphaseSim, z: &Zone| z.cells(sim.nx, sim.ny, sim.dx);
     match a {
-        Action::Fill { zone, fluid, temp } => {
-            let tool = match find_fluid(sim, fluid)? {
+        Action::Fill { zone, fluid, temp, p } => {
+            let f = find_fluid(sim, fluid)?;
+            let tool = match f {
                 FluidRef::Phase(k) => MpTool::Phase(k),
                 FluidRef::Mixture(m) => MpTool::Mixture(m),
             };
             let cs = cells(sim, zone);
-            apply_tool_with(sim, tool, &cs, &tool_opts(temp.unwrap_or(t_amb), MpThermal::Passive));
+            let t = temp.unwrap_or(t_amb);
+            if let Some(p) = *p {
+                // la pression d'abord : le remplissage pose les masses à (p, T), et un liquide trop chaud pour cette pression en vapeur
+                let ids: Vec<usize> = cs.iter().map(|&(i, j)| sim.idx(i, j)).filter(|&c| !sim.is_solid(c)).collect();
+                let ps = hydrostatic_pressures(sim, &ids, p, |q| fill_density(sim, f, q, t));
+                for (k, &c) in ids.iter().enumerate() {
+                    sim.p[c] = ps[k];
+                }
+            }
+            apply_tool_with(sim, tool, &cs, &tool_opts(t, MpThermal::Passive));
             Ok(cs.len())
         }
         Action::SetTemp { zone, temp } => {
@@ -1678,9 +1691,34 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             Ok(cs.len())
         }
         Action::Sink { zone, rate } => effect(sim, zone, MpEffect::Sink { rate: *rate }),
-        Action::Emitter { zone, fluid, v, temp } => {
+        Action::Emitter { zone, fluid, v, temp, p } => {
             let phase = find_phase(sim, fluid)?;
-            effect(sim, zone, MpEffect::Emitter { vx: v[0], vy: v[1], phase, temp: temp.unwrap_or(t_amb) })
+            let t = temp.unwrap_or(t_amb);
+            let e = |p: Option<f64>| MpEffect::Emitter { vx: v[0], vy: v[1], phase, temp: t, p };
+            if *v != [0.0, 0.0] {
+                return effect(sim, zone, e(None));
+            }
+            // réserve : sa pression propre est p (sinon celle du fluide au centre de la plus haute maille fluide de la zone) au centre
+            // de sa plus haute maille, l'hydrostatique du fluide émis en dessous — une cuve dont le niveau reste en haut de la zone.
+            // Les mailles solides de la zone deviennent fluides, comme pour tout effet.
+            let cs = cells(sim, zone);
+            let ids: Vec<usize> = cs.iter().map(|&(i, j)| sim.idx(i, j)).filter(|&c| !sim.is_solid(c)).collect();
+            let g = sim.gravity;
+            let height = |c: usize| -(g[0] * (c % sim.nx) as f64 + g[1] * (c / sim.nx) as f64);
+            let top = ids.iter().copied().max_by(|&a, &b| height(a).total_cmp(&height(b)));
+            let Some(p) = p.or_else(|| top.map(|c| sim.p[c])) else { return effect(sim, zone, e(None)) };
+            let amb = sim.ambient_alpha();
+            let rho = |q: f64| match phase == sim.ambient_phase {
+                true => amb.iter().enumerate().map(|(k, a)| a * sim.reg.phases[k].rho(q, t)).sum(),
+                false => sim.reg.phases[phase].rho(q, t),
+            };
+            let ps = hydrostatic_pressures(sim, &ids, p, rho);
+            let rest: Vec<(usize, usize)> = cs.iter().copied().filter(|&(i, j)| sim.is_solid(sim.idx(i, j))).collect();
+            for (k, &c) in ids.iter().enumerate() {
+                sim.set_effect(c, Some(e(Some(ps[k]))));
+            }
+            effect_cells(sim, &rest, e(None));
+            Ok(cs.len())
         }
         Action::Grille { zone, hole, open, membrane } => {
             let (hole, open) = (*hole, *open);
@@ -1989,11 +2027,44 @@ fn no_mechanism(name: &str) -> String {
     format!("aucun mécanisme ne s'appelle « {name} » : il faut d'abord sa ligne « mécanisme \"{name}\" » (ou « vilebrequin … nom \"{name}\" »)")
 }
 
+/// Pressions des mailles `cs` d'une étendue de fluide de masse volumique `rho(p)` : `p` au centre de la plus haute (au sens de la
+/// pesanteur), l'hydrostatique en dessous, au second ordre en la compressibilité, p + ρ h (1 + ½ ρ' h) (h : potentiel de pesanteur
+/// depuis le haut ; ρ, ρ' = dρ/dp à p), comme le long d'un bord ouvert. Fluide posé (`remplir … à p`), réserve d'émetteur.
+pub(crate) fn hydrostatic_pressures(sim: &MultiphaseSim, cs: &[usize], p: f64, rho: impl Fn(f64) -> f64) -> Vec<f64> {
+    let (nx, dx, g) = (sim.nx, sim.dx, sim.gravity);
+    let phi = |c: usize| g[0] * ((c % nx) as f64 + 0.5) * dx + g[1] * ((c / nx) as f64 + 0.5) * dx;
+    let top = cs.iter().map(|&c| phi(c)).fold(f64::INFINITY, f64::min);
+    let d = 1e-3 * p.abs().max(1.0);
+    let (r, dr) = (rho(p), (rho(p + d) - rho(p - d)) / (2.0 * d));
+    cs.iter()
+        .map(|&c| {
+            let h = phi(c) - top;
+            p + r * h * (1.0 + 0.5 * dr * h)
+        })
+        .collect()
+}
+
+/// masse volumique à (p, T) d'un fluide posé : un fluide pur (sa vapeur s'il est un liquide au-dessus de son ébullition à p, comme
+/// le pose le remplissage) ou un mélange nommé
+fn fill_density(sim: &MultiphaseSim, f: FluidRef, p: f64, t: f64) -> f64 {
+    let phases = &sim.reg.phases;
+    match f {
+        FluidRef::Phase(k) => {
+            let k = match sim.reg.change_for_liquid(k) {
+                Some(pc) if t > pc.t_sat(p) => pc.vapor,
+                _ => k,
+            };
+            phases[k].rho(p, t)
+        }
+        FluidRef::Mixture(_) => composition(sim, f).iter().enumerate().map(|(k, a)| a * phases[k].rho(p, t)).sum(),
+    }
+}
+
 /// Pressions des mailles `cs` d'un évent de pression `p` : `p` au centre de la plus haute (au sens de la pesanteur), la pression
 /// hydrostatique du fluide ambiant en dessous, comme le long d'un bord ouvert — un évent haut de plusieurs mailles est à
 /// l'équilibre avec l'air au repos qui l'entoure.
 pub(crate) fn vent_pressures(sim: &MultiphaseSim, cs: &[usize], p: VentPressure) -> Option<Vec<f64>> {
-    let (nx, dx, g) = (sim.nx, sim.dx, sim.gravity);
+    let (nx, dx) = (sim.nx, sim.dx);
     let p = match p {
         VentPressure::Removed => return None,
         VentPressure::Outside => {
@@ -2006,17 +2077,7 @@ pub(crate) fn vent_pressures(sim: &MultiphaseSim, cs: &[usize], p: VentPressure)
         }
         VentPressure::At(p) => p,
     };
-    // potentiel de pesanteur par unité de masse, au signe près : g · x, le plus petit au point le plus haut
-    let phi = |c: usize| g[0] * ((c % nx) as f64 + 0.5) * dx + g[1] * ((c / nx) as f64 + 0.5) * dx;
-    let top = cs.iter().map(|&c| phi(c)).fold(f64::INFINITY, f64::min);
-    let (rho, drho) = (sim.ambient_density(p), sim.ambient_compressibility(p));
-    cs.iter()
-        .map(|&c| {
-            let h = phi(c) - top;
-            p + rho * h * (1.0 + 0.5 * drho * h)
-        })
-        .collect::<Vec<_>>()
-        .into()
+    Some(hydrostatic_pressures(sim, cs, p, |q| sim.ambient_density(q)))
 }
 
 /// Taux σ (1/s) qui fait d'une zone `cs` un ventilateur (`MpEffect::Fan`) de vitesse à débit libre `v` et de saut de pression `dp`
@@ -2084,8 +2145,13 @@ pub(crate) fn sponge_rates(sim: &MultiphaseSim, cs: &[usize], s_max: f64, unifor
 
 fn effect(sim: &mut MultiphaseSim, zone: &Zone, e: MpEffect) -> Result<usize, String> {
     let cs = zone.cells(sim.nx, sim.ny, sim.dx);
-    apply_tool_with(sim, MpTool::Effect(e), &cs, &tool_opts(sim.t_ambient, MpThermal::Passive));
+    effect_cells(sim, &cs, e);
     Ok(cs.len())
+}
+
+/// pose l'effet `e` sur les mailles `cs` (comme le pinceau, puis `refresh`)
+fn effect_cells(sim: &mut MultiphaseSim, cs: &[(usize, usize)], e: MpEffect) {
+    apply_tool_with(sim, MpTool::Effect(e), cs, &tool_opts(sim.t_ambient, MpThermal::Passive));
 }
 
 /// Conditions initiales : le départ du protocole puis ses actions instantanées d'avant le premier « simuler » (ce que la fenêtre
@@ -4563,7 +4629,12 @@ fn dur(d: Option<f64>) -> String {
 /// texte d'une action instantanée pour le journal
 fn describe(a: &Action) -> String {
     match a {
-        Action::Fill { zone, fluid, temp } => format!("remplir {} avec « {fluid} »{}", zone.label(), temp.map_or(String::new(), |t| format!(" à {} K", fmt_num(t)))),
+        Action::Fill { zone, fluid, temp, p } => format!(
+            "remplir {} avec « {fluid} »{}{}",
+            zone.label(),
+            temp.map_or(String::new(), |t| format!(" à {} K", fmt_num(t))),
+            p.map_or(String::new(), |p| format!(" à {} Pa", fmt_num(p)))
+        ),
         Action::SetTemp { zone, temp } => format!("température {} à {} K", zone.label(), fmt_num(*temp)),
         Action::Solid { zone, material, surface, smooth, .. } => format!(
             "solide « {material} » {}{}{}",
@@ -4725,7 +4796,11 @@ fn describe(a: &Action) -> String {
         Action::Velocity { zone, v } => format!("vitesse {} {} m/s", zone.label(), fmt_point(*v)),
         Action::Ignite { zone, temp } => format!("allumer {} à {} K", zone.label(), fmt_num(*temp)),
         Action::Sink { zone, rate } => format!("puits {} ({} m/s)", zone.label(), fmt_num(*rate)),
-        Action::Emitter { zone, fluid, .. } => format!("émetteur de « {fluid} » {}", zone.label()),
+        Action::Emitter { zone, fluid, v, p, .. } => match (*v == [0.0, 0.0], p) {
+            (false, _) => format!("émetteur de « {fluid} » {} à {} m/s", zone.label(), fmt_point(*v)),
+            (true, Some(p)) => format!("émetteur de « {fluid} » {}, réserve à {} Pa", zone.label(), fmt_num(*p)),
+            (true, None) => format!("émetteur de « {fluid} » {}, réserve à la pression du lieu", zone.label()),
+        },
         Action::Grille { zone, membrane, .. } => format!("{} {}", if *membrane { "membrane" } else { "grille" }, zone.label()),
         Action::Pump { zone, v } => format!("pompe {} à {} m/s", zone.label(), fmt_point(*v)),
         Action::Fan { zone, v, dp } => match *v == [0.0, 0.0] {
