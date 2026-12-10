@@ -41,6 +41,50 @@ fn hydrostatic_column_is_stationary_and_pressure_exact() {
 }
 
 #[test]
+fn a_flat_free_surface_inside_a_cell_row_stays_at_rest() {
+    // surface libre plane au quart de la rangée j = 12 (α = 0.25) : l'équilibre hydrostatique discret de finalize_init, qui prend la
+    // pesanteur aux interfaces comme le pas (segment PLIC, AUDIT.md N3), est gardé — aucune vitesse ne naît
+    let (mut s, _air, eau) = tank(16, 24, 0.01, 0.1225);
+    s.finalize_init(|_, _| 293.15);
+    assert!((s.alpha[eau][s.idx(5, 12)] - 0.25).abs() < 1e-12, "α de la rangée d'interface : {}", s.alpha[eau][s.idx(5, 12)]);
+    for _ in 0..100 {
+        s.step();
+    }
+    let v = s.max_speed();
+    eprintln!("surface plane dans une rangée : |u| max {v:.2e} m/s après 100 pas ({:.2} s)", s.time);
+    assert!(v < 1e-9, "surface plane : courants {v} m/s");
+}
+
+#[test]
+fn a_closed_valve_under_a_free_surface_stays_closed_at_rest() {
+    // clapet vers le haut (seuil 5 Pa) sur la rangée j = 9, eau jusqu'au milieu de la rangée j = 10 au-dessus. Au repos, p_a − p_b
+    // = ρ_eau g dx entre les centres des mailles de part et d'autre de sa face de sortie (colonne exacte : finalize_init prend la
+    // pesanteur aux interfaces, AUDIT.md N3), dont la poussée déduit le poids ρ_f g dx de la face ET le terme d'interface : elle
+    // est nulle et le clapet reste fermé. Sans ce terme, ā (1 − ā) ρ_eau g dx = 24 Pa vers le haut l'ouvrait.
+    let (mut s, _air, eau) = tank(10, 20, 0.01, 0.105);
+    for i in 0..10 {
+        let c = s.idx(i, 9);
+        s.special[c] = MpEffect::check_valve([0.0, 1.0], 5.0);
+    }
+    s.finalize_init(|_, _| 293.15);
+    assert!((s.alpha[eau][s.idx(4, 10)] - 0.5).abs() < 1e-12, "α de la rangée d'interface : {}", s.alpha[eau][s.idx(4, 10)]);
+    let (a, b) = (s.idx(4, 9), s.idx(4, 10));
+    let dp = s.p[a] - s.p[b];
+    let expect = s.rho_mix[a] * 9.81 * 0.01;
+    assert!((dp / expect - 1.0).abs() < 1e-3, "p_a − p_b = {dp} Pa, colonne d'eau {expect} Pa");
+    for _ in 0..20 {
+        let (_, _, pf_v, _) = s.special_tables_cv();
+        for i in 0..10 {
+            assert!(pf_v[s.vidx(i, 10)] == 0.0, "clapet ouvert au repos (face de sortie ({i}, 10)) à t = {}", s.time);
+        }
+        s.step();
+    }
+    let v = s.max_speed();
+    eprintln!("clapet sous une surface libre : Δp {dp:.2} Pa (colonne {expect:.2}) ; fermé ; |u| max {v:.2e} m/s après 20 pas");
+    assert!(v < 1e-9, "courants sous le clapet : {v} m/s");
+}
+
+#[test]
 fn closed_water_pressure_rise_matches_beta_over_kappa() {
     // eau seule dans une boîte rigide fermée, chauffée de 0,1 K : Δp = (β/κ_T) ΔT ≈ 4,6 bar/K
     let mut r = Registry::new();
@@ -66,9 +110,9 @@ fn closed_water_pressure_rise_matches_beta_over_kappa() {
     assert!(s.max_speed() < 1e-6);
 }
 
-#[test]
-fn sloshing_frequency_matches_linear_wave_theory() {
-    // cuve L=1 m, h=0.5 m, mode 1 : ω² = g k tanh(k h), k = π/L  (T ≈ 1.182 s)
+/// Cuve de ballottement : L = 1 m, eau sur h = 0.5 m sous l'air, surface h + a cos(π x / L) (mode 1, a = 1 cm), 48 × 36 mailles.
+/// Renvoie (sim, air, eau, période linéaire T = 2π/ω, ω² = g k tanh(k h), k = π/L : T ≈ 1.182 s).
+pub(crate) fn sloshing_tank() -> (MultiphaseSim, usize, usize, f64) {
     let (nx, ny, dx) = (48usize, 36usize, 1.0 / 48.0);
     let (l, h, amp) = (1.0, 0.5, 0.01);
     let k = std::f64::consts::PI / l;
@@ -78,14 +122,60 @@ fn sloshing_frequency_matches_linear_wave_theory() {
     let mut s = MultiphaseSim::new(nx, ny, dx, r, air);
     s.paint_phase(move |x, y| if y < h + amp * (k * x).cos() { Some(eau) } else { Some(air) });
     s.finalize_init(|_, _| 293.15);
-    let m0 = s.total_mass(eau);
     let omega = (9.81 * k * (k * h).tanh()).sqrt();
-    let period = 2.0 * std::f64::consts::PI / omega;
+    (s, air, eau, 2.0 * std::f64::consts::PI / omega)
+}
+
+/// Énergie mécanique d'une cuve à surface libre par mètre de profondeur, et plus grande vitesse des faces d'air pur (α_eau < 0.01 des
+/// deux côtés). Cinétique : Σ ½ ρ_f u² dx² sur les faces (ρ_f celle de la projection) ; potentielle : ½ g (ρ_eau − ρ_air) dx Σ (η_i − η̄)²
+/// des hauteurs d'eau des colonnes η_i = Σ_j α dx, par rapport à la surface plane de même volume (colonnes sans surplomb).
+pub(crate) fn free_surface_energy(s: &MultiphaseSim, air: usize, eau: usize) -> (f64, f64) {
+    let (nx, ny, dx) = (s.nx, s.ny, s.dx);
+    let pure = |k: usize| (0..nx * ny).filter(|&c| s.alpha[k][c] > 0.999).map(|c| s.rho_mix[c]).fold(0.0, f64::max);
+    let eta: Vec<f64> = (0..nx).map(|i| (0..ny).map(|j| s.alpha[eau][s.idx(i, j)]).sum::<f64>() * dx).collect();
+    let mean = eta.iter().sum::<f64>() / nx as f64;
+    let pe = 0.5 * s.gravity[1].abs() * (pure(eau) - pure(air)) * dx * eta.iter().map(|e| (e - mean) * (e - mean)).sum::<f64>();
+    let (mut ke, mut v_air) = (0.0, 0.0f64);
+    let calm = |a: usize, b: usize| s.alpha[eau][a] < 0.01 && s.alpha[eau][b] < 0.01;
+    for j in 0..ny {
+        for i in 1..nx {
+            let u = s.u[s.uidx(i, j)];
+            ke += 0.5 * s.face_rho_x(i, j) * u * u * dx * dx;
+            if calm(s.idx(i - 1, j), s.idx(i, j)) {
+                v_air = v_air.max(u.abs());
+            }
+        }
+    }
+    for j in 1..ny {
+        for i in 0..nx {
+            let v = s.v[s.vidx(i, j)];
+            ke += 0.5 * s.face_rho_y(i, j) * v * v * dx * dx;
+            if calm(s.idx(i, j - 1), s.idx(i, j)) {
+                v_air = v_air.max(v.abs());
+            }
+        }
+    }
+    (ke + pe, v_air)
+}
+
+#[test]
+fn sloshing_frequency_matches_linear_wave_theory() {
+    // cuve L=1 m, h=0.5 m, mode 1 : ω² = g k tanh(k h), k = π/L  (T ≈ 1.182 s)
+    let (h, amp) = (0.5, 0.01);
+    let (mut s, air, eau, period) = sloshing_tank();
+    let m0 = s.total_mass(eau);
     let height_left = |s: &MultiphaseSim| (0..s.ny).map(|j| s.alpha[eau][s.idx(0, j)]).sum::<f64>() * s.dx;
     let mut series: Vec<(f64, f64)> = vec![];
+    // énergie mécanique bornée et air calme au-dessus de la surface : la pesanteur prise au segment PLIC aux interfaces (AUDIT.md N3).
+    // Prise au centre des faces, elle accélérait une face de la rangée d'interface remplie à ā de g s / (2ā) au lieu de g s (pente s) :
+    // E/E0 montait à 1.39 en 3.2 périodes et l'air à 1 m/s, pour une vitesse orbitale a ω ≈ 0.053 m/s
+    let e0 = free_surface_energy(&s, air, eau).0;
+    let (mut e_lo, mut e_hi, mut v_air) = (f64::INFINITY, 0.0f64, 0.0f64);
     while s.time < 3.2 * period {
         s.step();
         series.push((s.time, height_left(&s) - h));
+        let (e, va) = free_surface_energy(&s, air, eau);
+        (e_lo, e_hi, v_air) = (e_lo.min(e / e0), e_hi.max(e / e0), v_air.max(va));
     }
     // passages par zéro (descendants) → période mesurée
     let mut crossings = vec![];
@@ -98,6 +188,9 @@ fn sloshing_frequency_matches_linear_wave_theory() {
     let measured = (crossings[crossings.len() - 1] - crossings[0]) / (crossings.len() - 1) as f64;
     let amp_end = series.iter().rev().take(40).map(|p| p.1.abs()).fold(0.0, f64::max);
     eprintln!("ballottement : T mesurée {measured:.4} s, théorie {period:.4} s ; amplitude finale {amp_end:.4} (initiale {amp}) ; masse {:.2e}", (s.total_mass(eau) - m0) / m0);
+    eprintln!("ballottement : E/E0 entre {e_lo:.4} et {e_hi:.4} ; air jusqu'à {v_air:.3} m/s");
+    assert!(e_lo > 0.9 && e_hi < 1.05, "énergie du ballottement : E/E0 entre {e_lo} et {e_hi}");
+    assert!(v_air < 0.25, "air au-dessus du ballottement à {v_air} m/s");
     assert!((measured / period - 1.0).abs() < 0.04, "période {measured} vs {period}");
     assert!(amp_end > 0.3 * amp && amp_end < 1.15 * amp, "amortissement incohérent {amp_end}");
     assert!(((s.total_mass(eau) - m0) / m0).abs() < 1e-9, "masse d'eau non conservée");
@@ -398,6 +491,198 @@ fn invalid_step_is_rolled_back_not_propagated() {
     }
     assert_eq!(ok.rollbacks, 0);
     assert!(ok.state_is_sane());
+}
+
+#[test]
+fn the_safety_net_counts_why_it_redoes_a_step() {
+    // AUDIT.md C4 : chaque retour arrière est compté avec sa cause, état invalide ou nombre de Courant seulement
+    use super::mp_view::{build_scenario, MpScenario};
+    let mut s = build_scenario(MpScenario::DamBreak, 24, 18, 0.01, 9.81);
+    s.speed_limit = 1e-4;
+    s.step();
+    assert!(s.rollbacks >= 5);
+    assert_eq!((s.diag.rollback_state, s.diag.rollback_courant), (s.rollbacks as u64, 0));
+    // l'eau en mouvement, un Courant toléré sous celui du pas : refusé une fois, accepté à dt/4
+    let mut s = build_scenario(MpScenario::DamBreak, 24, 18, 0.01, 9.81);
+    for _ in 0..5 {
+        s.step();
+    }
+    let c = s.max_speed() * s.last_dt / s.dx;
+    assert!(c > 0.0 && s.rollbacks == 0);
+    s.cfl_reject = 0.5 * c;
+    assert!(s.step() > 0.0);
+    assert_eq!((s.rollbacks, s.diag.rollback_state, s.diag.rollback_courant), (1, 0, 1));
+}
+
+#[test]
+fn the_pressure_work_bounds_count_the_energy_they_create() {
+    // AUDIT.md D5 : là où dt·∇·u dépasse ±50 % (ou la variation d'énergie d'un groupe ses bornes), l'énergie appliquée n'est plus le
+    // travail exact −dt p ∇·u : l'écart est compté. Une maille d'air qui triplerait de volume en un pas, ses deux voisines vidées
+    use super::mp_view::{build_scenario, MpScenario};
+    let mut s = build_scenario(MpScenario::DamBreak, 24, 18, 0.01, 9.81);
+    let (nx, n, dt, dx2) = (s.nx, s.nx * s.ny, 1e-3, s.dx * s.dx);
+    let (i, j) = (12, 15);
+    s.u[j * (nx + 1) + i] = -10.0;
+    s.u[j * (nx + 1) + i + 1] = 10.0;
+    let etot = |s: &MultiphaseSim, c: usize| (0..s.groups.len()).map(|g| s.eg[g][c]).sum::<f64>();
+    let e0: Vec<f64> = (0..n).map(|c| etot(&s, c)).collect();
+    let raw: Vec<f64> = (0..n).map(|c| s.divergence_of(&s.u, &s.v, c % nx, c / nx)).collect();
+    let p = s.p.clone();
+    s.pressure_work(dt, None, None);
+    let created: f64 = (0..n).filter(|&c| !s.is_solid(c)).map(|c| etot(&s, c) - e0[c] + dt * p[c].max(0.0) * raw[c]).sum::<f64>() * dx2;
+    assert_eq!(s.diag.pw_clipped, 3);
+    assert!(created > 1.0, "énergie créée {created} J/m");
+    assert!((s.diag.pw_clip_energy - created).abs() < 1e-9 * created, "compteur {} J/m, écart mesuré {created} J/m", s.diag.pw_clip_energy);
+}
+
+/// aire exacte de l'intersection du disque (xc, yc, r) et du rectangle [x0,x1]×[y0,y1] : intégrale en x de la corde bornée au
+/// rectangle, par morceaux entre les abscisses où elle touche y0, y1 ou ±r (primitive de √(r² − t²) sur chaque morceau)
+pub(crate) fn disk_rect_area(xc: f64, yc: f64, r: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
+    let hp = |t: f64| {
+        let t = t.clamp(-r, r);
+        0.5 * (t * (r * r - t * t).max(0.0).sqrt() + r * r * (t / r).asin())
+    };
+    let mut b = vec![x0, x1, xc - r, xc + r];
+    for yy in [y0, y1] {
+        let d = yy - yc;
+        if d.abs() < r {
+            let w = (r * r - d * d).sqrt();
+            b.extend([xc - w, xc + w]);
+        }
+    }
+    b.retain(|&x| x >= x0 && x <= x1);
+    b.sort_by(f64::total_cmp);
+    let mut area = 0.0;
+    for w in b.windows(2) {
+        let (a, c) = (w[0], w[1]);
+        let m = 0.5 * (a + c);
+        let h = (r * r - (m - xc) * (m - xc)).max(0.0).sqrt();
+        if c <= a || h <= 0.0 || yc - h >= y1 || yc + h <= y0 {
+            continue;
+        }
+        let (len, hint) = (c - a, hp(c - xc) - hp(a - xc));
+        let top = if yc + h > y1 { y1 * len } else { yc * len + hint };
+        let bot = if yc - h < y0 { y0 * len } else { yc * len - hint };
+        area += top - bot;
+    }
+    area
+}
+
+/// Disque d'eau (rayon 0.15, centre `c0`) dans l'air sur une grille n × n du carré unité, sans gravité ; advection des masses
+/// seule (ni pression ni forces) pendant t dans le champ de vitesse de faces `vel(s, t)` (posé à chaque pas, au milieu du pas),
+/// pas au Courant 0.25 de `umax`. Rend l'erreur L1 de forme Σ |α − α_exact| dx² contre le disque de centre `c1` et l'écart relatif
+/// de masse d'eau
+pub(crate) fn advected_disk_error(
+    n: usize, c0: (f64, f64), c1: (f64, f64), t: f64, umax: f64, vel: impl Fn(&mut MultiphaseSim, f64),
+) -> (f64, f64) {
+    let mut r = Registry::new();
+    let air = r.add_phase(Phase::air());
+    let eau = r.add_phase(Phase::water());
+    let dx = 1.0 / n as f64;
+    let mut s = MultiphaseSim::new(n, n, dx, r, air);
+    s.gravity = [0.0, 0.0];
+    let frac = |c: usize, (xc, yc): (f64, f64)| {
+        let (i, j) = ((c % n) as f64, (c / n) as f64);
+        disk_rect_area(xc, yc, 0.15, i * dx, (i + 1.0) * dx, j * dx, (j + 1.0) * dx) / (dx * dx)
+    };
+    for c in 0..n * n {
+        let a = frac(c, c0);
+        s.alpha[eau][c] = a;
+        s.alpha[air][c] = 1.0 - a;
+    }
+    s.finalize_init(|_, _| 293.15);
+    s.refresh();
+    let m0 = s.total_mass(eau);
+    let steps = (t * umax / (0.25 * dx)).ceil() as usize;
+    let dt = t / steps as f64;
+    for k in 0..steps {
+        vel(&mut s, (k as f64 + 0.5) * dt);
+        s.advect_mass_energy(dt);
+        s.refresh();
+        s.step_count += 1;
+    }
+    let err: f64 = (0..n * n).map(|c| (s.alpha[eau][c] - frac(c, c1)).abs()).sum::<f64>() * dx * dx;
+    (err, (s.total_mass(eau) - m0) / m0)
+}
+
+/// vitesses de faces tirées d'une fonction de courant ψ aux nœuds : u = −∂ψ/∂y, v = ∂ψ/∂x en différences ; divergence discrète
+/// nulle maille par maille, vitesse nulle au bord si ψ y est nul
+pub(crate) fn set_stream_velocity(s: &mut MultiphaseSim, psi: impl Fn(f64, f64) -> f64) {
+    let (nx, ny, dx) = (s.nx, s.ny, s.dx);
+    let p = |i: usize, j: usize| psi(i as f64 * dx, j as f64 * dx);
+    for j in 0..ny {
+        for i in 0..=nx {
+            s.u[j * (nx + 1) + i] = -(p(i, j + 1) - p(i, j)) / dx;
+        }
+    }
+    for j in 0..=ny {
+        for i in 0..nx {
+            s.v[j * nx + i] = (p(i + 1, j) - p(i, j)) / dx;
+        }
+    }
+}
+
+#[test]
+fn a_translated_disk_keeps_its_shape_to_second_order() {
+    // AUDIT.md A6 : normale MYC. Disque de rayon 0.15 translaté de (0.3, 0.15) à la vitesse (1, 0.5) ; erreur L1 de forme
+    // 1.30e-3, 2.80e-4, 4.83e-5 sur 32², 64², 128² (ordre 2.2 puis 2.5 ; 1.25e-5 sur 256²). Normale de Youngs : 1.30e-3, 5.82e-4,
+    // 3.28e-4, 1.77e-4 (ordre 0.8 à 1.2). Masse d'eau conservée à l'arrondi
+    let err = |n: usize| {
+        advected_disk_error(n, (0.3, 0.35), (0.6, 0.5), 0.3, 1.0, |s, _| {
+            set_stream_velocity(s, |x, y| 0.5 * x - y);
+            let (nx, ny) = (s.nx, s.ny);
+            for j in 0..ny {
+                s.u[j * (nx + 1)] = 0.0;
+                s.u[j * (nx + 1) + nx] = 0.0;
+            }
+            for i in 0..nx {
+                s.v[i] = 0.0;
+                s.v[ny * nx + i] = 0.0;
+            }
+        })
+    };
+    let (e1, d1) = err(32);
+    let (e2, d2) = err(64);
+    let (e3, d3) = err(128);
+    assert!(e3 < 6e-5 && (e1 / e3).log2() / 2.0 > 1.9, "erreurs L1 {e1:.3e} {e2:.3e} {e3:.3e}");
+    assert!(d1.abs().max(d2.abs()).max(d3.abs()) < 1e-12);
+}
+
+#[test]
+fn the_single_vortex_brings_the_disk_back_with_a_second_order_shape_error() {
+    // AUDIT.md A5, A6 : tourbillon de Rider & Kothe (1998), ψ = sin²(πx) sin²(πy) cos(πt/T)/π, disque de rayon 0.15 en (0.5, 0.75),
+    // revenu à t = T. T = 2 : 3.05e-3, 6.72e-4, 1.41e-4 sur 32², 64², 128² (ordre 2.2) ; T = 8 : 6.9e-2, 1.6e-2, 1.7e-3. Le terme
+    // de dilatation de Weymouth & Yue (2010), essayé sur l'α de travail des balayages, les dégradait (T = 2 : 7.3e-4 sur 128², ordre
+    // 1.1 ; T = 8 : 9.1e-3) : ici l'α de travail donne aussi la masse volumique m/α de la donneuse — non retenu
+    use std::f64::consts::PI;
+    let err = |n: usize| {
+        advected_disk_error(n, (0.5, 0.75), (0.5, 0.75), 2.0, 1.0, |s, t| {
+            let k = (PI * t / 2.0).cos() / PI;
+            set_stream_velocity(s, |x, y| k * ((PI * x).sin() * (PI * y).sin()).powi(2))
+        })
+    };
+    let (e1, d1) = err(32);
+    let (e2, d2) = err(64);
+    assert!(e2 < 7.5e-4 && (e1 / e2).log2() > 1.9, "erreurs L1 {e1:.3e} {e2:.3e}");
+    assert!(d1.abs().max(d2.abs()) < 1e-12);
+}
+
+#[test]
+fn the_energy_floor_of_the_advection_counts_what_it_adds() {
+    // AUDIT.md A4 : une énergie de groupe sous celle de T_PW_MIN (maille presque vide que le flux sortant a vidée de son énergie) est
+    // relevée au plancher ; l'énergie ajoutée est comptée. Ici posée à la main, sans écoulement
+    use super::mp_view::{build_scenario, MpScenario};
+    let mut s = build_scenario(MpScenario::DamBreak, 24, 18, 0.01, 9.81);
+    let c = s.idx(12, 15);
+    let g = (0..s.groups.len()).find(|&g| s.group_mass(g, c) > 0.0).unwrap();
+    let emin = s.group_energy_at(g, c, super::mp_thermo::T_PW_MIN);
+    let low = emin - 0.5 * emin.abs() - 1.0;
+    s.eg[g][c] = low;
+    s.advect_mass_energy(1e-4);
+    let want = (emin - low) * s.dx * s.dx;
+    assert_eq!(s.diag.energy_floor_count, 1);
+    assert!((s.diag.energy_floor_added - want).abs() < 1e-9 * want, "{} J/m, attendu {want} J/m", s.diag.energy_floor_added);
+    assert_eq!(s.eg[g][c], emin);
 }
 
 // ------------------------------------------------------------------------------------------------ miscibilité
@@ -838,6 +1123,61 @@ fn a_nearly_empty_cell_does_not_blow_up_the_conduction() {
     assert!((u1 / u0 - 1.0).abs() < 1e-10, "énergie {u0} → {u1}");
 }
 
+/// maille d'air à 350 K au milieu de 9 × 9 mailles d'eau à 300 K (dx = 0.2 mm), sans gravité ni tension de surface ; renvoie aussi
+/// le pas qui ne demandait qu'un sous-pas de conduction à l'ancienne borne, 0.99 × 0.2 dx² / (k α / C) de l'air (AUDIT.md D1), devenu
+/// le pas maximal
+pub(crate) fn lone_air_cell_in_water() -> (MultiphaseSim, f64) {
+    let mut r = Registry::new();
+    let eau = r.add_phase(Phase::water());
+    let air = r.add_phase(Phase::air());
+    let mut s = MultiphaseSim::new(9, 9, 2e-4, r, eau);
+    s.gravity = [0.0, 0.0];
+    s.surface_tension = false;
+    let inside = |x: f64, y: f64| (x - 0.9e-3).abs() < 1e-4 && (y - 0.9e-3).abs() < 1e-4;
+    s.paint_phase(move |x, y| Some(if inside(x, y) { air } else { eau }));
+    s.finalize_init(move |x, y| if inside(x, y) { 350.0 } else { 300.0 });
+    let (c, g) = (s.idx(4, 4), s.group_of[air]);
+    let dt = 0.99 * 0.2 * s.dx * s.dx * s.group_cap_at(g, c, s.tg[g][c]) / (s.group_k(g, c) * s.group_alpha(g, c));
+    s.dt_max = dt;
+    (s, dt)
+}
+
+/// températures extrêmes des nœuds de conduction (groupes présents de chaque maille)
+pub(crate) fn node_temperature_range(s: &MultiphaseSim) -> (f64, f64) {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for c in 0..s.nx * s.ny {
+        for g in 0..s.tg.len() {
+            if s.group_mass(g, c) > 0.0 {
+                lo = lo.min(s.tg[g][c]);
+                hi = hi.max(s.tg[g][c]);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+#[test]
+fn conduction_keeps_a_lone_air_cell_between_its_neighbours_temperatures() {
+    // maille d'air à 350 K dans de l'eau à 300 K, au pas qui ne demandait qu'un sous-pas à l'ancienne borne (0.2 dx² / max(k α / C),
+    // celle de l'air). L'eau conduit 23 fois mieux : la conductance harmonique de chaque face vaut ~2 k_air, d'où Σ K / C ≈ 7.6 k_air /
+    // (C dx²) sur quatre faces et ds Σ/C ≈ 1.5 — l'air tombait vers 275 K, sous l'eau qui le refroidit, puis oscillait autour de 300 K
+    // (principe du maximum perdu). Borne de Gershgorin par nœud (AUDIT.md D1) : ds Σ/C ≤ 0.9, températures entre 300 et 350 K après
+    // chaque pas, énergie conservée
+    let (mut s, dt) = lone_air_cell_in_water();
+    let u0 = s.total_internal_energy();
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for _ in 0..5 {
+        s.conduct(dt);
+        let (a, b) = node_temperature_range(&s);
+        lo = lo.min(a);
+        hi = hi.max(b);
+    }
+    let u1 = s.total_internal_energy();
+    eprintln!("maille d'air dans l'eau : températures entre {lo:.4} et {hi:.4} K (pas {dt:.2e} s)");
+    assert!(lo > 300.0 - 1e-9 && hi < 350.0 + 1e-9, "principe du maximum : {lo} … {hi} K");
+    assert!((u1 / u0 - 1.0).abs() < 1e-12, "énergie {u0} → {u1}");
+}
+
 #[test]
 fn very_hot_oil_entering_cold_air_does_not_heat_it_instantly() {
     // cas signalé : huile à 2000 K peinte dans l'air d'une cuve fermée. Avec une seule température par cellule, l'air des cellules
@@ -896,4 +1236,163 @@ fn hot_oil_poured_onto_water_does_not_flash_boil_it() {
     eprintln!("vapeur produite : λ = 1 → {v1:.3e} kg/m, λ = ∞ → {v_inf:.3e} kg/m");
     assert!(!d1);
     assert!(v1 < 0.2 * v_inf.max(1e-12), "l'eau ne doit plus bouillir d'un coup : {v1} vs {v_inf}");
+}
+
+#[test]
+fn the_closure_compresses_like_the_internal_energy_model() {
+    // fermeture de la projection (AUDIT.md C5) : sur une compression de Δp, la variation de volume prévue −κ_eff V Δp et
+    // l'échauffement prévu dT_g/dp doivent être ceux que le modèle d'énergie e = e(T) réalisera, le travail −p dV réparti par wpw.
+    // (i) Σ wpw = p κ_eff (tout le travail réversible chauffe les groupes de la quantité prévue) ; (ii) V(p + Δp, T + γΔp) − V(p, T)
+    // = −κ_eff Δp au second ordre près ; (iii) eau : c² = V/(m κ_eff) = 1482², la vitesse du son de ses coefficients de Tait, à
+    // pβ/(ρ c) ≈ 1e-5 près (l'échauffement réversible p dV) ; la forme κ_T − Tβ²/(ρ c_p) d'avant donnait 1487 m/s (c² +0.7 %) et un
+    // échauffement 1300 fois trop grand ; air : κ_eff = V/(γp)
+    let mut r = Registry::new();
+    let air = r.add_phase(Phase::air());
+    let eau = r.add_phase(Phase::water());
+    let mut s = MultiphaseSim::new(3, 3, 0.01, r, air);
+    s.paint_phase(move |_, _| Some(eau));
+    s.finalize_init(|_, _| 300.0);
+    let c = s.idx(1, 1);
+    let p = 2.0e5;
+    let ng = s.groups.len();
+    let t = vec![300.0; ng];
+    let vol = |s: &MultiphaseSim, p: f64, t: &[f64]| -> f64 {
+        (0..s.reg.phases.len()).filter(|&k| s.mass[k][c] > 0.0).map(|k| s.mass[k][c] / s.reg.phases[k].rho(p, t[s.group_of[k]])).sum()
+    };
+    for (fa, label) in [(0.0, "eau"), (1.0, "air"), (0.3, "air 30 % + eau")] {
+        s.mass[air][c] = fa * s.reg.phases[air].rho(p, 300.0);
+        s.mass[eau][c] = (1.0 - fa) * s.reg.phases[eau].rho(p, 300.0);
+        for chi in [0.0, 1.0] {
+            let (mut gam, mut wpw) = (vec![0.0; ng], vec![0.0; ng]);
+            let (v, kap) = s.cell_closure_g(c, p, &t, chi, &mut gam, &mut wpw);
+            let work: f64 = wpw.iter().sum();
+            let dp = 1e2;
+            let t2: Vec<f64> = (0..ng).map(|g| t[g] + gam[g] * dp).collect();
+            let fd = -(vol(&s, p + dp, &t2) - vol(&s, p, &t)) / dp;
+            eprintln!("{label}, χ = {chi} : V {v:.6}, κ_eff {kap:.6e}, Σwpw/(p κ) − 1 = {:.1e}, (différence finie)/κ − 1 = {:.1e}",
+                      work / (p * kap) - 1.0, fd / kap - 1.0);
+            assert!((work / (p * kap) - 1.0).abs() < 1e-10, "{label} χ = {chi} : travail {work} au lieu de {}", p * kap);
+            assert!((fd / kap - 1.0).abs() < 1e-3, "{label} χ = {chi} : κ par différence finie {fd}, fermeture {kap}");
+            if fa == 0.0 {
+                let c2 = v / (s.mass[eau][c] * kap);
+                let want = s.reg.phases[eau].sound_speed2(p, 300.0);
+                assert!((c2 / want - 1.0).abs() < 1e-4, "eau : c² {c2} au lieu de {want}");
+            }
+            if fa == 1.0 {
+                let ph = &s.reg.phases[air];
+                let gamma = ph.cp_at(300.0) / ph.c_e_at(300.0);
+                assert!((kap * gamma * p / v - 1.0).abs() < 1e-10, "air : κ {kap} au lieu de V/(γp)");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_very_viscous_gas_with_explicit_viscosity_damps_its_noise() {
+    // gaz de 10 Pa·s (c dt/dx ≈ 0.005 : l'acoustique ne retire pas les modes irrotationnels), viscosité entièrement explicite au pas
+    // de `choose_dt`, bruit initial de 5e-4 m/s, 400 pas. Borne VISC_EXPLICIT = 0.15 (AUDIT.md B4) : le bruit décroît. À 0.2 (avant),
+    // le damier irrotationnel croissait de 1.13 par pas : 538 m/s en 200 pas
+    let (n, dx) = (24usize, 1e-3);
+    let mut r = Registry::new();
+    let mut g = Phase::air();
+    g.mu_ref = 10.0;
+    let gas = r.add_phase(g);
+    let mut s = MultiphaseSim::new(n, n, dx, r, gas);
+    s.gravity = [0.0, 0.0];
+    s.implicit_viscosity = false;
+    s.paint_phase(move |_, _| Some(gas));
+    s.finalize_init(|_, _| 293.15);
+    let mut seed = 12345u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) as f64 / (1u64 << 31) as f64) - 0.5
+    };
+    for j in 0..n {
+        for i in 1..n {
+            s.u[j * (n + 1) + i] = 1e-3 * rnd();
+        }
+    }
+    for j in 1..n {
+        for i in 0..n {
+            s.v[j * n + i] = 1e-3 * rnd();
+        }
+    }
+    let umax = |s: &MultiphaseSim| s.u.iter().chain(s.v.iter()).fold(0.0f64, |a, &b| a.max(b.abs()));
+    let u0 = umax(&s);
+    for _ in 0..400 {
+        s.step();
+    }
+    eprintln!("gaz très visqueux, viscosité explicite : |u| max {u0:.2e} -> {:.2e} (dt {:.2e})", umax(&s), s.last_dt);
+    assert!(!s.diverged && umax(&s) < 0.1 * u0, "bruit non amorti : {:.2e} m/s", umax(&s));
+}
+
+#[test]
+fn a_launched_drop_rarely_needs_the_momentum_clamp() {
+    // goutte d'eau (rayon 8 mailles) lancée à 0.5 m/s dans l'air au repos, sans pesanteur, 0.03 s : fort cisaillement à l'interface.
+    // Reconstruction de la quantité de mouvement à facteur ½(1 − ξ) et pente MC (AUDIT.md A3) : 106 écrêtages en 96 pas (1.1 par pas,
+    // sur 8 200 faces) ; avec l'extrapolation complète d'avant, 230 (2.4 par pas). Rupture de barrage 80 × 60 sur 0.6 s : 3.9 → 1.2.
+    let (n, dx) = (64usize, 1e-3);
+    let mut r = Registry::new();
+    let air = r.add_phase(Phase::air());
+    let eau = r.add_phase(Phase::water());
+    let mut s = MultiphaseSim::new(n, n, dx, r, air);
+    s.gravity = [0.0, 0.0];
+    let (cx, cy, rr) = (0.02, 0.032, 0.008);
+    s.paint_phase(move |x, y| if (x - cx).powi(2) + (y - cy).powi(2) < rr * rr { Some(eau) } else { Some(air) });
+    s.finalize_init(|_, _| 293.15);
+    for j in 0..n {
+        for i in 1..n {
+            let (x, y) = (i as f64 * dx, (j as f64 + 0.5) * dx);
+            if (x - cx).powi(2) + (y - cy).powi(2) < rr * rr { s.u[j * (n + 1) + i] = 0.5; }
+        }
+    }
+    let mut steps = 0;
+    while s.time < 0.03 { s.step(); steps += 1; }
+    let per_step = s.diag.momentum_clamped as f64 / steps as f64;
+    eprintln!("goutte lancée : {steps} pas, {} écrêtages ({per_step:.2} par pas)", s.diag.momentum_clamped);
+    assert!(!s.diverged);
+    assert!(per_step < 1.6, "écrêtage de la quantité de mouvement trop fréquent : {per_step:.2} par pas");
+}
+
+#[test]
+fn a_resting_drop_keeps_its_spurious_currents_bounded() {
+    // gouttelette d'eau de rayon 8 mailles (2 cm) dans l'air, sans gravité, 0.5 s au pas par défaut. La force capillaire est tirée de
+    // l'interface transportée (Euler symplectique, AUDIT.md B2) : courants parasites bornés, Ca = μ|u|/σ = 1.2e-4 pendant le transitoire
+    // du début, 8.5e-5 ensuite, du même ordre à dt/4. Tirée de l'interface de l'état n (Euler explicite), chaque onde capillaire gagnait √(1 + ω²dt²) par pas : |u| passait
+    // de 1e-2 à 6.8e-2 m/s (Ca 9e-4) entre 0.04 et 0.4 s, et le saut de pression oscillait de ±5 %
+    let (n, dx) = (48usize, 0.0025);
+    let mut r = Registry::new();
+    let air = r.add_phase(Phase::air());
+    let eau = r.add_phase(Phase::water());
+    let mut s = MultiphaseSim::new(n, n, dx, r, air);
+    s.gravity = [0.0, 0.0];
+    let (cx, cy, rad) = (0.5 * n as f64 * dx + 0.13 * dx, 0.5 * n as f64 * dx - 0.07 * dx, 0.02);
+    s.paint_phase(move |x, y| if ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < rad { Some(eau) } else { Some(air) });
+    s.finalize_init(|_, _| 293.15);
+    let (mut first, mut second) = (0.0f64, 0.0f64);
+    while s.time < 0.5 && !s.diverged {
+        s.step();
+        if s.time < 0.25 { first = first.max(s.max_speed()) } else { second = second.max(s.max_speed()) }
+    }
+    let (mut pin, mut nin, mut pout, mut nout) = (0.0, 0.0, 0.0, 0.0);
+    for j in 0..n {
+        for i in 0..n {
+            let c = s.idx(i, j);
+            let (x, y) = s.center(i, j);
+            let rr = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            if rr < rad - 3.0 * dx {
+                pin += s.p[c];
+                nin += 1.0;
+            } else if rr > rad + 3.0 * dx {
+                pout += s.p[c];
+                nout += 1.0;
+            }
+        }
+    }
+    let dp = (pin / nin - pout / nout) / (0.0728 / rad) - 1.0;
+    eprintln!("goutte au repos : |u| max {first:.2e} m/s puis {second:.2e} m/s (Ca {:.1e}) ; Δp/(σ/R) − 1 = {dp:+.2e} ; {} pas", second * 1e-3 / 0.0728, s.step_count);
+    assert!(!s.diverged);
+    assert!(first.max(second) * 1e-3 / 0.0728 < 1.5e-4, "courants parasites : {first} puis {second} m/s");
+    assert!(second < 1.2 * first, "courants parasites qui croissent : {first} puis {second} m/s");
+    assert!(dp.abs() < 0.02, "saut de Laplace : {dp:+}");
 }

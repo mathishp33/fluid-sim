@@ -2,7 +2,15 @@
 //! courbure par fonctions de hauteur). Toutes sont des ACCÉLÉRATIONS de face (m/s²) ; la pression utilise le même ρ_f
 //! que ces forces, donc l'hydrostatique est équilibrée exactement au niveau discret.
 
-use super::multiphase::{Bc, MultiphaseSim};
+use super::multiphase::{Bc, MultiphaseSim, SyncPtr};
+
+/// Moyenne harmonique de viscosités (0 si l'une est nulle : pas de cisaillement transmis à travers une maille sans viscosité)
+pub(crate) fn harmonic_mean(v: &[f64]) -> f64 {
+    if v.iter().any(|&x| !(x > 0.0)) {
+        return 0.0;
+    }
+    v.len() as f64 / v.iter().map(|&x| 1.0 / x).sum::<f64>()
+}
 
 /// Paroi adhérente à un nœud du maillage, vue du fluide : sol (le fluide au-dessus), plafond, paroi à gauche, paroi à droite.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -18,89 +26,177 @@ impl MultiphaseSim {
     fn liquid_marker(&self) -> Vec<f64> {
         let n = self.nx * self.ny;
         let liq = self.liquid_phases();
-        (0..n).map(|c| if self.is_solid(c) { 0.0 } else { liq.iter().map(|&k| self.alpha[k][c]).sum::<f64>().clamp(0.0, 1.0) }).collect()
+        super::mp_par::collect(n, super::mp_par::MIN_LIGHT, |c| {
+            if self.is_solid(c) { 0.0 } else { liq.iter().map(|&k| self.alpha[k][c]).sum::<f64>().clamp(0.0, 1.0) }
+        })
     }
 
-    fn marker_at(&self, l: &[f64], i: isize, j: isize, ci: usize, cj: usize) -> f64 {
-        let (ii, jj) = (i.clamp(0, self.nx as isize - 1) as usize, j.clamp(0, self.ny as isize - 1) as usize);
-        let c = self.idx(ii, jj);
-        if self.is_solid(c) { l[self.idx(ci, cj)] } else { l[c] }
-    }
-
-    /// Courbure κ = ∇·n_sortant (unités 1/m) par fonction de hauteur 3×7 ; repli : normale lissée. NaN si pas d'interface.
+    /// Courbure κ = ∇·n_sortant (1/m) des mailles interfaciales, NaN ailleurs : fonctions de hauteur avec contrôles de cohérence,
+    /// repli parabolique et hauteurs fantômes aux parois (`mp_curvature.rs`)
     pub(crate) fn curvature_field(&self, l: &[f64]) -> Vec<f64> {
+        let mk = super::mp_curvature::Marker { l, nx: self.nx, ny: self.ny, solid: |c: usize| self.is_solid(c) };
+        mk.curvature(self.dx).0
+    }
+
+    /// Force capillaire par unité de volume σ κ ∇ℓ aux faces u et v (N/m³ ; CSF équilibrée, courbure par fonctions de hauteur),
+    /// évaluée sur l'état TRANSPORTÉ, juste avant la projection, et divisée par la même masse volumique de face qu'elle
+    /// (`apply_face_force`). Deux raisons (AUDIT.md B2) :
+    /// - σ κ ∇ℓ et ∇p sont divisés par le même ρ_f et placés sur la même interface : condition de l'équilibre discret d'une
+    ///   interface au repos (« balanced force », Francois et al. 2006) ;
+    /// - l'interface avance avec uⁿ ; une force tirée de xⁿ ferait un Euler explicite du couple (x, u), xⁿ⁺¹ = xⁿ + dt uⁿ,
+    ///   uⁿ⁺¹ = uⁿ + dt F(xⁿ), qui amplifie chaque onde capillaire de √(1 + ω² dt²) par pas : les courants parasites d'une goutte au
+    ///   repos croissaient sans fin (×4.5 en 0.2 s à R = 8 mailles). Tirée de xⁿ⁺¹, c'est un Euler symplectique, neutre tant que
+    ///   ω dt < 2 — la borne capillaire du pas (Brackbill et al. 1992).
+    pub(crate) fn capillary_force(&self) -> (Vec<f64>, Vec<f64>) {
+        use super::mp_par::{collect, MIN_LIGHT};
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
-        let mut kap = vec![f64::NAN; nx * ny];
-        let m = |i: isize, j: isize, ci: usize, cj: usize| self.marker_at(l, i, j, ci, cj);
-        for j in 0..ny {
-            for i in 0..nx {
-                let c = self.idx(i, j);
-                let a = l[c];
-                if !(a > 1e-6 && a < 1.0 - 1e-6) {
-                    continue;
-                }
-                let (gx, gy) = self.youngs_grad(l, i, j);
-                let vertical = gy.abs() >= gx.abs();
-                // somme des 7 cellules le long de l'orientation dominante, pour les 3 colonnes (lignes) voisines
-                let mut hs = [0.0f64; 3];
-                let mut valid = true;
-                for (q, off) in (-1isize..=1).enumerate() {
-                    let mut s = 0.0;
-                    let (mut first, mut last) = (0.0, 0.0);
-                    for t in -3isize..=3 {
-                        let (ii, jj) = if vertical { (i as isize + off, j as isize + t) } else { (i as isize + t, j as isize + off) };
-                        let v = m(ii, jj, i, j);
-                        if t == -3 { first = v }
-                        if t == 3 { last = v }
-                        s += v;
-                    }
-                    // la colonne doit contenir toute l'interface : extrémités pures et opposées
-                    if (first - last).abs() < 0.5 {
-                        valid = false;
-                    }
-                    hs[q] = s;
-                }
-                if valid {
-                    let (hm, h0, hp) = (hs[0], hs[1], hs[2]);
-                    let h1 = 0.5 * (hp - hm);
-                    let h2 = hp - 2.0 * h0 + hm;
-                    kap[c] = -h2 / (1.0 + h1 * h1).powf(1.5) / dx;
-                }
+        let l = self.liquid_marker();
+        let kap = self.curvature_field(&l);
+        let liq = self.liquid_phases();
+        let sigma_c: Vec<f64> = collect(nx * ny, MIN_LIGHT, |c| {
+            let ell: f64 = liq.iter().map(|&k| self.alpha[k][c]).sum();
+            if ell < 1e-12 { 0.0 } else { liq.iter().map(|&k| self.alpha[k][c] * self.reg.phases[k].sigma).sum::<f64>() / ell }
+        });
+        let face = |a: usize, b: usize| -> f64 {
+            let (wa, wb) = (l[a] * (1.0 - l[a]), l[b] * (1.0 - l[b]));
+            let (ka, kb) = (if kap[a].is_nan() { 0.0 } else { kap[a] }, if kap[b].is_nan() { 0.0 } else { kap[b] });
+            let w = wa + wb;
+            if w < 1e-12 {
+                return 0.0;
             }
-        }
-        // repli : divergence de la normale (α lissé 1-2-1)
-        let mut sm = l.to_vec();
-        for j in 0..ny {
-            for i in 0..nx {
-                let mut s = 0.0;
-                for dj in -1isize..=1 {
-                    for di in -1isize..=1 {
-                        let w = (2 - di.abs()) as f64 * (2 - dj.abs()) as f64;
-                        s += w * m(i as isize + di, j as isize + dj, i, j);
-                    }
-                }
-                sm[self.idx(i, j)] = s / 16.0;
-            }
-        }
-        let nrm = |i: isize, j: isize, ci: usize, cj: usize| -> (f64, f64) {
-            let g = |di: isize, dj: isize| self.marker_at(&sm, i + di, j + dj, ci, cj);
-            let gx = (g(1, 0) - g(-1, 0)) * 0.5;
-            let gy = (g(0, 1) - g(0, -1)) * 0.5;
-            let s = (gx * gx + gy * gy).sqrt().max(1e-12);
-            (-gx / s, -gy / s)
+            let kf = (ka * wa + kb * wb) / w;
+            let sg = (sigma_c[a] * wa + sigma_c[b] * wb) / w;
+            sg * kf * (l[b] - l[a]) / dx
         };
-        for j in 0..ny {
-            for i in 0..nx {
-                let c = self.idx(i, j);
-                let a = l[c];
-                if a > 1e-6 && a < 1.0 - 1e-6 && kap[c].is_nan() {
-                    let (ii, jj) = (i as isize, j as isize);
-                    let div = (nrm(ii + 1, jj, i, j).0 - nrm(ii - 1, jj, i, j).0 + nrm(ii, jj + 1, i, j).1 - nrm(ii, jj - 1, i, j).1) * 0.5 / dx;
-                    kap[c] = div;
+        let fx = collect((nx + 1) * ny, MIN_LIGHT, |f| {
+            let (i, j) = (f % (nx + 1), f / (nx + 1));
+            if i == 0 || i == nx {
+                return 0.0;
+            }
+            let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
+            if !self.is_solid(a) && !self.is_solid(b) { face(a, b) } else { 0.0 }
+        });
+        let fy = collect(nx * (ny + 1), MIN_LIGHT, |f| {
+            let (i, j) = (f % nx, f / nx);
+            if j == 0 || j == ny {
+                return 0.0;
+            }
+            let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
+            if !self.is_solid(a) && !self.is_solid(b) { face(a, b) } else { 0.0 }
+        });
+        (fx, fy)
+    }
+
+    /// Décalage du potentiel de pesanteur à l'interface liquide–gaz de chaque maille, ψ_c = g·(x_s − x_c) (J/kg) : x_s milieu du
+    /// segment PLIC du marqueur liquide ℓ (normale MYC, comme le transport), x_c centre de la maille. NaN hors des mailles
+    /// d'interface : 0 < ℓ < 1 sans grains (dans un lit de grains, ℓ est la fraction des pores, pas une interface). None : pas de
+    /// pesanteur, ou aucune maille d'interface. Sert à la force `interface_gravity_force` et à la pression initiale (`finalize_init`).
+    pub(crate) fn interface_potential_offsets(&self) -> Option<Vec<f64>> {
+        use super::mp_par::{collect, MIN_LIGHT};
+        let g = self.gravity;
+        if g == [0.0, 0.0] || self.liquid_phases().is_empty() {
+            return None;
+        }
+        let grains: Vec<usize> = (0..self.reg.phases.len()).filter(|&k| self.reg.phases[k].is_granular()).collect();
+        let (nx, dx) = (self.nx, self.dx);
+        let l = self.liquid_marker();
+        let psi: Vec<f64> = collect(nx * self.ny, MIN_LIGHT, |c| {
+            let a = l[c];
+            if self.is_solid(c) || !(a > 1e-6 && a < 1.0 - 1e-6) || grains.iter().any(|&k| self.alpha[k][c] > 0.0) {
+                return f64::NAN;
+            }
+            let (gx, gy) = self.myc_grad(&l, c % nx, c / nx);
+            match super::mp_curvature::segment(&super::vof::Plic::new(a, gx, gy)) {
+                Some(((sx, sy), _)) => (g[0] * (sx - 0.5) + g[1] * (sy - 0.5)) * dx,
+                None => f64::NAN,
+            }
+        });
+        if psi.iter().all(|v| v.is_nan()) {
+            None
+        } else {
+            Some(psi)
+        }
+    }
+
+    /// Écart φ_f − φ̃_f du potentiel de pesanteur φ = g·x entre le centre de la face (a | b) et l'interface : moyenne des mailles
+    /// d'interface parmi a et b (`interface_potential_offsets`), 0 sans interface. `half` = g·(x_f − x_a) = ½ g·e dx, e de a vers b.
+    pub(crate) fn interface_potential_gap(psi: &[f64], a: usize, b: usize, half: f64) -> f64 {
+        match (psi[a].is_nan(), psi[b].is_nan()) {
+            (false, false) => -0.5 * (psi[a] + psi[b]),
+            (false, true) => half - psi[a],
+            (true, false) => -half - psi[b],
+            (true, true) => 0.0,
+        }
+    }
+
+    /// Pesanteur aux interfaces liquide–gaz (AUDIT.md N3) : force par unité de volume (N/m³) des faces u et v, ajoutée à ρ_f g.
+    /// ρ g = ∇(ρ φ) − φ ∇ρ, φ = g·x. La pesanteur des faces, ρ_f g = [ρ_b φ_b − ρ_a φ_a − φ_f (ρ_b − ρ_a)] / dx, discrétise cette
+    /// identité avec φ pris au centre de la face dans φ ∇ρ ; à une interface, le saut de ρ est sur le segment PLIC, et φ doit y être
+    /// pris : la force corrigée est ρ_f g + (φ_f − φ̃_f)(ρ_b − ρ_a)/dx, φ̃_f le potentiel au milieu du segment. Pourquoi : dans la
+    /// rangée d'une interface inclinée de pente s, la face horizontale entre deux mailles remplies à ā reçoit la différence de
+    /// pression hydrostatique de leurs colonnes, ½ ρ_l g s dx, quel que soit ā, mais n'a que la masse ρ_l ā dx² : accélération
+    /// g s / (2 ā) au lieu de g s. Corrigée, elle vaut exactement g s (calcul par colonnes, gaz de masse négligeable). C'est la
+    /// pesanteur « réduite » de Wroniszewski et al. (2014) et de Popinet (Basilisk, reduced.h), gardée ici sur la pression
+    /// totale. Propriétés : sans interface, force inchangée ; interface plane au repos, équilibre discret exact (la force reste,
+    /// colonne par colonne, une différence de potentiel, et ρ ne change pas le long d'une rangée) ; évaluée sur l'état transporté
+    /// et divisée par la masse volumique de face de la projection (`apply_face_force`), comme la tension de surface.
+    pub(crate) fn interface_gravity_force(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        use super::mp_par::{collect, MIN_LIGHT};
+        let psi = self.interface_potential_offsets()?;
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let g = self.gravity;
+        let rho = &self.rho_mix;
+        let fx = collect((nx + 1) * ny, MIN_LIGHT, |f| {
+            let (i, j) = (f % (nx + 1), f / (nx + 1));
+            if i == 0 || i == nx {
+                return 0.0;
+            }
+            let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
+            if self.is_solid(a) || self.is_solid(b) {
+                return 0.0;
+            }
+            Self::interface_potential_gap(&psi, a, b, 0.5 * g[0] * dx) * (rho[b] - rho[a]) / dx
+        });
+        let fy = collect(nx * (ny + 1), MIN_LIGHT, |f| {
+            let (i, j) = (f % nx, f / nx);
+            if j == 0 || j == ny {
+                return 0.0;
+            }
+            let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
+            if self.is_solid(a) || self.is_solid(b) {
+                return 0.0;
+            }
+            Self::interface_potential_gap(&psi, a, b, 0.5 * g[1] * dx) * (rho[b] - rho[a]) / dx
+        });
+        Some((fx, fy))
+    }
+
+    /// Ajoute dt · f / ρ_f aux vitesses de face prédites (f force par unité de volume, ρ_f masse volumique de face de l'état courant)
+    pub(crate) fn apply_face_force(&self, dt: f64, fx: &[f64], fy: &[f64], us: &mut [f64], vs: &mut [f64]) {
+        use super::mp_par::{for_rows, MIN_LIGHT};
+        let (nx, ny) = (self.nx, self.ny);
+        let (up, vp) = (SyncPtr(us.as_mut_ptr()), SyncPtr(vs.as_mut_ptr()));
+        for_rows(ny, nx + 1, MIN_LIGHT, |j| {
+            for i in 1..nx {
+                let f = j * (nx + 1) + i;
+                if fx[f] != 0.0 {
+                    // SAFETY : la face f n'est écrite que par sa ligne
+                    unsafe { *up.at(f) += dt * fx[f] / self.face_rho_x(i, j) }
                 }
             }
-        }
-        kap
+        });
+        for_rows(ny + 1, nx, MIN_LIGHT, |j| {
+            if j == 0 || j == ny {
+                return;
+            }
+            for i in 0..nx {
+                let f = j * nx + i;
+                if fy[f] != 0.0 {
+                    // SAFETY : la face f n'est écrite que par sa ligne
+                    unsafe { *vp.at(f) += dt * fy[f] / self.face_rho_y(i, j) }
+                }
+            }
+        });
     }
 
     /// Vitesse tangentielle de la paroi adhérente du côté `side` (0 gauche, 1 droite, 2 bas, 3 haut) : un mur (`Bc::Wall`) sans
@@ -159,6 +255,11 @@ impl MultiphaseSim {
     /// du nœud, plafonnée comme à un nœud intérieur si `cap_dt`. None : pas une paroi adhérente, ou une des deux mailles du bord est
     /// solide (glissement libre, comme avant).
     pub(crate) fn wall_node_txy(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<f64> {
+        self.wall_node_shear(i, j, mu, u, v, cap_dt).map(|s| s.tau)
+    }
+
+    /// `wall_node_txy` avec la viscosité μ employée et les mailles fluides du nœud (dissipation, AUDIT.md D4)
+    pub(crate) fn wall_node_shear(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<NodeShear> {
         let (nx, dx) = (self.nx, self.dx);
         let (side, uw) = self.wall_node(i, j)?;
         let (a, b, d) = match side {
@@ -175,7 +276,8 @@ impl MultiphaseSim {
             Some(dt) => m.min(self.explicit_node_mu_cap([a, b, a, b], dt)),
             None => m,
         };
-        Some(2.0 * m * d / dx)
+        // (la paroi est au nœud, la face voisine à une demi-maille : la couche cisaillée n'occupe que la moitié de l'aire du nœud)
+        Some(NodeShear { tau: 2.0 * m * d / dx, mu: m, cells: [a, b, b], n: 2, area: 0.5 })
     }
 
     /// Contrainte de cisaillement τxy au nœud intérieur (i, j) qui touche UNE seule maille solide, à surface adhérente (coin saillant
@@ -183,7 +285,8 @@ impl MultiphaseSim {
     /// touchent le nœud prenant la vitesse de sa surface — elles sont sur sa surface, où le fluide colle (glissement libre : 0, et
     /// la face fermée n'y entre pas). Le long d'un bord oblique en escalier, presque tous les nœuds sont des coins. μ moyenne des
     /// trois mailles fluides, plafonnée si `cap_dt`. None : pas un tel coin.
-    pub(crate) fn corner_node_txy(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<f64> {
+    /// Rend aussi la viscosité μ employée et les trois mailles fluides du nœud (dissipation, AUDIT.md D4).
+    pub(crate) fn corner_node_shear(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<NodeShear> {
         let (nx, dx) = (self.nx, self.dx);
         let (q, w) = self.corner_node(i, j)?;
         // mailles SO, SE, NO, NE ; faces u en dessous et au-dessus du nœud, v à sa gauche et à sa droite
@@ -201,7 +304,7 @@ impl MultiphaseSim {
             Some(dt) => m.min(self.explicit_node_mu_cap([fl[0], fl[1], fl[2], fl[0]], dt)),
             None => m,
         };
-        Some(m * ((ua - ub) / dx + (vr - vl) / dx))
+        Some(NodeShear { tau: m * ((ua - ub) / dx + (vr - vl) / dx), mu: m, cells: [fl[0], fl[1], fl[2]], n: 3, area: 1.0 })
     }
 
     /// Coin saillant d'un solide adhérent au nœud intérieur (i, j) : une seule de ses quatre mailles est solide, à surface adhérente,
@@ -224,16 +327,23 @@ impl MultiphaseSim {
     }
 
     /// Cisaillement au nœud intérieur (i, j) contre la surface adhérente d'un solide : paroi droite (`wall_node_txy`) ou coin saillant
-    /// (`corner_node_txy`)
+    /// (`corner_node_shear`)
     pub(crate) fn solid_node_txy(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<f64> {
+        self.solid_node_shear(i, j, mu, u, v, cap_dt).map(|s| s.tau)
+    }
+
+    /// `solid_node_txy` avec la viscosité employée et les mailles fluides du nœud
+    pub(crate) fn solid_node_shear(&self, i: usize, j: usize, mu: &[f64], u: &[f64], v: &[f64], cap_dt: Option<f64>) -> Option<NodeShear> {
         if i == 0 || j == 0 || i >= self.nx || j >= self.ny {
             return None;
         }
-        self.wall_node_txy(i, j, mu, u, v, cap_dt).or_else(|| self.corner_node_txy(i, j, mu, u, v, cap_dt))
+        self.wall_node_shear(i, j, mu, u, v, cap_dt).or_else(|| self.corner_node_shear(i, j, mu, u, v, cap_dt))
     }
 
     /// Ajoute dt × (gravité + viscosité + tension de surface) aux champs de face us, vs. Les champs ρ, μ, α sont ceux du début de pas.
-    pub(crate) fn add_forces(&self, dt: f64, us: &mut [f64], vs: &mut [f64]) {
+    /// Renvoie la dissipation visqueuse explicite Φ = τ : D (W/m³) de chaque maille, calculée avec les contraintes mêmes des forces
+    /// (vide sans viscosité) : à rendre à l'énergie interne (`add_viscous_heat`, AUDIT.md D4).
+    pub(crate) fn add_forces(&self, dt: f64, us: &mut [f64], vs: &mut [f64]) -> Vec<f64> {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         // gravité
         for f in us.iter_mut() {
@@ -245,47 +355,14 @@ impl MultiphaseSim {
         // accélérateurs et couches éponges (cellules spéciales)
         self.add_accelerators(dt, us, vs);
         self.add_sponges(dt, us, vs);
-        // tension de surface (CSF équilibré) : a = σ κ ∇ℓ / ρ_f
-        if self.surface_tension {
-            let l = self.liquid_marker();
-            let kap = self.curvature_field(&l);
-            let liq = self.liquid_phases();
-            let sigma_c: Vec<f64> = (0..nx * ny)
-                .map(|c| {
-                    let ell: f64 = liq.iter().map(|&k| self.alpha[k][c]).sum();
-                    if ell < 1e-12 { 0.0 } else { liq.iter().map(|&k| self.alpha[k][c] * self.reg.phases[k].sigma).sum::<f64>() / ell }
-                })
-                .collect();
-            let face = |a: usize, b: usize| -> f64 {
-                let (wa, wb) = (l[a] * (1.0 - l[a]), l[b] * (1.0 - l[b]));
-                let (ka, kb) = (if kap[a].is_nan() { 0.0 } else { kap[a] }, if kap[b].is_nan() { 0.0 } else { kap[b] });
-                let w = wa + wb;
-                if w < 1e-12 { return 0.0; }
-                let kf = (ka * wa + kb * wb) / w;
-                let sg = (sigma_c[a] * wa + sigma_c[b] * wb) / w;
-                sg * kf * (l[b] - l[a]) / dx
-            };
-            for j in 0..ny {
-                for i in 1..nx {
-                    let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
-                    if !self.is_solid(a) && !self.is_solid(b) {
-                        us[j * (nx + 1) + i] += dt * face(a, b) / self.face_rho_x(i, j);
-                    }
-                }
-            }
-            for j in 1..ny {
-                for i in 0..nx {
-                    let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
-                    if !self.is_solid(a) && !self.is_solid(b) {
-                        vs[j * nx + i] += dt * face(a, b) / self.face_rho_y(i, j);
-                    }
-                }
-            }
-        }
-        // viscosité : ∇·[μ(∇u + ∇uᵀ)] / ρ_f  (parois : glissement libre, sauf les parois adhérentes des bords) ; au-delà de la borne
-        // explicite 0.2 ρ dx²/dt, le reste de μ est implicite (`apply_implicit_viscosity`)
+        // (tension de surface : `capillary_force`, appliquée juste avant la projection par `apply_face_force`)
+        // viscosité : ∇·[μ(∇u + ∇uᵀ) − ⅔ μ (∇·u) I] / ρ_f  (parois : glissement libre, sauf les parois adhérentes des bords) ; au-delà
+        // de la borne explicite VISC_EXPLICIT ρ dx²/dt, le reste de μ est implicite (`apply_implicit_viscosity`)
         if self.viscous {
-            let mue: Vec<f64> = (0..nx * ny).map(|c| self.mu_cell[c].min(self.explicit_mu_cap(c, dt))).collect();
+            use super::mp_par::{collect, for_rows, MIN_LIGHT};
+            use super::multiphase::SyncPtr;
+            let n = nx * ny;
+            let mue: Vec<f64> = collect(n, MIN_LIGHT, |c| self.mu_cell[c].min(self.explicit_mu_cap(c, dt)));
             // corps en mouvement (mp_bodies.rs) : contraintes calculées sur la vitesse du MÉLANGE fluide + corps de chaque face,
             // u + (1 − A) V_corps — l'intérieur d'un corps qui bouge n'est pas un fluide au repos qui freinerait la couche entraînée
             let mixture = if self.has_moving_bodies() { Some(self.mixture_velocity()) } else { None };
@@ -295,60 +372,270 @@ impl MultiphaseSim {
             };
             let ui = |i: usize, j: usize| u[j * (nx + 1) + i];
             let vi = |i: usize, j: usize| v[j * nx + i];
-            // τxx, τyy aux centres
-            let mut txx = vec![0.0; nx * ny];
-            let mut tyy = vec![0.0; nx * ny];
-            for j in 0..ny {
-                for i in 0..nx {
-                    let c = j * nx + i;
-                    txx[c] = 2.0 * mue[c] * (ui(i + 1, j) - ui(i, j)) / dx;
-                    tyy[c] = 2.0 * mue[c] * (vi(i, j + 1) - vi(i, j)) / dx;
-                }
+            // Boucles parallèles par lignes (AUDIT.md P5) : chaque maille, nœud et face n'écrit qu'elle-même ; la part des nœuds dans Φ
+            // est notée par nœud puis rassemblée maille par maille dans l'ordre de l'ancienne boucle séquentielle — résultat identique
+            // au bit près quel que soit le nombre de fils
+            // τxx, τyy aux centres : 2 μ ∂u/∂x − ⅔ μ ∇·u (tenseur de Stokes, viscosité de volume nulle ; un écoulement plan d'un fluide 3D
+            // garde le facteur ⅔). Le terme de dilatation ne compte que là où ∇·u ≠ 0 (flammes, ébullition, gaz comprimé) ; il abaisse le
+            // rayon spectral de l'opérateur (mode longitudinal : 4/3 μ au lieu de 2 μ), la borne explicite reste valable (AUDIT.md B3)
+            let mut txx = vec![0.0; n];
+            let mut tyy = vec![0.0; n];
+            // dissipation Φ = τ : D (AUDIT.md D4). Maille : τxx ex + τyy ey = (4/3) μ (ex² − ex ey + ey²) ≥ 0. Nœud : τxy γ ≥ 0. Par
+            // sommation par parties, Σ Φ dx² est exactement la puissance que ces contraintes retirent aux faces, plus celle des parois
+            // mobiles : la chaleur rendue est l'énergie cinétique perdue par la viscosité, au premier ordre en dt
+            let mut phi = vec![0.0; n];
+            {
+                let (xp, yp, pp) = (SyncPtr(txx.as_mut_ptr()), SyncPtr(tyy.as_mut_ptr()), SyncPtr(phi.as_mut_ptr()));
+                let mue = &mue;
+                for_rows(ny, nx, MIN_LIGHT, |j| {
+                    for i in 0..nx {
+                        let c = j * nx + i;
+                        let (ex, ey) = ((ui(i + 1, j) - ui(i, j)) / dx, (vi(i, j + 1) - vi(i, j)) / dx);
+                        let dil = 2.0 / 3.0 * mue[c] * (ex + ey);
+                        let (tx, ty) = (2.0 * mue[c] * ex - dil, 2.0 * mue[c] * ey - dil);
+                        // SAFETY : la maille c n'est écrite que par sa ligne
+                        unsafe {
+                            *xp.at(c) = tx;
+                            *yp.at(c) = ty;
+                            if !self.is_solid(c) {
+                                *pp.at(c) += tx * ex + ty * ey;
+                            }
+                        }
+                    }
+                });
             }
+            // part d'un nœud : contre une paroi ou à un coin, à parts égales entre ses mailles fluides, sur l'aire qu'il cisaille
+            let share = |phi: &mut [f64], s: &NodeShear| {
+                if s.mu > 0.0 {
+                    let e = s.area * s.tau * s.tau / s.mu / s.n as f64;
+                    for &c in &s.cells[..s.n] {
+                        phi[c] += e;
+                    }
+                }
+            };
             // τxy aux nœuds (i, j) : 0 ≤ i ≤ nx, 0 ≤ j ≤ ny ; nul sur les bords et contre les solides (glissement libre), sauf contre une
             // paroi adhérente (bords `no_slip`, surfaces `solid_surface`)
             let mut txy = vec![0.0; (nx + 1) * (ny + 1)];
             let solid_walls = self.has_adhering_solids();
-            for j in 1..ny {
-                for i in 1..nx {
-                    let cs = [self.idx(i - 1, j - 1), self.idx(i, j - 1), self.idx(i - 1, j), self.idx(i, j)];
-                    if cs.iter().any(|&c| self.is_solid(c)) {
-                        if solid_walls {
-                            if let Some(t) = self.solid_node_txy(i, j, &mue, u, v, Some(dt)) {
-                                txy[j * (nx + 1) + i] = t;
+            // part de chaque nœud intérieur dans Φ de ses mailles [(i − 1, j − 1), (i, j − 1), (i − 1, j), (i, j)] ; bit k : part posée
+            let nn = (nx + 1) * (ny + 1);
+            let mut npart = vec![[0.0f64; 4]; nn];
+            let mut nmask = vec![0u8; nn];
+            {
+                let (tp, qp, mp) = (SyncPtr(txy.as_mut_ptr()), SyncPtr(npart.as_mut_ptr()), SyncPtr(nmask.as_mut_ptr()));
+                let mue = &mue;
+                for_rows(ny, nx + 1, MIN_LIGHT, |j| {
+                    if j == 0 {
+                        return;
+                    }
+                    for i in 1..nx {
+                        let node = j * (nx + 1) + i;
+                        let cs = [self.idx(i - 1, j - 1), self.idx(i, j - 1), self.idx(i - 1, j), self.idx(i, j)];
+                        // SAFETY (tout le bloc) : le nœud (i, j) n'est écrit que par sa ligne
+                        unsafe {
+                            if cs.iter().any(|&c| self.is_solid(c)) {
+                                if solid_walls {
+                                    if let Some(s) = self.solid_node_shear(i, j, mue, u, v, Some(dt)) {
+                                        *tp.at(node) = s.tau;
+                                        if s.mu > 0.0 {
+                                            let e = s.area * s.tau * s.tau / s.mu / s.n as f64;
+                                            for &c in &s.cells[..s.n] {
+                                                // (mailles fluides du nœud, distinctes)
+                                                let k = cs.iter().position(|&x| x == c).expect("maille du nœud");
+                                                debug_assert!(*mp.at(node) & (1 << k) == 0);
+                                                (*qp.at(node))[k] = e;
+                                                *mp.at(node) |= 1 << k;
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                            // moyenne HARMONIQUE des viscosités des quatre mailles : τxy cisaille à travers une interface (couches en série,
+                            // continuité de la contrainte) ; l'arithmétique faisait entraîner l'air par l'eau comme s'il était 28 fois plus
+                            // visqueux (AUDIT.md B3). Viscosités totales, partagées au nœud entre explicite (ici) et implicite
+                            // (`implicit_node_mu`)
+                            let mu = harmonic_mean(&cs.map(|c| self.mu_cell[c])).min(self.explicit_node_mu_cap(cs, dt));
+                            let gam = (ui(i, j) - ui(i, j - 1)) / dx + (vi(i, j) - vi(i - 1, j)) / dx;
+                            *tp.at(node) = mu * gam;
+                            // dissipation du nœud μ γ², partagée au prorata de 1/μ des mailles : couches en série (moyenne harmonique), à
+                            // contrainte continue c'est la maille la moins visqueuse qui se déforme et dissipe le plus
+                            if mu > 0.0 {
+                                let inv: f64 = cs.iter().map(|&c| 1.0 / self.mu_cell[c]).sum();
+                                for (k, &c) in cs.iter().enumerate() {
+                                    (*qp.at(node))[k] = mu * gam * gam / (self.mu_cell[c] * inv);
+                                }
+                                *mp.at(node) = 0b1111;
                             }
                         }
-                        continue;
                     }
-                    let mu = (cs.iter().map(|&c| mue[c]).sum::<f64>() / 4.0).min(self.explicit_node_mu_cap(cs, dt));
-                    txy[j * (nx + 1) + i] = mu * ((ui(i, j) - ui(i, j - 1)) / dx + (vi(i, j) - vi(i - 1, j)) / dx);
-                }
+                });
+            }
+            // part des nœuds intérieurs, rassemblée par maille dans l'ordre des nœuds de l'ancienne boucle : (i, j), (i + 1, j),
+            // (i, j + 1), (i + 1, j + 1), dont la maille est la 4e, 3e, 2e et 1re
+            {
+                let pp = SyncPtr(phi.as_mut_ptr());
+                let (npart, nmask) = (&npart, &nmask);
+                for_rows(ny, nx, MIN_LIGHT, |j| {
+                    for i in 0..nx {
+                        let c = j * nx + i;
+                        for (ni, nj, k) in [(i, j, 3usize), (i + 1, j, 2), (i, j + 1, 1), (i + 1, j + 1, 0)] {
+                            if ni == 0 || nj == 0 || ni >= nx || nj >= ny {
+                                continue;
+                            }
+                            let node = nj * (nx + 1) + ni;
+                            if nmask[node] & (1 << k) != 0 {
+                                // SAFETY : la maille c n'est écrite que par sa ligne
+                                unsafe { *pp.at(c) += npart[node][k] }
+                            }
+                        }
+                    }
+                });
             }
             // parois adhérentes (bords du domaine) : frottement de la paroi sur la rangée de faces qui la longe
             if self.no_slip.iter().any(|s| s.is_some()) {
                 let nodes = (0..=nx).flat_map(|i| [(i, 0), (i, ny)]).chain((1..ny).flat_map(|j| [(0, j), (nx, j)]));
                 for (i, j) in nodes {
-                    if let Some(t) = self.wall_node_txy(i, j, &mue, u, v, Some(dt)) {
-                        txy[j * (nx + 1) + i] = t;
+                    if let Some(s) = self.wall_node_shear(i, j, &mue, u, v, Some(dt)) {
+                        txy[j * (nx + 1) + i] = s.tau;
+                        share(&mut phi, &s);
                     }
                 }
             }
-            for j in 0..ny {
-                for i in 1..nx {
-                    let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
-                    if self.is_solid(a) || self.is_solid(b) { continue; }
-                    let fx = (txx[b] - txx[a]) / dx + (txy[(j + 1) * (nx + 1) + i] - txy[j * (nx + 1) + i]) / dx;
-                    us[j * (nx + 1) + i] += dt * fx / self.face_rho_x(i, j);
+            // bords ouverts : cisaillement de l'écoulement lui-même aux nœuds du bord, ∂u_t/∂n = 0 (composante tangentielle de la
+            // condition « do-nothing », Heywood, Rannacher et Turek 1996) — τxy = μ ∂u/∂y le long d'un bord gauche ou droit, μ ∂v/∂x
+            // en bas ou en haut, μ la moyenne harmonique des deux mailles partagée comme à un nœud intérieur (`implicit_node_mu`). Une
+            // traction nulle (avant) poussait la rangée de faces du bord de ±τ/dx : Couette entre bouts ouverts, |v| à 16 % de U
+            // (AUDIT.md N6).
+            // Donnée de la frontière : son travail sort par le bord, sans dissipation dans le domaine
+            if self.bc.iter().any(|b| matches!(b, Bc::Open { .. })) {
+                let nodes = (1..nx).flat_map(|i| [(i, 0), (i, ny)]).chain((1..ny).flat_map(|j| [(0, j), (nx, j)]));
+                for (i, j) in nodes {
+                    if let Some((a, b, xs)) = self.open_node_cells(i, j) {
+                        if self.is_solid(a) || self.is_solid(b) {
+                            continue;
+                        }
+                        let mu = harmonic_mean(&[self.mu_cell[a], self.mu_cell[b]]).min(self.explicit_node_mu_cap([a, b, a, b], dt));
+                        let gam = if xs { (ui(i, j) - ui(i, j - 1)) / dx } else { (vi(i, j) - vi(i - 1, j)) / dx };
+                        txy[j * (nx + 1) + i] = mu * gam;
+                    }
                 }
             }
-            for j in 1..ny {
-                for i in 0..nx {
-                    let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
-                    if self.is_solid(a) || self.is_solid(b) { continue; }
-                    let fy = (tyy[b] - tyy[a]) / dx + (txy[j * (nx + 1) + i + 1] - txy[j * (nx + 1) + i]) / dx;
-                    vs[j * nx + i] += dt * fy / self.face_rho_y(i, j);
+            {
+                let (up, vp) = (SyncPtr(us.as_mut_ptr()), SyncPtr(vs.as_mut_ptr()));
+                let (txx, tyy, txy) = (&txx, &tyy, &txy);
+                for_rows(ny, nx, MIN_LIGHT, |j| {
+                    for i in 1..nx {
+                        let (a, b) = (self.idx(i - 1, j), self.idx(i, j));
+                        if self.is_solid(a) || self.is_solid(b) {
+                            continue;
+                        }
+                        let fx = (txx[b] - txx[a]) / dx + (txy[(j + 1) * (nx + 1) + i] - txy[j * (nx + 1) + i]) / dx;
+                        // SAFETY : la face (i, j) n'est écrite que par sa ligne
+                        unsafe { *up.at(j * (nx + 1) + i) += dt * fx / self.face_rho_x(i, j) }
+                    }
+                });
+                for_rows(ny, nx, MIN_LIGHT, |j| {
+                    if j == 0 {
+                        return;
+                    }
+                    for i in 0..nx {
+                        let (a, b) = (self.idx(i, j - 1), self.idx(i, j));
+                        if self.is_solid(a) || self.is_solid(b) {
+                            continue;
+                        }
+                        let fy = (tyy[b] - tyy[a]) / dx + (txy[j * (nx + 1) + i + 1] - txy[j * (nx + 1) + i]) / dx;
+                        // SAFETY : la face (i, j) n'est écrite que par sa ligne
+                        unsafe { *vp.at(j * nx + i) += dt * fy / self.face_rho_y(i, j) }
+                    }
+                });
+            }
+            return phi;
+        }
+        Vec::new()
+    }
+
+    /// Ajoute dt·Φ_c (J/m³, Φ ≥ 0 la dissipation visqueuse) à l'énergie de chaque maille fluide, partagée entre ses groupes au
+    /// prorata de Σ α_k μ_k(T_g) de leurs phases (μ de la maille = Σ α_k μ_k : chaque phase subit le taux de déformation de la maille
+    /// et dissipe μ_k |D|²) ; total compté dans `viscous_heat` (AUDIT.md D4)
+    pub(crate) fn add_viscous_heat(&mut self, phi: &[f64], dt: f64) {
+        let n = self.nx * self.ny;
+        if phi.len() != n {
+            return;
+        }
+        let (np, ng) = (self.reg.phases.len(), self.groups.len());
+        // chaleur de chaque maille répartie entre ses groupes, en parallèle : chaque maille ne lit et n'écrit qu'elle-même ; elle rend
+        // la chaleur appliquée (0 : maille non chauffée), sommée ensuite dans l'ordre des mailles — résultat identique au bit près à
+        // la boucle séquentielle d'avant
+        let egw: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
+        let me = &*self;
+        let applied: Vec<f64> = super::mp_par::collect(n, super::mp_par::MIN_HEAVY, |c| {
+            let q = dt * phi[c];
+            if !(q > 0.0) || me.is_solid(c) {
+                return 0.0;
+            }
+            let mut w = [0.0f64; super::phases::MAX_PHASES];
+            let mut s = 0.0;
+            for k in 0..np {
+                let a = me.alpha[k][c];
+                if a > 0.0 {
+                    let g = me.group_of[k];
+                    let x = a * me.reg.phases[k].mu(me.tg[g][c]);
+                    w[g] += x;
+                    s += x;
                 }
+            }
+            if !(s > 0.0) {
+                return 0.0;
+            }
+            for g in 0..ng {
+                if w[g] > 0.0 {
+                    // SAFETY : la maille c n'est écrite que par cet appel
+                    unsafe { *egw[g].at(c) += q * w[g] / s }
+                }
+            }
+            q
+        });
+        let mut total = 0.0;
+        let mut heated = Vec::new();
+        for (c, &q) in applied.iter().enumerate() {
+            if q > 0.0 {
+                total += q;
+                heated.push(c);
             }
         }
+        self.viscous_heat += total * self.dx * self.dx;
+        // températures des mailles chauffées (`cell_sync`), en parallèle : chaque maille ne lit et n'écrit qu'elle-même
+        let e = SyncPtr(self.e.as_mut_ptr());
+        let temp = SyncPtr(self.temp.as_mut_ptr());
+        let egp: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
+        let tgp: Vec<SyncPtr<f64>> = self.tg.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
+        let this = &*self;
+        super::mp_par::for_ranges(heated.len(), super::mp_par::MIN_HEAVY, |lo, hi| {
+            let mut egn = [0.0f64; super::phases::MAX_PHASES];
+            let mut tgn = [0.0f64; super::phases::MAX_PHASES];
+            for &c in &heated[lo..hi] {
+                let (ec, tc) = this.sync_calc(c, &mut egn, &mut tgn, false);
+                // SAFETY : chaque maille n'apparaît qu'une fois dans `heated`, et n'est écrite que par la tranche qui la contient
+                unsafe {
+                    *e.at(c) = ec;
+                    *temp.at(c) = tc;
+                    for g in 0..ng {
+                        *egp[g].at(c) = egn[g];
+                        *tgp[g].at(c) = tgn[g];
+                    }
+                }
+            }
+        });
     }
+}
+
+/// Cisaillement d'un nœud de paroi ou de coin : contrainte, viscosité employée, mailles fluides qui se partagent sa dissipation,
+/// part de l'aire du nœud cisaillée (½ contre une paroi droite : la face voisine est à une demi-maille)
+pub(crate) struct NodeShear {
+    pub tau: f64,
+    pub mu: f64,
+    pub cells: [usize; 3],
+    pub n: usize,
+    pub area: f64,
 }

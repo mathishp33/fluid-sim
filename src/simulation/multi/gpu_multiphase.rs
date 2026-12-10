@@ -7,7 +7,9 @@
 //! (instantané GPU → GPU, retour arrière avec dt/4 comme le CPU). L'image affichée est rendue sur le GPU (nx·ny·4 octets relus par
 //! image) ; l'état complet n'est relu que sur demande (statistiques, outils, sauvegarde : `ensure_host`).
 //!
-//! Conditionnement f32 : énergie SENSIBLE relative ε = e − Σ m_k e_k(T0) (T0 = 298.15 K), pression relative p − 101325 Pa. Les tables
+//! Conditionnement f32 : énergie SENSIBLE relative ε = e − Σ m_k e_k(T0) (T0 = 298.15 K), pression relative p − p_ref (p_ref : centre
+//! des pressions des mailles fluides pondérées par 1/ρ, fixé à chaque `upload` et recentré sur le GPU à la fin de chaque pas accepté
+//! quand il s'en écarte, voir `reference_pressure` et k_pref_final). Les tables
 //! (fluides, solides, changements de phase, groupes miscibles, réactions, ln Kc(T) précalculé en f64) sont dans un buffer en lecture seule.
 //! Différences avec le CPU f64 : arrondis f32 (≈ 1e-7 relatif ; Newton de la pression arrêté à max(0.1 Pa, 2e-6 p) au lieu de 1e-3 Pa,
 //! gradient conjugué à 1e-6 relatif au lieu de 1e-10), préconditionneur toujours multigrille, échange de surface et ordre des cellules
@@ -46,14 +48,14 @@ const KC_DT: f64 = 5.0;
 const KC_N: usize = 1161;
 /// niveaux multigrilles de moins de TAIL_CELLS cellules : traités par un seul groupe de travail
 const TAIL_CELLS: usize = 8192;
-const D_LEN: usize = 72;
+const D_LEN: usize = 88;
 const D_FR_IT: usize = 64;
 const D_FR_UNCONV: usize = 65;
 /// emplacements de paramètres de lancement (a, b) : a < SLOT_A pour b = 0, a < SLOT_A_SP pour b = groupe diffusant
 const SLOT_A: usize = 2048;
 const SLOT_A_SP: usize = 512;
 const SLOT_BYTES: u64 = 256;
-const PARAMS_WORDS: usize = 80;
+const PARAMS_WORDS: usize = 84;
 /// groupes de travail des copies d'instantané du prédicteur-correcteur (boucle à pas SNAP_STRIDE = 1024 × 64 dans k_pc_save / k_pc_restore)
 const PC_GROUPS: u32 = 1024;
 
@@ -73,13 +75,19 @@ const D_DT: usize = 0;
 const D_DTCHEM: usize = 1;
 const D_DTPHASE: usize = 2;
 const D_DTBURN: usize = 66;
+const D_PREF: usize = 39;
+/// classes de masse volumique de la référence de pression (`rho_bin`)
+const NPB: usize = 8;
 const D_SUB_C: usize = 4;
+const D_NEWTON_DONE: usize = 7;
 const D_NEWTON_IT: usize = 8;
 const D_PCG_IT: usize = 10;
 const D_BAD: usize = 19;
 const D_MAXPCG_N: usize = 28;
 const D_REDO: usize = 30;
 const D_NSUB_S_MAX: usize = 31;
+/// budget de sous-pas de diffusion des espèces : au moins le plafond du noyau (`k_sp_nsub` : 2000, comme `SPECIES_NSUB_MAX`)
+const SP_BUDGET_MAX: usize = super::mp_species::SPECIES_NSUB_MAX + 2;
 const D_PCG_UNCONV: usize = 48;
 const D_B_TSUM: usize = 50;
 const D_B_BAD: usize = 52;
@@ -107,6 +115,7 @@ const F_IMPVISC: u32 = 4096;
 const F_FRIC: u32 = 8192;
 const F_PERC: u32 = 16384;
 const F_FUS: u32 = 32768;
+const F_IGRAV: u32 = 65536;
 
 const PH_STRIDE: usize = 36;
 const SOL_STRIDE: usize = 8;
@@ -118,7 +127,8 @@ const LEV_STRIDE: usize = 8;
 const RX_STRIDE: usize = 56;
 
 /// Le pas doit-il passer par le solveur de viscosité implicite ? Frottement des grains, ou un fluide dont la viscosité (jusqu'à 100 × μ_ref
-/// selon sa loi en T) dépasserait la borne explicite 0.2 ρ dx²/dt au pas maximal (le gradient conjugué s'arrête sinon tout de suite)
+/// selon sa loi en T) dépasserait la borne explicite VISC_EXPLICIT ρ dx²/dt au pas maximal (le gradient conjugué s'arrête sinon tout de
+/// suite)
 fn implicit_viscosity_needed(sim: &MultiphaseSim, _nx: usize) -> bool {
     if !sim.viscous {
         return false;
@@ -129,7 +139,7 @@ fn implicit_viscosity_needed(sim: &MultiphaseSim, _nx: usize) -> bool {
     sim.implicit_viscosity
         && sim.reg.phases.iter().any(|p| {
             let rho = p.rho(101325.0, p.t_ref).max(1e-3);
-            100.0 * p.mu_ref > 0.2 * rho * sim.dx * sim.dx / sim.dt_max.max(1e-12)
+            100.0 * p.mu_ref > super::mp_friction::VISC_EXPLICIT * rho * sim.dx * sim.dx / sim.dt_max.max(1e-12)
         })
 }
 
@@ -293,6 +303,9 @@ pub struct MultiphaseGpu {
     host_stale: bool,
     /// facteur appliqué à `closure_relax` pendant les retours arrière (0.25 par essai, comme `MultiphaseSim::step`)
     relax_scale: f64,
+    /// pression de référence de `prel` = p − p_ref (valeur f32), fixée à chaque `upload` (`reference_pressure`), recentrée sur le
+    /// GPU à la fin de chaque pas accepté (k_pref_final, D_PREF) et relue après chaque pas ou série
+    p_ref: f64,
     pub last: GpuStepInfo,
 }
 
@@ -333,7 +346,7 @@ impl MultiphaseGpu {
 
         // ---------------------------------------------------------------- disposition de S
         let mut sl = Layout::default();
-        // (évents : 1, pression relative à P0 ; chauffe-fluides : puissance W/m³)
+        // (évents : 1, pression relative à p_ref ; chauffe-fluides : puissance W/m³)
         for name in ["solid", "pin_kind", "pin_phase", "pin_temp", "pin_tp", "grl_d", "grl_e", "vent_on", "vent_p", "fl_pow"] {
             sl.add(name, n);
         }
@@ -402,6 +415,11 @@ impl MultiphaseGpu {
             sl.add(name, n);
         }
         sl.add("w5", (nx + 1) * (ny + 1));
+        // dissipation visqueuse (AUDIT.md D4) : part de chaque nœud, chaleur Φ de chaque maille pendant le pas
+        sl.add("w6", (nx + 1) * (ny + 1));
+        sl.add("vheat", n);
+        // reste d'arrondi des chaleurs ajoutées en f32 (sommation compensée, reporté au pas suivant)
+        sl.add("hcarry", n);
         sl.add("aw", np * n);
         sl.add("an", np * n);
         sl.add("ag", ng * n);
@@ -436,7 +454,7 @@ impl MultiphaseGpu {
         sl.add("mfy", nfv);
         for name in [
             "mtot_old", "p_start", "floor", "vol", "kappa", "err0", "chi", "rhs", "sd", "sae", "san", "sact", "cx", "cr", "cz", "cp", "cap",
-            "sx_dm", "sx_tgt", "sx_e", "mgs", "newe", "omega", "mask", "mtmp", "dmix",
+            "sx_dm", "sx_tgt", "sx_e", "mgs", "newe", "omega", "mask", "mtmp", "dmix", "spcs",
         ] {
             sl.add(name, n);
         }
@@ -455,7 +473,8 @@ impl MultiphaseGpu {
         sl.add("fu_germ", nfus.max(1) * n);
         sl.add("ys", npmax * n);
         sl.add("newm", npmax * n);
-        sl.add("part", 8 * nwg);
+        // sommes partielles des réductions : 8 grandeurs, 16 pour k_pref (2 NPB)
+        sl.add("part", 2 * NPB * nwg);
         for (l, &(a, b)) in levels.iter().enumerate().skip(1) {
             for q in ["d", "ae", "an", "act", "x", "b"] {
                 sl.add(&format!("mg{l}_{q}"), a * b);
@@ -472,7 +491,7 @@ impl MultiphaseGpu {
         tl.add("GORD", ng.max(1));
         tl.add("GDISP", ng.max(1)); // groupe dispersé (uniquement des phases granulaires)
         tl.add("AMB", np);
-        tl.add("INL", 16);
+        tl.add("INL", 24);
         tl.add("LEV", levels.len() * LEV_STRIDE);
         tl.add("RX", nre.max(1) * RX_STRIDE);
         tl.add("KC", nrev.max(1) * KC_N);
@@ -684,6 +703,7 @@ impl MultiphaseGpu {
             base: Baselines::default(),
             host_stale: false,
             relax_scale: 1.0,
+            p_ref: P0,
             last: GpuStepInfo::default(),
         };
         let _ = (&g.r_buf, &g.slot_buf, g.ng, g.nwg);
@@ -720,6 +740,9 @@ impl MultiphaseGpu {
     pub fn upload(&mut self, sim: &MultiphaseSim) {
         let _io = gpu_io();
         trace("upload");
+        // (avant toute valeur relative : évents, pressions, bords ouverts de `params`)
+        self.p_ref = reference_pressure(sim);
+        let p_ref = self.p_ref;
         let (nx, ny, np) = (self.nx, self.ny, self.np);
         let n = nx * ny;
         let (nfu, nfv) = ((nx + 1) * ny, nx * (ny + 1));
@@ -831,13 +854,16 @@ impl MultiphaseGpu {
             t[self.tl.o("AMB") + k] = amb[k] as f32;
         }
         for side in 0..4 {
-            let b = self.tl.o("INL") + 4 * side;
+            // par côté : active, phase, T, ambiante ?, vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut), rampe
+            let b = self.tl.o("INL") + 6 * side;
             if let (Some(inl), Bc::Wall) = (sim.inlet[side], sim.bc[side]) {
                 let k = inl.phase.min(np - 1);
                 t[b] = 1.0;
                 t[b + 1] = k as f32;
                 t[b + 2] = inl.temp as f32;
                 t[b + 3] = if k == sim.ambient_phase { 1.0 } else { 0.0 };
+                t[b + 4] = if side < 2 { inl.vy } else { inl.vx } as f32;
+                t[b + 5] = inl.offset as f32;
             }
         }
         for (l, &(a, bb)) in self.levels.iter().enumerate() {
@@ -978,7 +1004,7 @@ impl MultiphaseGpu {
             }
             if let (Some(MpEffect::Vent { p }), false) = (sim.special[c], sim.is_solid(c)) {
                 s[o_von + c] = 1.0;
-                s[o_vp + c] = (p - P0) as f32;
+                s[o_vp + c] = (p - p_ref) as f32;
             }
             if let (Some(MpEffect::FluidHeater { w }), false) = (sim.special[c], sim.is_solid(c)) {
                 s[o_flp + c] = w as f32;
@@ -1119,7 +1145,7 @@ impl MultiphaseGpu {
                     s[o_tg + g * n + c] = tgn[g] as f32;
                 }
             }
-            s[o_p + c] = (sim.p[c] - P0) as f32;
+            s[o_p + c] = (sim.p[c] - p_ref) as f32;
             s[o_t + c] = sim.temp[c] as f32;
             s[o_rho + c] = sim.rho_mix[c] as f32;
             s[o_mu + c] = sim.mu_cell[c] as f32;
@@ -1173,6 +1199,7 @@ impl MultiphaseGpu {
         let mut d = vec![0f32; D_LEN];
         // pas précédent (croissance du pas bornée, voir choose_dt)
         d[D_DT] = sim.last_dt as f32;
+        d[D_PREF] = p_ref as f32;
         d[D_DTCHEM] = if sim.dt_chem.is_finite() { sim.dt_chem as f32 } else { 3e38 };
         d[D_DTPHASE] = if sim.dt_phase.is_finite() { sim.dt_phase as f32 } else { 3e38 };
         // borne de pas des poudres et des fronts de dendrites : recalculée au début de chaque pas (`k_burn_dt`) quand une poudre peut
@@ -1223,8 +1250,12 @@ impl MultiphaseGpu {
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("download") });
         enc.copy_buffer_to_buffer(&self.s_buf, (self.pers.0 * 4) as u64, &self.s_read, 0, (self.pers.1 * 4) as u64);
         enc.clear_buffer(&self.s_buf, (self.acc.0 * 4) as u64, Some((self.acc.1 * 4) as u64));
+        enc.copy_buffer_to_buffer(&self.d_buf, 0, &self.d_read, 0, (D_LEN * 4) as u64);
         self.queue.submit(Some(enc.finish()));
         let data = read_buffer(&self.device, &self.s_read);
+        // référence courante de prel, recentrée sur le GPU à la fin des pas acceptés (k_pref_final) : relue ici plutôt que prise du
+        // cache `p_ref`, que les diagnostics (debug_raw_step, debug_step_one_by_one) ne tiennent pas à jour
+        self.p_ref = read_buffer(&self.device, &self.d_read)[D_PREF] as f64;
         let base = self.pers.0;
         let o = |name: &str| self.sl.o(name) - base;
         let h0: Vec<f64> = sim.reg.phases.iter().map(|p| p.e_int(T_STD)).collect();
@@ -1260,7 +1291,7 @@ impl MultiphaseGpu {
             if !sim.is_solid(c) {
                 sim.e[c] = esum; // référence : Σ E_g (l'agrégat ε relu en f32 n'en diffère que de l'arrondi)
             }
-            sim.p[c] = data[o_p + c] as f64 + P0;
+            sim.p[c] = data[o_p + c] as f64 + self.p_ref;
             sim.temp[c] = data[o_t + c] as f64;
             sim.rho_mix[c] = data[o_rho + c] as f64;
             sim.mu_cell[c] = data[o_mu + c] as f64;
@@ -1337,9 +1368,10 @@ impl MultiphaseGpu {
     fn params(&self, sim: &MultiphaseSim, dt_cap: f64) -> [u32; PARAMS_WORDS] {
         let mut w = [0u32; PARAMS_WORDS];
         let f = |x: f64| (x as f32).to_bits();
+        // (pression absolue des bords ouverts en deux f32, w[24..28] + w[80..84] : relative à p0() sur le GPU, pb_rel)
         let bc = |b: Bc| match b {
             Bc::Wall => (0u32, 0.0),
-            Bc::Open { p } => (1u32, p - P0),
+            Bc::Open { p } => (1u32, p),
         };
         let fmax = sim
             .reg
@@ -1397,6 +1429,9 @@ impl MultiphaseGpu {
         if percolation_possible(sim) {
             flags |= F_PERC;
         }
+        if interface_gravity(sim) {
+            flags |= F_IGRAV;
+        }
         w[0] = self.nx as u32;
         w[1] = self.ny as u32;
         w[2] = self.np as u32;
@@ -1412,11 +1447,12 @@ impl MultiphaseGpu {
         for s in 0..4 {
             w[12 + s] = bc(sim.bc[s]).0;
             w[24 + s] = f(bc(sim.bc[s]).1);
+            w[80 + s] = f(bc(sim.bc[s]).1 - bc(sim.bc[s]).1 as f32 as f64);
         }
         w[16] = f(sim.dx);
         w[17] = f(sim.gravity[0]);
         w[18] = f(sim.gravity[1]);
-        w[19] = f(P0);
+        w[19] = f(self.p_ref);
         w[20] = f(T_STD);
         w[21] = f(sim.t_ambient);
         w[22] = f(sim.cfl);
@@ -1552,8 +1588,13 @@ impl MultiphaseGpu {
         let extras = self.has_extras;
         v.push(cell("k_refresh"));
         if extras {
-            // clapets anti-retour : ouverts ou fermés selon l'état du début du pas (miroir de check_valve_open), avant d'imposer
+            // clapets anti-retour : ouverts ou fermés selon l'état du début du pas (miroir de check_valve_open), avant d'imposer ;
+            // la poussée compte la pesanteur aux interfaces (ψ de l'état du début du pas dans w3, w1 = marqueur ; repris plus loin)
             if self.has_cv {
+                if interface_gravity(sim) {
+                    v.push(cell("k_marker"));
+                    v.push(cell("k_grav_psi"));
+                }
                 v.push(face("k_check_valves"));
             }
             v.push(face("k_apply_pf"));
@@ -1575,15 +1616,10 @@ impl MultiphaseGpu {
         if self.has_accel {
             v.push(face("k_accel"));
         }
-        if sim.surface_tension {
-            v.push(cell("k_marker"));
-            v.push(cell("k_smooth"));
-            v.push(cell("k_curv"));
-            v.push(face("k_force_st"));
-        }
         if sim.viscous {
             v.push(cell("k_visc_diag"));
             v.push(Op { k: "k_visc_xy", wg: wg((nx + 1) * (ny + 1)), slot: 0 });
+            v.push(cell("k_visc_heat"));
             v.push(face("k_visc_apply"));
         }
         if !sim.conservative_momentum {
@@ -1726,6 +1762,22 @@ impl MultiphaseGpu {
         }
         // pression : Newton + MG-PCG
         v.push(cell("k_refresh"));
+        // tension de surface : force de l'interface transportée, divisée par la masse volumique de face de la projection (miroir de
+        // capillary_force et apply_face_force)
+        if sim.surface_tension {
+            v.push(cell("k_marker"));
+            v.push(cell("k_curv"));
+            v.push(cell("k_curv_avg"));
+            v.push(face("k_force_st"));
+        }
+        // pesanteur aux interfaces liquide–gaz : potentiel pris sur le segment PLIC (miroir de interface_gravity_force, AUDIT.md N3)
+        if interface_gravity(sim) {
+            if !sim.surface_tension {
+                v.push(cell("k_marker"));
+            }
+            v.push(cell("k_grav_psi"));
+            v.push(face("k_force_grav"));
+        }
         let last = self.levels.len() - 1;
         // matrice courante (niveau 0 : sd, sae, san, sact) → hiérarchie multigrille ; gradient conjugué sur rhs → cx
         let coarsen = |v: &mut Vec<Op>| {
@@ -1779,11 +1831,22 @@ impl MultiphaseGpu {
                 v.push(Op { k: "k_fr_upd", wg: wuv, slot: sl });
                 v.push(Op { k: "k_fr_dir", wg: wuv, slot: sl });
             }
-            if sim.has_friction() {
+            let fluid = sim.viscous && sim.implicit_viscosity;
+            if sim.has_friction() || fluid {
                 v.push(Op { k: "k_fr_w", wg: wuv, slot: 0 });
+            }
+            if sim.has_friction() {
                 v.push(cell("k_fr_heat"));
             }
+            // dissipation de la part implicite des fluides (miroir de fluid_dissipation)
+            if fluid {
+                v.push(cell("k_fv_heat"));
+            }
             v.push(Op { k: "k_fr_apply", wg: wuv, slot: 0 });
+        }
+        // chaleur de la dissipation visqueuse rendue aux groupes avant la projection (miroir de add_viscous_heat)
+        if sim.viscous {
+            v.push(cell("k_vheat_apply"));
         }
         // percolation : milieu poreux, contacts, conductances de Darcy (Ergun sur la pression du pas précédent), puis cellules qui
         // entrent dans un lit perméable ou en sortent (miroir de skeleton_transitions, aussi sans percolation : les lits en sortent)
@@ -1831,6 +1894,10 @@ impl MultiphaseGpu {
         v.push(cell("k_refresh"));
         v.push(Op { k: "k_sanity", wg: wm, slot: 0 });
         v.push(one("k_sanity_final"));
+        // recentrage de la référence de pression (pressions extrêmes par classe de masse volumique)
+        v.push(cell("k_pref"));
+        v.push(one("k_pref_final"));
+        v.push(cell("k_shift_p"));
         v
     }
 
@@ -1910,11 +1977,20 @@ impl MultiphaseGpu {
             if dt_try.is_nan() {
                 dt_try = dt;
             }
+            // Newton non convergé dans son budget (saut de pression brutal : combustion en vase clos, choc) : le même pas, refait avec
+            // le plafond du CPU, plutôt qu'une pression non convergée acceptée — le budget adaptatif (itérations du pas précédent + 1)
+            // ne prévoit pas un tel saut (poudre noire : p +73 % en un pas, 4 itérations, le GPU s'arrêtait à 3 avec 0.4 K d'écart)
+            if d[D_NEWTON_DONE] < 0.5 && self.newton_budget < super::mp_pressure::NEWTON_MAX && redos < 3 {
+                redos += 1;
+                self.newton_budget = super::mp_pressure::NEWTON_MAX;
+                restore = true;
+                continue;
+            }
             // budgets de sous-pas insuffisants : on refait le même pas avec un budget suffisant (pas un retour arrière physique)
             if d[D_REDO] > 0.5 && redos < 3 {
                 redos += 1;
                 self.cond_budget = self.cond_budget.max((d[D_SUB_C] as f64 * 1.25).ceil() as usize + 2).min(2000);
-                self.sp_budget = self.sp_budget.max((d[D_NSUB_S_MAX] as f64 * 1.25).ceil() as usize + 2).min(500);
+                self.sp_budget = self.sp_budget.max((d[D_NSUB_S_MAX] as f64 * 1.25).ceil() as usize + 2).min(SP_BUDGET_MAX);
                 restore = true;
                 continue;
             }
@@ -1959,6 +2035,7 @@ impl MultiphaseGpu {
                 self.fr_budget = fb.clamp(8, sim.friction_max_iter.max(8));
             }
             self.last = GpuStepInfo { dt, newton, pcg: d[D_PCG_IT] as usize, pcg_max, cond_sub: need_c, species_sub: need_s, retries: tries, redo: redos, dispatches: n_ops };
+            self.p_ref = d[D_PREF] as f64;
             sim.profile.secs[P_GPU] += clk.elapsed().as_secs_f64();
             sim.profile.steps += 1;
             return if tries > 0 { sim.last_dt } else { dt };
@@ -2109,7 +2186,7 @@ impl MultiphaseGpu {
             // série refusée : retour à l'instantané, puis pas à pas (budgets relevés / retours arrière par `step`)
             if d[D_B_REDO] > 0.5 {
                 self.cond_budget = self.cond_budget.max((d[D_B_SUBC] as f64 * 1.25).ceil() as usize + 2).min(2000);
-                self.sp_budget = self.sp_budget.max((d[D_B_NSUBS] as f64 * 1.25).ceil() as usize + 2).min(500);
+                self.sp_budget = self.sp_budget.max((d[D_B_NSUBS] as f64 * 1.25).ceil() as usize + 2).min(SP_BUDGET_MAX);
             }
             let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("batch restore") });
             enc.copy_buffer_to_buffer(&self.snap_s, 0, &self.s_buf, ps, pl);
@@ -2145,6 +2222,7 @@ impl MultiphaseGpu {
             redo: 0,
             dispatches: n_ops / k,
         };
+        self.p_ref = d[D_PREF] as f64;
         sim.profile.secs[P_GPU] += clk.elapsed().as_secs_f64();
         sim.profile.steps += k;
         tsum
@@ -2152,14 +2230,14 @@ impl MultiphaseGpu {
 
     /// budgets du pas suivant (marge : besoin constaté + 30 %)
     fn update_budgets(&mut self, sim: &MultiphaseSim, newton: usize, pcg_max: usize, unconverged: bool, need_c: usize, need_s: usize) {
-        self.newton_budget = (newton + 1).clamp(2, 4);
+        self.newton_budget = (newton + 1).clamp(2, super::mp_pressure::NEWTON_MAX);
         let mut pb = (pcg_max as f64 * 1.3).ceil() as usize + 2;
         if unconverged {
             pb = pb.max(2 * self.pcg_budget);
         }
         self.pcg_budget = pb.clamp(6, sim.pressure_max_iter.max(6));
         self.cond_budget = ((need_c as f64 * 1.3).ceil() as usize + 1).clamp(2, 2000);
-        self.sp_budget = ((need_s as f64 * 1.3).ceil() as usize + 1).clamp(2, 500);
+        self.sp_budget = ((need_s as f64 * 1.3).ceil() as usize + 1).clamp(2, SP_BUDGET_MAX);
     }
 
     // ================================================================ rendu
@@ -2322,6 +2400,64 @@ fn shared_gpu() -> Result<Arc<SharedGpu>, String> {
 }
 
 const P0: f64 = 101325.0;
+
+/// Pesanteur aux interfaces liquide–gaz active (miroir de la condition de `interface_potential_offsets`) : F_IGRAV, k_grav_psi
+fn interface_gravity(sim: &MultiphaseSim) -> bool {
+    sim.gravity != [0.0, 0.0] && !sim.liquid_phases().is_empty()
+}
+
+/// Pression de référence du GPU (P0 sans fluide), arrondie à un f32 pour que D_PREF la porte exactement. Le f32 de prel = p − p_ref
+/// résout |prel| à 6e-8 près : la vitesse d'une face reçoit un bruit d'arrondi dt δp/(ρ dx), d'autant plus fort que le fluide est
+/// léger. p_ref minimise donc max |p − p_ref|/ρ sur les mailles fluides (classes de masse volumique d'un facteur 4, poids 1/ρ de leur
+/// borne basse : `rho_bin`, `weighted_center`). Avec P0 fixe, l'air d'un canal de Poiseuille à 5 cm/s (101477 Pa) n'avait sa
+/// pression qu'au pas de 1.5e-5 Pa (bruit 5e-5 m/s, 1e-3 U) ; au milieu des pressions extrêmes, l'air au-dessus de 6 cm d'eau
+/// sablée (dt 5 ms, dx 1 mm) était à 337 Pa de p_ref (pas de 3e-5 Pa, bruit 1.5e-3 m/s, 1e-2 K de travail de compression en un
+/// pas) ; au centre pondéré, il en est à moins d'1 Pa et l'eau, 830 fois plus lourde, à 674 Pa (bruit 2e-7 m/s des deux côtés).
+/// (AUDIT.md N5)
+pub(crate) fn reference_pressure(sim: &MultiphaseSim) -> f64 {
+    let mut ext = [(f64::INFINITY, f64::NEG_INFINITY); NPB];
+    for (c, &p) in sim.p.iter().enumerate() {
+        if !sim.is_solid(c) && p.is_finite() {
+            let e = &mut ext[rho_bin(sim.rho_mix[c])];
+            *e = (e.0.min(p), e.1.max(p));
+        }
+    }
+    weighted_center(&bin_points(&ext)).map_or(P0, |(x, _)| x as f32 as f64)
+}
+
+/// Classe de masse volumique d'une maille pour la référence de pression : facteur 4 par classe, [1, 4) kg/m³ en 2, ≥ 1024 en 7
+/// (miroir du shader)
+fn rho_bin(rho: f64) -> usize {
+    ((0.5 * rho.max(1e-30).log2()).floor() + 2.0).clamp(0.0, (NPB - 1) as f64) as usize
+}
+
+/// Points pondérés (pression, 1/ρ de la borne basse de la classe) des pressions extrêmes non vides de chaque classe
+fn bin_points(ext: &[(f64, f64); NPB]) -> Vec<(f64, f64)> {
+    let w = |b: usize| 2f64.powi(4 - 2 * b as i32);
+    (0..NPB).filter(|&b| ext[b].0 <= ext[b].1).flat_map(|b| [(ext[b].0, w(b)), (ext[b].1, w(b))]).collect()
+}
+
+/// Écart pondéré f(x) = max w |p − x| des points (p, w)
+#[cfg(test)]
+pub(crate) fn weighted_spread(pts: &[(f64, f64)], x: f64) -> f64 {
+    pts.iter().fold(0.0, |m, &(p, w)| m.max(w * (p - x).abs()))
+}
+
+/// Centre pondéré des points (p, w) et écart pondéré minimal : min_x max w |p − x| est atteint au point d'équilibre
+/// (w_i p_i + w_j p_j)/(w_i + w_j) de la paire qui maximise w_i w_j |p_j − p_i|/(w_i + w_j) (aucun x ne fait mieux pour cette paire,
+/// et un point plus écarté donnerait une paire plus grande) ; None sans point
+pub(crate) fn weighted_center(pts: &[(f64, f64)]) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, f64)> = None;
+    for (a, &(pa, wa)) in pts.iter().enumerate() {
+        for &(pb, wb) in &pts[a..] {
+            let f = wa * wb * (pb - pa).abs() / (wa + wb);
+            if best.is_none_or(|(_, bf)| f > bf) {
+                best = Some(((wa * pa + wb * pb) / (wa + wb), f));
+            }
+        }
+    }
+    best
+}
 
 /// diagnostic : MP_GPU_TRACE=1 affiche chaque appel de haut niveau (envoi, pas, relecture, rendu)
 fn trace(what: &str) {

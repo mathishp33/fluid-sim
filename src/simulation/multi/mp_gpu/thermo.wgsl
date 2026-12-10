@@ -68,6 +68,46 @@ fn k_thermal_sources(@builtin(global_invocation_id) g: vec3<u32>) {
 // cellule fluide : un nœud par groupe présent), couplage des groupes g (cellule a) et h (cellule b) sur la fraction de face α_g,a·α_h,b
 // (miroir de MultiphaseSim::conduct)
 fn ndx(g: u32, c: u32) -> u32 { return g * ncell() + c; }
+// nœud gq de la cellule c vu de la conduction : (fraction, conductivité) ; solide : nœud 0 seul, de fraction 1 (comme k_cond_prep)
+fn cond_ak(gq: u32, c: u32) -> vec2<f32> {
+    if (solid_id(c) >= 0) { return select(vec2<f32>(0.0, 0.0), vec2<f32>(1.0, S[O_k_cell + c]), gq == 0u); }
+    if (!(group_mass(gq, c) > 0.0)) { return vec2<f32>(0.0, 0.0); }
+    return vec2<f32>(group_alpha(gq, c), group_kcond(gq, c) * max(S[O_flame + c], 1.0));
+}
+// plus grand taux de Gershgorin Σ_liens K / (C dx²) des nœuds de la cellule c, avec les conductances de k_cond_step (rayonnement du
+// tas : marge 2, il croît comme T³ pendant les sous-pas) ; 0 pour un solide isotherme, à température imposée (miroir de conduct)
+fn cond_rate(c: u32) -> f32 {
+    let s = solid_id(c);
+    if (s >= 0 && S[O_th_kind + c] > 0.5 && S[O_th_kind + c] < 1.5) { return 0.0; }
+    let i = c % P.nx; let j = c / P.nx;
+    var ngc = P.ng; if (s >= 0) { ngc = 1u; }
+    var r = 0.0;
+    for (var gq = 0u; gq < P.ng; gq++) {
+        let na = cond_ak(gq, c);
+        var cap = 0.0;
+        if (s >= 0) { cap = heat_cap(c); } else if (group_mass(gq, c) > 0.0) { cap = group_cap_at(gq, c, tgrp(gq, c)); }
+        let on = gq < ngc && na.x > 0.0 && cap > 0.0;
+        let ta = tgrp(gq, c);
+        var sum = 0.0;
+        for (var q = 0u; q < 4u; q++) {
+            var ii = i32(i); var jj = i32(j);
+            if (q == 0u) { ii += 1; } else if (q == 1u) { ii -= 1; } else if (q == 2u) { jj += 1; } else { jj -= 1; }
+            let inside = ii >= 0 && jj >= 0 && ii < i32(P.nx) && jj < i32(P.ny);
+            let b = cidx(u32(clamp(ii, 0, i32(P.nx) - 1)), u32(clamp(jj, 0, i32(P.ny) - 1)));
+            for (var h = 0u; h < P.ng; h++) {
+                let nb = select(vec2<f32>(0.0, 0.0), cond_ak(h, b), inside);
+                var kl = 0.0; if (na.y + nb.y > 0.0) { kl = 2.0 * na.y * nb.y / (na.y + nb.y); }
+                let rad = s < 0 && !is_solid(b) && gdisp(gq) && gdisp(h) && na.x > 0.0 && nb.x > 0.0;
+                let kg0 = gmember(gq, 0u); let kh0 = gmember(h, 0u);
+                let fa = min(na.x / max(grain_amax(kg0), 1e-6), 1.0); let fb = min(nb.x / max(grain_amax(kh0), 1e-6), 1.0);
+                let kr = select(0.0, 2.0 * bed_rad_k(0.5 * (max(grain_d(kg0), 1e-6) + max(grain_d(kh0), 1e-6)), ta, tgrp(h, b), fa, fb), rad);
+                sum += kl * na.x * nb.x + kr;
+            }
+        }
+        r = max(r, select(0.0, sum / (cap * P.dx * P.dx), on));
+    }
+    return r;
+}
 @compute @workgroup_size(64)
 fn k_cond_prep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
     let c = g.x;
@@ -80,7 +120,6 @@ fn k_cond_prep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoc
             let kc = S[O_k_cell + c];
             let cap = heat_cap(c);
             S[O_agc + c] = 1.0; S[O_kc2 + c] = kc; S[O_capc + c] = cap; S[O_tc + c] = temp_of(c);
-            if (cap > 0.0) { v[0] = kc / cap; }
         } else {
             let ff = max(S[O_flame + c], 1.0);
             for (var gq = 0u; gq < P.ng; gq++) {
@@ -91,25 +130,21 @@ fn k_cond_prep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoc
                     let kc = group_kcond(gq, c) * ff;
                     let cap = group_cap_at(gq, c, t);
                     S[O_agc + ndx(gq, c)] = a; S[O_kc2 + ndx(gq, c)] = kc; S[O_capc + ndx(gq, c)] = cap;
-                    if (cap > 0.0 && a > 0.0) { v[0] = max(v[0], kc * a / cap); }
-                    // rayonnement dans le tas (miroir de conduct : marge 2, nœud à sa propre température)
-                    if (gdisp(gq) && cap > 0.0 && a > 0.0) {
-                        let k0 = gmember(gq, 0u);
-                        let f = min(a / max(grain_amax(k0), 1e-6), 1.0);
-                        v[0] = max(v[0], 2.0 * bed_rad_k(max(grain_d(k0), 1e-6), t, t, f, 1.0) / cap);
-                    }
                 }
             }
         }
+        // taux de Gershgorin (propriétés des voisines recalculées par cond_ak : elles s'écrivent dans ce même noyau)
+        v[0] = cond_rate(c);
     }
     wg_reduce(v, 1u, 1u, l.x, w.x, 0u);
 }
 @compute @workgroup_size(256)
 fn k_cond_nsub(@builtin(local_invocation_id) l: vec3<u32>) {
-    let amax = final_reduce(0u, nwg_cells(), 1u, l.x);
+    // sous-pas ds ≤ 0.9 / max des taux de Gershgorin : principe du maximum (miroir de conduct, AUDIT.md D1)
+    let rmax = final_reduce(0u, nwg_cells(), 1u, l.x);
     if (l.x == 0u) {
         var ns = 0.0;
-        if (amax > 0.0) { ns = clamp(ceil(dtv() * amax / (0.2 * P.dx * P.dx)), 1.0, 2000.0); }
+        if (rmax > 0.0) { ns = clamp(ceil(dtv() * rmax / 0.9), 1.0, 2000.0); }
         D[D_SUB_C] = ns;  // besoin (relu par l'hôte pour le budget du pas suivant)
         if (ns > f32(P.nsub_cond_max)) { D[D_REDO] = 1.0; ns = 0.0; }
         D[D_NSUB_C] = ns;
@@ -275,7 +310,7 @@ fn n_others(vap: u32, c: u32) -> f32 {
 // équilibre de pression partielle (Dalton) dans la cellule : dm > 0 évaporation
 fn pp_equilibrium(c: u32, q: u32, n_o: f32, ml: f32, mv: f32, al: f32, dt: f32) -> f32 {
     let liq = u32(pcq(q, 0u)); let vap = u32(pcq(q, 1u));
-    let t = ptemp(liq, c); let p = S[O_prel + c] + P.p0;
+    let t = ptemp(liq, c); let p = S[O_prel + c] + p0();
     var cap = heat_cap(c);
     var cl = 0.0;   // liquide : celui qui reste après le transfert (do_transfer), C − dm·c_l (miroir de partial_pressure_equilibrium)
     if (ml > 1e-12) { cap = latent_cap(c, liq, t, dt); cl = cet_k(liq, t); }
@@ -377,7 +412,7 @@ fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_in
             let liq = u32(pcq(q, 0u)); let vap = u32(pcq(q, 1u));
             let ml = mass(liq, c); let mv = mass(vap, c);
             // température du LIQUIDE (son groupe)
-            let t = ptemp(liq, c); let pr = S[O_prel + c]; let p = pr + P.p0;
+            let t = ptemp(liq, c); let pr = S[O_prel + c]; let p = pr + p0();
             let al = alpha(liq, c); let av = alpha(vap, c);
             var aog = 0.0;
             for (var k = 0u; k < P.np; k++) { if (k != liq && k != vap && is_gas(k)) { aog += alpha(k, c); } }
@@ -436,9 +471,9 @@ fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_in
             if (ml > 1e-12 && al > 1e-3 && dm >= 0.0) {
                 let ps = psat_q(q, t);
                 if (S[O_clamped + c] > 0.5 && p <= 1.01 * ps) {
-                    let vv = cell_vol_at(c, ps - P.p0);
+                    let vv = cell_vol_at(c, ps - p0());
                     if (vv < 1.0) {
-                        let den = max(1.0 / rho_k(vap, ps - P.p0, t) - 1.0 / rho_k(liq, ps - P.p0, t), 1e-12);
+                        let den = max(1.0 / rho_k(vap, ps - p0(), t) - 1.0 / rho_k(liq, ps - p0(), t), 1e-12);
                         cavity = min((1.0 - vv) / den, ml - dm);
                         // même débit volumique maximal que la vaporisation (miroir du CPU)
                         cavity = min(cavity, rate_cap / den);
@@ -449,10 +484,10 @@ fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_in
             }
             if (dm != 0.0) {
                 let ps = psat_q(q, t);
-                let vv = cell_vol_at(c, ps - P.p0);
-                let denom = 1.0 / rho_k(vap, ps - P.p0, t) - 1.0 / rho_k(liq, ps - P.p0, t);
+                let vv = cell_vol_at(c, ps - p0());
+                let denom = 1.0 / rho_k(vap, ps - p0(), t) - 1.0 / rho_k(liq, ps - p0(), t);
                 let pe = max(p, ps);
-                let dv_unit = max(1.0 / rho_k(vap, pe - P.p0, t) - 1.0 / rho_k(liq, pe - P.p0, t), 1e-12);
+                let dv_unit = max(1.0 / rho_k(vap, pe - p0(), t) - 1.0 / rho_k(liq, pe - p0(), t), 1e-12);
                 if (dm > 0.0) {
                     let by_volume = P.pc_vol_lim / dv_unit;
                     let clo = max((1.0 - vv) / denom, 0.0);
@@ -522,7 +557,7 @@ fn k_surf_req(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     if (lc < 0) { return; }
     let l = u32(lc);
-    let p = S[O_prel + c] + P.p0;
+    let p = S[O_prel + c] + p0();
     let gl = group_k(liq); let gv = group_k(vap);
     let tg = tgrp(gv, c); let mv = mass(vap, c); let ml = mass(liq, l);
     let ev_rel = erel_k(vap, tg);
@@ -613,7 +648,7 @@ fn k_radiate(@builtin(global_invocation_id) g: vec3<u32>) {
     var touched = false;
     // chaque groupe gazeux contenant un émetteur rayonne à SA température (miroir de MultiphaseSim::radiate) ; boucles à borne
     // uniforme (P.np, appartenance par sélection) et sans « continue » (lavapipe)
-    let patm = (S[O_prel + c] + P.p0) / 101325.0;
+    let patm = (S[O_prel + c] + p0()) / 101325.0;
     for (var gq = 0u; gq < P.ng; gq++) {
         let t = tgrp(gq, c);
         var ngas = 0.0; var agas = 0.0; var has_rad = false; var kn = 0.0;

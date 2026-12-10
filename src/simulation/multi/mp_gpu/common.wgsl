@@ -1,7 +1,8 @@
 // ===== Solveur multiphasique GPU RÉSIDENT (f32) — miroir du solveur CPU f64 (multiphase.rs, mp_*.rs) =====
 // L'état reste sur le GPU d'un pas à l'autre. Conditionnement f32 :
 //   ε  = Σ_k m_k (e_k(T) − e_k(T0)) = Σ m (c_e τ + ½ s τ²), τ = T − T0, T0 = 298.15 K (énergie SENSIBLE relative, sans les décalages e0)
-//   prel = p − P0 (P0 = 101325 Pa)
+//   prel = p − p0() (p0() = D[D_PREF] : centre des pressions des mailles fluides pondérées par 1/ρ, fixé à l'envoi par
+//   reference_pressure et recentré à la fin de chaque pas accepté par k_pref_final)
 // Un transfert de masse dm de k vers j à énergie interne absolue constante donne Δε = dm (h0_k − h0_j), h0 = e(T0) absolue (table).
 // Les constantes O_* (décalages dans S), T_* (décalages dans T), NPMAX… sont générées par l'hôte et préfixées à ce fichier.
 
@@ -10,9 +11,9 @@ struct Params {
     ng: u32, npc: u32, nre: u32, nlev: u32,
     flags: u32, ambient: u32, ntp: u32, parity: u32,
     bc_l: u32, bc_r: u32, bc_b: u32, bc_t: u32,
-    dx: f32, gx: f32, gy: f32, p0: f32,
+    dx: f32, gx: f32, gy: f32, p0_upload: f32,   // p_ref de l'envoi (information : la référence courante est p0())
     t0: f32, t_amb: f32, cfl: f32, dt_max: f32,
-    pb_l: f32, pb_r: f32, pb_b: f32, pb_t: f32,
+    pb_l: f32, pb_r: f32, pb_b: f32, pb_t: f32,   // pression ABSOLUE des bords ouverts, arrondie en f32 (reste : pblo_* ; pb_rel)
     cap_safety: f32, speed_limit: f32, nuc_dT: f32, nuc_alpha: f32,
     nuclei: f32, boil_dT: f32, pc_tau: f32, pc_vol_lim: f32,
     heat_tau: f32, heat_pmax: f32, flame_res: f32, chem_vol_lim: f32,
@@ -26,6 +27,7 @@ struct Params {
     drho_l: f32, drho_r: f32, drho_b: f32, drho_t: f32,   // sa compressibilité dρ/dp (colonne d'ambiant compressible)
     ns_l: u32, ns_r: u32, ns_b: u32, ns_t: u32,   // paroi adhérente (non-glissement) de chaque côté (1), sinon glissement libre (0)
     uw_l: f32, uw_r: f32, uw_b: f32, uw_t: f32,   // sa vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut)
+    pblo_l: f32, pblo_r: f32, pblo_b: f32, pblo_t: f32,   // reste de la pression des bords ouverts : p − pb_* (pb_rel)
 };
 // drapeaux (Params.flags)
 const F_ST: u32 = 1u;        // tension de surface
@@ -44,6 +46,7 @@ const F_IMPVISC: u32 = 4096u; // viscosité implicite au-delà de la borne expli
 const F_FRIC: u32 = 8192u;   // frottement des grains (friction.wgsl)
 const F_PERC: u32 = 16384u;  // percolation : lits de grains perméables (deux pressions), grilles (percolation.wgsl)
 const F_FUS: u32 = 32768u;   // gel / fusion actifs (paires de fusion, changement de phase coché)
+const F_IGRAV: u32 = 65536u; // pesanteur aux interfaces liquide–gaz (pesanteur non nulle et au moins un liquide ; AUDIT.md N3)
 
 // paramètres par lancement (décalage dynamique, groupe 1)
 struct Disp { a: u32, b: u32, c: u32, d: u32 };
@@ -52,6 +55,10 @@ struct Disp { a: u32, b: u32, c: u32, d: u32 };
 @group(0) @binding(1) var<storage, read_write> S: array<f32>;
 @group(0) @binding(2) var<storage, read> T: array<f32>;
 @group(0) @binding(3) var<storage, read_write> D: array<f32>;   // scalaires dynamiques (dt, réductions, drapeaux)
+// pression de référence courante de prel = p − p0() (D_PREF)
+fn p0() -> f32 { return D[D_PREF]; }
+// pression relative d'un bord ouvert de pression absolue hi + lo (hi − p0() exacte entre f32 voisins : lemme de Sterbenz)
+fn pb_rel(hi: f32, lo: f32) -> f32 { return (hi - p0()) + lo; }
 @group(0) @binding(4) var<storage, read_write> R: array<u32>;   // image RGBA
 @group(1) @binding(0) var<uniform> Q: Disp;
 
@@ -96,6 +103,21 @@ fn wall_node(i: u32, j: u32) -> vec2<f32> {
     if (k == 0.0 || S[O_ss_on + a] < 0.5 || S[O_ss_on + d] < 0.5) { return vec2<f32>(0.0, 0.0); }
     let o = select(O_ss_y, O_ss_x, k < 2.5);
     return vec2<f32>(k, 0.5 * (S[o + a] + S[o + d]));
+}
+// nœud (i, j) d'un bord OUVERT, coins exclus (miroir de open_node_cells) : (maille a, maille b le long du bord, 1 bord gauche ou
+// droit, 2 bas ou haut) ; z = 0 ailleurs
+fn open_node(i: u32, j: u32) -> vec3<u32> {
+    let nx = P.nx; let ny = P.ny;
+    let xs = i == 0u || i == nx; let ys = j == 0u || j == ny;
+    if (xs == ys) { return vec3<u32>(0u, 0u, 0u); }
+    if (xs) {
+        if (select(P.bc_l, P.bc_r, i == nx) == 0u) { return vec3<u32>(0u, 0u, 0u); }
+        let ci = select(0u, nx - 1u, i == nx);
+        return vec3<u32>(cidx(ci, j - 1u), cidx(ci, j), 1u);
+    }
+    if (select(P.bc_b, P.bc_t, j == ny) == 0u) { return vec3<u32>(0u, 0u, 0u); }
+    let cj = select(0u, ny - 1u, j == ny);
+    return vec3<u32>(cidx(i - 1u, cj), cidx(i, cj), 2u);
 }
 // coin saillant d'un solide adhérent au nœud (i, j) (miroir de corner_node) : place de sa maille solide + 1 (1 SO, 2 SE, 3 NO, 4 NE),
 // 0 sinon — une seule maille solide, à surface adhérente, les trois autres ni solides ni grilles
@@ -166,15 +188,15 @@ fn log1p_(x: f32) -> f32 {
 }
 // masse volumique de la phase k à (pression relative pr, T)
 fn rho_k(k: u32, pr: f32, t: f32) -> f32 {
-    if (is_gas(k)) { return max(pr + P.p0, 1.0) / (ph(k, 4u) * max(t, 1.0)); }
+    if (is_gas(k)) { return max(pr + p0(), 1.0) / (ph(k, 4u) * max(t, 1.0)); }
     let pt0 = ph(k, 31u);            // p0 de l'équation de Tait (absolu)
     let b = ph(k, 4u);
-    let x = max((pr + P.p0 - pt0) / (pt0 + b), -0.99);
+    let x = max((pr + p0() - pt0) / (pt0 + b), -0.99);
     return liq_rho_p0(k, t) * exp(log1p_(x) / ph(k, 5u));
 }
 fn kappa_k(k: u32, pr: f32) -> f32 {
-    if (is_gas(k)) { return 1.0 / max(pr + P.p0, 1.0); }
-    return 1.0 / (ph(k, 5u) * max(pr + P.p0 + ph(k, 4u), 1.0));
+    if (is_gas(k)) { return 1.0 / max(pr + p0(), 1.0); }
+    return 1.0 / (ph(k, 5u) * max(pr + p0() + ph(k, 4u), 1.0));
 }
 fn beta_k(k: u32, t: f32) -> f32 {
     if (is_gas(k)) { return 1.0 / max(t, 1.0); }
@@ -455,7 +477,8 @@ const D_MAXPCG_N: u32 = 28u;   // max d'itérations PCG d'une résolution sur le
 const D_NEWTON_MAX: u32 = 29u; // itérations de Newton sur le pas
 const D_REDO: u32 = 30u;       // budget de sous-pas insuffisant : le pas doit être refait (l'hôte augmente le budget)
 const D_NSUB_S_MAX: u32 = 31u; // sous-pas de diffusion des espèces nécessaires (max sur les groupes)
-const D_SCALE: u32 = 32u;      // 32..47 : échelles du rendu
+const D_SCALE: u32 = 32u;      // 32..38 : échelles du rendu (7)
+const D_PREF: u32 = 39u;       // pression de référence p_ref de prel, absolue (envoi ; recentrée par k_pref_final)
 const D_PCG_UNCONV: u32 = 48u; // un gradient conjugué s'est arrêté sur le budget d'itérations
 const D_WMAX: u32 = 49u;       // senseur de flamme : dégagement de chaleur max
 // série de pas soumise d'un bloc (step_batch) : cumuls et maxima sur la série (remis à zéro par l'hôte au début)
@@ -478,4 +501,7 @@ const D_FR_UNCONV: u32 = 65u;
 const D_DTBURN: u32 = 66u;   // borne du pas des poudres (k_burn_dt ; 0 ou 3e38 : aucune)
 const D_NEWTON_DP: u32 = 67u; // |δp| max de l'itération de Newton (rapporté au bruit d'arrondi, k_newton_dp)
 const D_SK_MOVED: u32 = 68u;  // la pression de contact des lits perméables a bougé (k_sk_final) : encore une itération
-const D_LEN: u32 = 72u;
+const D_PSHIFT: u32 = 69u;    // recentrage de la pression relative (écrit par l'hôte avant k_shift_p, recenter_pressure)
+const D_PBIN: u32 = 72u;      // pressions relatives extrêmes par classe de masse volumique : min (NPB), puis max (NPB) ; k_pref_final
+const NPB: u32 = 8u;          // classes de masse volumique de la référence de pression (facteur 4 par classe, rho_bin)
+const D_LEN: u32 = 88u;

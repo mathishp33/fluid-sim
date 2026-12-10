@@ -445,13 +445,14 @@ impl MultiphaseSim {
         // début du pas
         let cv = self.check_valve_faces(&mut fx.pf_u, &mut fx.pf_v);
         if let Some((cu, cvv)) = &cv {
+            let psi = self.interface_potential_offsets();
             for (f, &d) in cu.iter().enumerate() {
-                if d != 0.0 && !self.check_valve_open(false, f, d) {
+                if d != 0.0 && !self.check_valve_open(false, f, d, psi.as_deref()) {
                     fx.pf_u[f] = 0.0;
                 }
             }
             for (f, &d) in cvv.iter().enumerate() {
-                if d != 0.0 && !self.check_valve_open(true, f, d) {
+                if d != 0.0 && !self.check_valve_open(true, f, d, psi.as_deref()) {
                     fx.pf_v[f] = 0.0;
                 }
             }
@@ -526,8 +527,11 @@ impl MultiphaseSim {
     }
 
     /// La face de clapet d'indice f (face de v si `vert`, de u sinon), de descripteur d = σ (1 + seuil), est-elle ouverte au début du
-    /// pas ? La poussée vers l'aval est Δ = σ (p_a − p_b + ρ g dx), a la maille de gauche (du bas), b l'autre, ρ la moyenne des deux :
-    /// le poids du fluide déduit, un clapet vertical fermé ne s'ouvre pas sous la seule pression hydrostatique.
+    /// pas ? La poussée vers l'aval est Δ = σ (p_a − p_b + ρ g dx + (φ_f − φ̃_f)(ρ_b − ρ_a)), a la maille de gauche (du bas), b
+    /// l'autre, ρ la moyenne des deux, (φ_f − φ̃_f) l'écart de potentiel de pesanteur entre la face et une interface liquide–gaz voisine
+    /// (`interface_potential_gap` des décalages `psi`, AUDIT.md N3) : la force de face du pas, multipliée par dx. Le poids du fluide
+    /// déduit, un clapet vertical fermé ne s'ouvre pas sous la seule pression hydrostatique, y compris sous une surface libre qui coupe
+    /// la maille au-dessus (sans le terme d'interface, ā (1 − ā) ρ g dx vers le haut : 24 Pa pour ā = ½, dx = 1 cm).
     ///  * Fermée (le fluide ne la traverse pas dans le sens permis) : elle s'ouvre si Δ dépasse le seuil.
     ///  * Ouverte : elle le reste, sauf si une contre-pression nette, Δ < −10⁻³ p, inverserait l'écoulement pendant le pas,
     ///    w + dt Δ / (ρ dx) < 0 (w la vitesse vers l'aval, dt celui du pas précédent). Fermée ainsi AVANT la projection, qui sinon
@@ -535,7 +539,7 @@ impl MultiphaseSim {
     ///    d'air (détente prévue par la projection, jamais compensée). Le seuil de bruit évite de fermer derrière une pompe, où
     ///    quelques Pa de bruit acoustique suffisaient à « inverser » un écoulement lent (la projection, implicite, tranche alors).
     /// Miroir GPU : k_check_valves (special.wgsl).
-    pub(crate) fn check_valve_open(&self, vert: bool, f: usize, d: f64) -> bool {
+    pub(crate) fn check_valve_open(&self, vert: bool, f: usize, d: f64, psi: Option<&[f64]>) -> bool {
         let nx = self.nx;
         let (vel, a, b, g) = if vert {
             let (i, j) = (f % nx, f / nx);
@@ -546,7 +550,8 @@ impl MultiphaseSim {
         };
         let s = d.signum();
         let rho = 0.5 * (self.rho_mix[a] + self.rho_mix[b]);
-        let drive = s * (self.p[a] - self.p[b] + rho * g * self.dx);
+        let gap = psi.map_or(0.0, |psi| Self::interface_potential_gap(psi, a, b, 0.5 * g * self.dx));
+        let drive = s * (self.p[a] - self.p[b] + rho * g * self.dx + gap * (self.rho_mix[b] - self.rho_mix[a]));
         let w = s * vel;
         if w > 0.0 {
             let noise = CV_NOISE * 0.5 * (self.p[a] + self.p[b]).abs();

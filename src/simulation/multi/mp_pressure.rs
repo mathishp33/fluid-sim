@@ -41,21 +41,33 @@ struct Stencil {
     an: Vec<f64>,
 }
 
+/// itérations de Newton de la projection, au plus (CPU ; le GPU refait le pas avec ce budget quand le sien n'a pas suffi)
+pub(crate) const NEWTON_MAX: usize = 4;
+
 impl MultiphaseSim {
     /// Volume V et κ_eff d'une cellule à la pression p, le groupe g étant à la température t[g], avec le couplage thermique `chi`
-    /// des groupes pendant le pas (`thermal_coupling`). `gam[g]` reçoit dT_g/dp et `wpw[g]` ∝ C_g·dT_g/dp, la part du groupe dans
+    /// des groupes pendant le pas (`thermal_coupling`). `gam[g]` reçoit dT_g/dp et `wpw[g]` = C_g·dT_g/dp, la part du groupe dans
     /// le travail de pression (même modèle, sinon la fin du pas contredit la fermeture). χ = 0 : chaque groupe se comprime
-    /// adiabatiquement pour son compte (une bulle d'air dans de l'huile chaude a κ = V/(γp)) ; χ = 1 : température commune
-    /// (κ_eff = Σκ_T − T(ΣVβ)²/Σm c_p, modèle à une température : une bulle de vapeur dans l'eau se comprime presque isotherme).
+    /// adiabatiquement pour son compte (une bulle d'air dans de l'huile chaude a κ = V/(γp)) ; χ = 1 : température commune (une bulle
+    /// de vapeur dans l'eau se comprime presque isotherme).
+    ///
+    /// Réponse adiabatique réversible COHÉRENTE avec le modèle d'énergie e = e(T) (AUDIT.md C5) : C dT = −p dV avec
+    /// dV = −κ_T V dp + β V dT, d'où dT/dp = p ΣVκ_T / (C + p ΣVβ), C = Σ m de/dT, et κ_eff = ΣVκ_T − ΣVβ·dT/dp. Gaz parfait :
+    /// dT/dp = V/(m c_p), κ_eff = V/(γp), la forme isentropique exacte. Liquide de Tait : dT/dp = p κ_T/(ρ c) (≈ 1e-11 K/Pa pour
+    /// l'eau), κ_eff ≈ κ_T. La forme thermodynamique κ_T − Tβ²/(ρ c_p) qu'on prenait avant supposait l'échauffement isentropique
+    /// Tβ/(ρ c_p) (0.015 K/MPa pour l'eau) que e(T) ne produit pas : l'écart de volume (0.7 % de κ) revenait chaque pas dans err0.
+    /// Elle comptait de plus deux fois la correction adiabatique : les coefficients de Tait (B, n) de l'eau sont ajustés sur la
+    /// vitesse du son, 1/(ρκ_T) = (1482 m/s)², déjà adiabatique. Liquide en sortie : c = 1482 m/s au lieu de 1487.
     pub(crate) fn cell_closure_g(&self, c: usize, p: f64, t: &[f64], chi: f64, gam: &mut [f64], wpw: &mut [f64]) -> (f64, f64) {
         let ng = self.groups.len();
+        let pw = p.max(1.0);
         let (mut v, mut kt_all) = (0.0, 0.0);
-        let (mut own, mut vb_all, mut mcp_all, mut mcpt) = (0.0, 0.0, 0.0, 0.0);
-        let mut vbg = [0.0f64; super::phases::MAX_PHASES];
-        let mut mcpg = [0.0f64; super::phases::MAX_PHASES];
+        let (mut own, mut vb_all, mut mc_all) = (0.0, 0.0, 0.0);
+        let mut mcg = [0.0f64; super::phases::MAX_PHASES];
+        let mut gog = [0.0f64; super::phases::MAX_PHASES];
         for (g, members) in self.groups.iter().enumerate() {
             let tg = t[g];
-            let (mut vb, mut mcp) = (0.0, 0.0);
+            let (mut vb, mut kv, mut mc) = (0.0, 0.0, 0.0);
             for &k in members {
                 let m = self.mass[k][c];
                 if m <= 0.0 {
@@ -64,27 +76,25 @@ impl MultiphaseSim {
                 let ph = &self.reg.phases[k];
                 let vk = m / ph.rho(p, tg);
                 v += vk;
-                kt_all += vk * ph.kappa_t(p, tg);
+                kv += vk * ph.kappa_t(p, tg);
                 vb += vk * ph.beta(p, tg);
-                mcp += m * ph.cp;
+                mc += m * ph.c_e_at(tg).max(1.0);
             }
-            vbg[g] = vb;
-            mcpg[g] = mcp;
-            if mcp > 0.0 {
-                own += tg * vb * vb / mcp;
-            }
+            // (β < 0 : eau sous 4 °C ; p|Vβ| ≪ C en pratique, le plancher ne sert qu'à garder un dénominateur positif)
+            let go = if mc > 0.0 { pw * kv / (mc + pw * vb).max(0.5 * mc) } else { 0.0 };
+            mcg[g] = mc;
+            gog[g] = go;
+            own += vb * go;
+            kt_all += kv;
             vb_all += vb;
-            mcp_all += mcp;
-            mcpt += mcp * tg;
+            mc_all += mc;
         }
         let chi = chi.clamp(0.0, 1.0);
-        let tm = if mcp_all > 0.0 { mcpt / mcp_all } else { 0.0 };
-        let gm = if mcp_all > 0.0 { tm * vb_all / mcp_all } else { 0.0 };
+        let gm = if mc_all > 0.0 { pw * kt_all / (mc_all + pw * vb_all).max(0.5 * mc_all) } else { 0.0 };
         let mix = gm * vb_all;
         for g in 0..ng {
-            let go = if mcpg[g] > 0.0 { t[g] * vbg[g] / mcpg[g] } else { 0.0 };
-            gam[g] = chi * gm + (1.0 - chi) * go;
-            wpw[g] = (mcpg[g] * gam[g]).max(0.0);
+            gam[g] = chi * gm + (1.0 - chi) * gog[g];
+            wpw[g] = (mcg[g] * gam[g]).max(0.0);
         }
         // corps rigides : volume incompressible ajouté à la fermeture (voir `cell_volume`)
         let v = if self.has_bodies() { v + self.body_volume(c) } else { v };
@@ -357,30 +367,54 @@ impl MultiphaseSim {
         s
     }
 
-    /// Résout (A + L) x = b, L : terme de rang faible des corps libres (`BodyLowRank`, absent sans eux). Retourne le nombre
-    /// d'itérations.
-    fn pcg(&self, st: &Stencil, b: &[f64], x: &mut [f64], extra: Option<&BodyLowRank>) -> usize {
+    /// Résout (A + L) x = b, L : terme de rang faible des corps libres (`BodyLowRank`, absent sans eux), jusqu'à
+    /// ‖r‖ ≤ max(`pressure_tol` ‖b‖, `abs_tol`). `mg` : hiérarchie multigrille gardée d'un appel à l'autre (itérations de Newton).
+    /// Retourne le nombre d'itérations.
+    fn pcg(
+        &self, st: &Stencil, b: &[f64], x: &mut [f64], extra: Option<&BodyLowRank>, abs_tol: f64, mg: &mut Option<super::mp_mg::Multigrid>,
+    ) -> usize {
         if self.multigrid {
-            self.pcg_mg(st, b, x, None, extra)
+            self.pcg_mg(st, b, x, None, extra, abs_tol, Some(mg))
         } else {
-            self.pcg_ic0(st, b, x, extra)
+            self.pcg_ic0(st, b, x, extra, abs_tol)
         }
     }
 
     /// Gradient conjugué préconditionné par multigrille (vecteurs et opérateur parallèles). `mask` : lignes actives (les autres sont
-    /// des lignes identité) ; défaut : cellules ni solides ni épinglées. `extra` : terme des corps libres ajouté à l'opérateur (le
-    /// préconditionneur l'ignore : de rang 3 par corps, il coûte au plus quelques itérations).
-    fn pcg_mg(&self, st: &Stencil, b: &[f64], x: &mut [f64], mask: Option<&[bool]>, extra: Option<&BodyLowRank>) -> usize {
+    /// des lignes identité) ; défaut : cellules ni solides, ni épinglées, ni couvertes par un corps (`body_trace`) sans couplage.
+    /// `extra` : terme des corps libres ajouté à l'opérateur (le préconditionneur l'ignore : de rang 3 par corps, il coûte au plus
+    /// quelques itérations). `cache` : hiérarchie d'un appel précédent, gardée si seule la diagonale a changé (AUDIT.md C2 : la
+    /// construction, ~1 V-cycle, pesait ~15 % d'une résolution de ~5 itérations), reconstruite sinon.
+    #[allow(clippy::too_many_arguments)]
+    fn pcg_mg(
+        &self, st: &Stencil, b: &[f64], x: &mut [f64], mask: Option<&[bool]>, extra: Option<&BodyLowRank>, abs_tol: f64,
+        cache: Option<&mut Option<super::mp_mg::Multigrid>>,
+    ) -> usize {
         use super::mp_mg::{Level, Multigrid};
         use super::mp_par::{collect, dot, for_ranges, MIN_LIGHT};
         use super::multiphase::SyncPtr;
         let n = b.len();
+        // maille couverte par un corps : ligne identité dont les faces sont fermées (`opening` nulle), donc découplée — sauf une
+        // conductance de Darcy. Laissée active, elle portait sa diagonale 1 dans l'agrégat grossier, cent fois les couplages
+        // dt/(ρ dx²) ≈ 1e-2 de l'eau : la correction grossière y était étouffée (AUDIT.md C3). Exclue seulement si ses quatre
+        // couplages sont nuls : une ligne inactive reliée à une active rendrait le V-cycle non symétrique
+        let nx = self.nx;
+        let decoupled = |c: usize| {
+            let (i, j) = (c % nx, c / nx);
+            st.ae[c] == 0.0 && st.an[c] == 0.0 && (i == 0 || st.ae[c - 1] == 0.0) && (j == 0 || st.an[c - nx] == 0.0)
+        };
         let active: Vec<bool> = match mask {
             Some(m) => m.to_vec(),
-            None => collect(n, MIN_LIGHT, |c| !(self.is_solid(c) || self.pinned(c))),
+            None => collect(n, MIN_LIGHT, |c| !(self.is_solid(c) || self.pinned(c) || (self.body_trace(c) && decoupled(c)))),
         };
-        let fine = Level { nx: self.nx, ny: self.ny, diag: st.diag.clone(), ae: st.ae.clone(), an: st.an.clone(), active };
-        let mut mg = Multigrid::new(fine);
+        let mut local = None;
+        let slot = cache.unwrap_or(&mut local);
+        if slot.as_ref().is_some_and(|m| m.same_links(&st.ae, &st.an, &active)) {
+            slot.as_mut().unwrap().update_diag(&st.diag);
+        } else {
+            *slot = Some(Multigrid::new(Level { nx: self.nx, ny: self.ny, diag: st.diag.clone(), ae: st.ae.clone(), an: st.an.clone(), active }));
+        }
+        let mg = slot.as_mut().unwrap();
         let mut r = vec![0.0; n];
         let mut ax = vec![0.0; n];
         mg.levels[0].apply(x, &mut ax);
@@ -395,7 +429,7 @@ impl MultiphaseSim {
         let mut rz = dot(&r, &z);
         let mut it = 0;
         while it < self.pressure_max_iter {
-            if dot(&r, &r).sqrt() <= self.pressure_tol * bn {
+            if dot(&r, &r).sqrt() <= (self.pressure_tol * bn).max(abs_tol) {
                 break;
             }
             mg.levels[0].apply(&pdir, &mut ax);
@@ -440,7 +474,7 @@ impl MultiphaseSim {
     }
 
     /// Gradient conjugué préconditionné par Cholesky incomplet IC(0) (historique, séquentiel).
-    fn pcg_ic0(&self, st: &Stencil, b: &[f64], x: &mut [f64], extra: Option<&BodyLowRank>) -> usize {
+    fn pcg_ic0(&self, st: &Stencil, b: &[f64], x: &mut [f64], extra: Option<&BodyLowRank>, abs_tol: f64) -> usize {
         let nx = self.nx;
         let n = b.len();
         let mut l = vec![1.0; n];
@@ -514,7 +548,7 @@ impl MultiphaseSim {
         let mut it = 0;
         while it < self.pressure_max_iter {
             let rn = r.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if rn <= self.pressure_tol * bn {
+            if rn <= (self.pressure_tol * bn).max(abs_tol) {
                 break;
             }
             apply(&pdir, &mut ax);
@@ -651,7 +685,7 @@ impl MultiphaseSim {
             }
         }
         let mut x = vec![0.0; n];
-        let it = if self.multigrid { self.pcg_mg(&st, &b, &mut x, Some(skel), None) } else { self.pcg_ic0(&st, &b, &mut x, None) };
+        let it = if self.multigrid { self.pcg_mg(&st, &b, &mut x, Some(skel), None, 0.0, None) } else { self.pcg_ic0(&st, &b, &mut x, None, 0.0) };
         (x, it)
     }
 
@@ -761,7 +795,10 @@ impl MultiphaseSim {
         } else {
             None
         };
-        for _newton in 0..4 {
+        // ‖b‖ de la première résolution (Newton inexact, ci-dessous) ; hiérarchie multigrille gardée d'une itération à l'autre
+        let mut first_bn: Option<f64> = None;
+        let mut mg_cache = None;
+        for _newton in 0..NEWTON_MAX {
             newton += 1;
             let mut vol = vec![1.0; n];
             {
@@ -847,7 +884,14 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
                 }
             }
             let mut dp = vec![0.0; n];
-            total_it += self.pcg(&st, &b, &mut dp, lowrank.as_ref());
+            // Newton inexact (AUDIT.md C1) : une résolution ne descend pas sous le résidu absolu visé par la première du pas,
+            // `pressure_tol` ‖b₁‖. Relative à son seul ‖b‖, la résolution de confirmation (second membre 1e3 à 1e6 fois plus petit)
+            // coûtait autant d'itérations que la première pour une précision que celle-ci n'avait pas. Critère de Newton inchangé ;
+            // gradient conjugué −22 à −38 % (barrage 19,0 → 11,7 itérations par pas), résidu final du même ordre
+            let bn = b.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let abs_tol = first_bn.map_or(0.0, |b1| self.pressure_tol * b1);
+            first_bn.get_or_insert(bn);
+            total_it += self.pcg(&st, &b, &mut dp, lowrank.as_ref(), abs_tol, &mut mg_cache);
             let dmax = {
                 let (pkp, clp) = (SyncPtr(pk.as_mut_ptr()), SyncPtr(clamped.as_mut_ptr()));
                 let (tkv, kap, dpr, fl, ps) = (&tkv, &kappa, &dp, &floor, &p_start);

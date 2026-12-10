@@ -70,7 +70,7 @@ impl StepProfile {
     }
 }
 
-struct Snapshot {
+pub(crate) struct Snapshot {
     mass: Vec<Vec<f64>>, alpha: Vec<Vec<f64>>, e: Vec<f64>, temp: Vec<f64>, p: Vec<f64>, u: Vec<f64>, v: Vec<f64>,
     q_u: Vec<f64>, q_v: Vec<f64>, sigma: Vec<f64>, skel: Vec<bool>,
     eg: Vec<Vec<f64>>, tg: Vec<Vec<f64>>,
@@ -82,7 +82,7 @@ struct Snapshot {
     dt_phase: f64, pressure_clamped: Vec<bool>,
     /// relevés du dernier pas (itérations, chaleur du frottement des grains, volume du changement de phase) : un pas refusé ne les
     /// laisse pas derrière lui (`a_refused_step_leaves_the_state_exactly_as_it_was`)
-    last_newton_iters: usize, last_friction_iters: usize, friction_heat: f64, pc_dvol: Vec<Vec<f64>>,
+    last_newton_iters: usize, last_friction_iters: usize, friction_heat: f64, viscous_heat: f64, pc_dvol: Vec<Vec<f64>>,
     /// corps rigides (vide sans corps ; leurs fractions et faces se recalculent depuis leur position) et ressorts de leurs contacts
     bodies: Vec<super::mp_bodies::RigidBody>,
     contact_springs: Vec<super::mp_contacts::ContactSpring>,
@@ -94,6 +94,7 @@ struct Snapshot {
     body_force_visc: Vec<[f64; 3]>,
     body_contact: Vec<[f64; 3]>,
     body_applied: Vec<[f64; 3]>,
+    diag: super::multiphase::NumDiag,
 }
 
 impl MultiphaseSim {
@@ -144,10 +145,11 @@ impl MultiphaseSim {
             }
             rmin = rmin.min(self.rho_mix[c]);
             rmax = rmax.max(self.rho_mix[c]);
-            // (viscosité implicite : la part au-delà de la borne explicite est résolue par `apply_implicit_viscosity`, pas de borne)
-            if self.mu_cell[c] > 0.0 && !(self.viscous && self.implicit_viscosity) {
-                dt = dt.min(0.2 * self.rho_mix[c] * dx * dx / self.mu_cell[c]);
-            }
+        }
+        // viscosité entièrement explicite : borne de stabilité du tenseur complet (AUDIT.md B4). Viscosité implicite : la part au-delà
+        // de cette borne est résolue par `apply_implicit_viscosity`, pas de borne
+        if self.viscous && !self.implicit_viscosity {
+            dt = dt.min(self.explicit_viscous_dt());
         }
         // corps en mouvement (mp_bodies.rs) : la viscosité implicite ne voit pas leur vitesse ; autour d'eux le pas reste sous la borne
         // explicite, la viscosité y est entièrement explicite, calculée sur la vitesse du mélange fluide + corps (sans cela, un disque
@@ -249,13 +251,44 @@ impl MultiphaseSim {
             time: self.time, last_dt: self.last_dt, last_pressure_iters: self.last_pressure_iters, step_count: self.step_count,
             dt_phase: self.dt_phase, pressure_clamped: self.pressure_clamped.clone(),
             last_newton_iters: self.last_newton_iters, last_friction_iters: self.last_friction_iters, friction_heat: self.friction_heat,
-            pc_dvol: self.pc_dvol.clone(),
+            viscous_heat: self.viscous_heat, pc_dvol: self.pc_dvol.clone(), diag: self.diag,
             bodies: self.bodies.clone(),
             contact_springs: self.contact_springs.clone(),
             mechanisms: self.mechanisms.clone(),
             body_force: self.body_force.clone(), body_force_visc: self.body_force_visc.clone(),
             body_contact: self.body_contact.clone(), body_applied: self.body_applied.clone(),
         }
+    }
+
+    /// Même instantané que `snapshot`, copié dans les tampons d'un instantané précédent (`clone_from` : sans réallocation ; AUDIT.md
+    /// P6). La déstructuration complète fait refuser la compilation si un champ de `Snapshot` n'y est pas copié.
+    fn capture(&self, s: &mut Snapshot) {
+        let Snapshot {
+            mass, alpha, e, temp, p, u, v, q_u, q_v, sigma, skel, eg, tg, rho_mix, mu_cell, k_cell, boundary_flux, transferred, frozen,
+            fusion_front, energy_input, tp_mix, flame_factor, heat_release, chem_heat, radiated, reacted, dt_chem, mfx, mfy, m_tot_old,
+            flux_acc, time, last_dt, last_pressure_iters, step_count, dt_phase, pressure_clamped, last_newton_iters, last_friction_iters,
+            friction_heat, viscous_heat, pc_dvol, bodies, contact_springs, mechanisms, body_force, body_force_visc, body_contact,
+            body_applied, diag,
+        } = s;
+        mass.clone_from(&self.mass); alpha.clone_from(&self.alpha); e.clone_from(&self.e); temp.clone_from(&self.temp); p.clone_from(&self.p);
+        u.clone_from(&self.u); v.clone_from(&self.v); q_u.clone_from(&self.q_u); q_v.clone_from(&self.q_v); sigma.clone_from(&self.sigma);
+        skel.clone_from(&self.skel); eg.clone_from(&self.eg); tg.clone_from(&self.tg);
+        rho_mix.clone_from(&self.rho_mix); mu_cell.clone_from(&self.mu_cell); k_cell.clone_from(&self.k_cell);
+        boundary_flux.clone_from(&self.boundary_flux); transferred.clone_from(&self.transferred); frozen.clone_from(&self.frozen);
+        fusion_front.clone_from(&self.fusion_front);
+        *energy_input = self.energy_input; tp_mix.clone_from(&self.tp_mix);
+        flame_factor.clone_from(&self.flame_factor); heat_release.clone_from(&self.heat_release); *chem_heat = self.chem_heat;
+        *radiated = self.radiated; reacted.clone_from(&self.reacted); *dt_chem = self.dt_chem;
+        mfx.clone_from(&self.mfx); mfy.clone_from(&self.mfy); m_tot_old.clone_from(&self.m_tot_old); flux_acc.clone_from(&self.flux_acc);
+        *time = self.time; *last_dt = self.last_dt; *last_pressure_iters = self.last_pressure_iters; *step_count = self.step_count;
+        *dt_phase = self.dt_phase; pressure_clamped.clone_from(&self.pressure_clamped);
+        *last_newton_iters = self.last_newton_iters; *last_friction_iters = self.last_friction_iters; *friction_heat = self.friction_heat;
+        *viscous_heat = self.viscous_heat; pc_dvol.clone_from(&self.pc_dvol); *diag = self.diag;
+        bodies.clone_from(&self.bodies);
+        contact_springs.clone_from(&self.contact_springs);
+        mechanisms.clone_from(&self.mechanisms);
+        body_force.clone_from(&self.body_force); body_force_visc.clone_from(&self.body_force_visc);
+        body_contact.clone_from(&self.body_contact); body_applied.clone_from(&self.body_applied);
     }
 
     fn restore(&mut self, s: &Snapshot) {
@@ -272,7 +305,12 @@ impl MultiphaseSim {
         self.time = s.time; self.last_dt = s.last_dt; self.last_pressure_iters = s.last_pressure_iters; self.step_count = s.step_count;
         self.dt_phase = s.dt_phase; self.pressure_clamped.clone_from(&s.pressure_clamped);
         self.last_newton_iters = s.last_newton_iters; self.last_friction_iters = s.last_friction_iters; self.friction_heat = s.friction_heat;
+        self.viscous_heat = s.viscous_heat;
         self.pc_dvol.clone_from(&s.pc_dvol);
+        // compteurs des garde-fous : ceux du pas annulé sont oubliés avec lui, pas les retours arrière (comptés après `restore`)
+        let (rs, rc) = (self.diag.rollback_state, self.diag.rollback_courant);
+        self.diag = s.diag;
+        (self.diag.rollback_state, self.diag.rollback_courant) = (rs, rc);
         if self.has_bodies() || !s.bodies.is_empty() {
             // fractions et faces : fonction exacte de la position des corps
             self.bodies.clone_from(&s.bodies);
@@ -299,15 +337,32 @@ impl MultiphaseSim {
         if self.diverged {
             return 0.0;
         }
-        let snap = self.snapshot();
+        // instantané dans les tampons du pas précédent (copie de l'état, sans allocation ni défauts de page : AUDIT.md P6)
+        let snap = match self.snap_buf.take() {
+            Some(mut s) => {
+                self.capture(&mut s);
+                s
+            }
+            None => Box::new(self.snapshot()),
+        };
+        let dt = self.step_guarded_from(&snap);
+        self.snap_buf = Some(snap);
+        dt
+    }
+
+    /// `step_guarded` depuis l'instantané `snap` de l'état courant
+    fn step_guarded_from(&mut self, snap: &Snapshot) -> f64 {
         let dt_max0 = self.dt_max;
         let dt = self.step_pc();
-        if self.state_is_sane() && self.courant_ok(dt) {
+        let sane = self.state_is_sane();
+        if sane && self.courant_ok(dt) {
             if dt < DT_COLLAPSE && dt < 0.5 * dt_max0 {
                 self.diverged = true;
             }
             return dt;
         }
+        // cause du retour arrière, comptée (AUDIT.md C4) : état invalide, ou seulement un nombre de Courant trop grand
+        let mut bad_state = !sane;
         let mut dt_try = dt;
         for _ in 0..5 {
             self.restore(&snap);
@@ -315,8 +370,15 @@ impl MultiphaseSim {
             self.dt_max = dt_max0.min(dt_try);
             self.closure_relax_scale *= 0.25;
             self.rollbacks += 1;
+            if bad_state {
+                self.diag.rollback_state += 1;
+            } else {
+                self.diag.rollback_courant += 1;
+            }
             let dt = self.step_pc();
-            if self.state_is_sane() && self.courant_ok(dt) {
+            let sane = self.state_is_sane();
+            bad_state = !sane;
+            if sane && self.courant_ok(dt) {
                 self.dt_max = dt_max0;
                 self.closure_relax_scale = 1.0;
                 if self.last_dt < DT_COLLAPSE && self.last_dt < 0.5 * dt_max0 {
@@ -374,14 +436,16 @@ impl MultiphaseSim {
             clk = now;
         };
         let mut prof = std::mem::take(&mut self.profile);
-        self.refresh();
+        // (μ et k ne sont recalculées qu'avant leurs lecteurs, au bit près les mêmes valeurs : μ pour les forces, le pas de temps et
+        // les couplages des corps, k pour la conduction ; toutes deux à la fin du pas — AUDIT.md P2)
+        self.refresh_props(true, false);
         lap(&mut prof, P_REFRESH);
         // cellules spéciales / entrées : faces à vitesse imposée, cellules épinglées remises à leur composition cible
         self.prepare_special();
         if self.has_extras() {
             self.apply_prescribed_faces();
             self.pin_reset();
-            self.refresh();
+            self.refresh_props(true, false);
         }
         let dt = self.dt_force.unwrap_or_else(|| self.choose_dt());
         // erreur de fermeture héritée (Σ m/ρ(p, T) − 1 avec les masses du début du pas), sous-relaxée dans l'équation de pression
@@ -407,15 +471,18 @@ impl MultiphaseSim {
         let planned = if mixture.is_some() { self.body_planned_room(self.last_dt) } else { None };
         // 2. prédiction de vitesse
         let (mut us, mut vs);
+        // dissipation visqueuse du pas (W/m³ par maille ; parts explicite puis implicite), rendue à l'énergie interne avant la
+        // projection (AUDIT.md D4)
+        let mut visc_phi;
         if self.conservative_momentum {
             // forces évaluées sur l'état n, puis masses/énergie, puis quantité de mouvement avec les MÊMES flux de masse
             let mut fx = vec![0.0; self.u.len()];
             let mut fy = vec![0.0; self.v.len()];
-            self.add_forces(dt, &mut fx, &mut fy);
+            visc_phi = self.add_forces(dt, &mut fx, &mut fy);
             lap(&mut prof, P_FORCES);
             self.advect_mass_energy_rel(dt, attached.as_ref());
             lap(&mut prof, P_ADVECT_MASS);
-            let (mut ua, mut va) = match &mixture {
+            let (mut ua, mut va, clamped) = match &mixture {
                 Some((wu, wv)) => {
                     let (fu, fv) = (std::mem::replace(&mut self.u, wu.clone()), std::mem::replace(&mut self.v, wv.clone()));
                     let r = self.advect_momentum();
@@ -425,6 +492,7 @@ impl MultiphaseSim {
                 }
                 None => self.advect_momentum(),
             };
+            self.diag.momentum_clamped += clamped;
             self.keep_vent_faces(&mut ua, &mut va);
             for (a, f) in ua.iter_mut().zip(&fx) { *a += *f; }
             for (a, f) in va.iter_mut().zip(&fy) { *a += *f; }
@@ -444,7 +512,7 @@ impl MultiphaseSim {
             };
             self.keep_vent_faces(&mut a, &mut b);
             lap(&mut prof, P_ADVECT_MOM);
-            self.add_forces(dt, &mut a, &mut b);
+            visc_phi = self.add_forces(dt, &mut a, &mut b);
             lap(&mut prof, P_FORCES);
             self.advect_mass_energy_rel(dt, attached.as_ref());
             lap(&mut prof, P_ADVECT_MASS);
@@ -478,13 +546,13 @@ impl MultiphaseSim {
         }
         // 4. conduction + changement de phase sur l'état advecté
         self.probe("advection");
-        self.refresh();
+        self.refresh_props(false, true);
         // grains : sédimentation (dérive par rapport au fluide) sur l'état advecté
         if self.has_granular() {
             self.settle_grains(dt);
             // réactions en volume des grains (pyrolyse), à la température des grains
             self.pyrolysis_step(dt);
-            self.refresh();
+            self.refresh_props(false, true);
         }
         self.apply_thermal_sources(dt);
         self.probe("refresh + sources");
@@ -530,9 +598,21 @@ impl MultiphaseSim {
         self.refresh_after_thermo();
         self.probe("refresh");
         lap(&mut prof, P_REFRESH);
+        // tension de surface : force de l'interface transportée, divisée par la masse volumique de face de la projection
+        // (`capillary_force`)
+        if self.surface_tension {
+            let (fx, fy) = self.capillary_force();
+            self.apply_face_force(dt, &fx, &fy, &mut us, &mut vs);
+        }
+        // pesanteur aux interfaces liquide–gaz : potentiel pris sur le segment PLIC, même état transporté et même masse volumique de
+        // face que la projection (`interface_gravity_force`, AUDIT.md N3)
+        if let Some((fx, fy)) = self.interface_gravity_force() {
+            self.apply_face_force(dt, &fx, &fy, &mut us, &mut vs);
+        }
         // viscosité implicite (frottement des grains tassés, fluides très visqueux) sur la vitesse prédite, avant la projection
         if self.viscous {
-            self.apply_implicit_viscosity(dt, &mut us, &mut vs);
+            self.apply_implicit_viscosity(dt, &mut us, &mut vs, &mut visc_phi);
+            self.add_viscous_heat(&visc_phi, dt);
             lap(&mut prof, P_FORCES);
         }
         let (mut ua, mut va) = match &self.adv_vel { Some((a, b)) => (a.clone(), b.clone()), None => (un.clone(), vn.clone()) };
@@ -675,8 +755,9 @@ impl MultiphaseSim {
     }
 
     /// Met à jour ρ, α, μ, k à partir des masses courantes SANS recalculer T depuis e (T déjà à jour après conduction).
+    /// (μ : couplages des corps de la projection, `body_couplings`)
     fn refresh_after_thermo(&mut self) {
-        self.refresh();
+        self.refresh_props(self.has_bodies(), false);
     }
 
     pub fn run(&mut self, t_end: f64) -> usize {

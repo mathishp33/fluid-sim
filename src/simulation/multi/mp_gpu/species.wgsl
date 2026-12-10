@@ -1,6 +1,19 @@
 // ===== Espèces : diffusion de Fick (groupes miscibles), flamme épaissie (TFM), cinétique chimique (miroir de mp_species.rs) =====
 
 // ---------------------------------------------------------------- diffusion des espèces d'un groupe (Q.b = groupe, Q.a = sous-pas)
+// diffusivité D_k(T, p) × F_eff d'une espèce dans une maille (0 si solide) et masse du groupe miscible gi
+fn sp_d(k: u32, c: u32) -> f32 {
+    if (is_solid(c)) { return 0.0; }
+    return max(diff_at(k, ptemp(k, c), S[O_prel + c] + p0()), 0.0) * max(S[O_flame + c], 1.0);
+}
+fn sp_mg(gi: u32, c: u32) -> f32 {
+    if (is_solid(c)) { return 0.0; }
+    let cnt = gcount(gi);
+    var mg = 0.0;
+    for (var q = 0u; q < cnt; q++) { mg += max(mass(gmember(gi, q), c), 0.0); }
+    return mg;
+}
+fn harm(a: f32, b: f32) -> f32 { return 2.0 * a * b / max(a + b, 1e-30); }
 @compute @workgroup_size(64)
 fn k_sp_dloc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
     let c = g.x; let n = ncell();
@@ -9,23 +22,42 @@ fn k_sp_dloc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocat
     v[0] = 0.0;
     if (c < n) {
         let cnt = gcount(gi);
-        let pa = S[O_prel + c] + P.p0;
-        for (var q = 0u; q < cnt; q++) {
-            let k = gmember(gi, q);
-            var d = 0.0;
-            if (!is_solid(c)) { d = max(diff_at(k, ptemp(k, c), pa), 0.0) * max(S[O_flame + c], 1.0); }
-            S[O_dloc + q * n + c] = d;
-            v[0] = max(v[0], d);
+        for (var q = 0u; q < cnt; q++) { S[O_dloc + q * n + c] = sp_d(gmember(gi, q), c); }
+        // somme, sur les faces de la maille, du plus grand coefficient harmonique de m·D des espèces : borne de Gershgorin du sous-pas
+        // (réduite en max de Σ/(m dx²)) et parts du limiteur de positivité (miroir de diffuse_species, AUDIT.md D2)
+        let mgc = sp_mg(gi, c);
+        var cs = 0.0;
+        if (!is_solid(c) && mgc > 1e-12) {
+            let i = c % P.nx; let j = c / P.nx;
+            for (var s = 0u; s < 4u; s++) {
+                var b = -1;
+                if (s == 0u && i > 0u) { b = i32(c - 1u); }
+                if (s == 1u && i + 1u < P.nx) { b = i32(c + 1u); }
+                if (s == 2u && j > 0u) { b = i32(c - P.nx); }
+                if (s == 3u && j + 1u < P.ny) { b = i32(c + P.nx); }
+                if (b < 0) { continue; }
+                let bu = u32(b);
+                let mgb = sp_mg(gi, bu);
+                if (is_solid(bu) || mgb <= 1e-12) { continue; }
+                var cm = 0.0;
+                for (var q = 0u; q < cnt; q++) {
+                    cm = max(cm, harm(mgc * S[O_dloc + q * n + c], mgb * sp_d(gmember(gi, q), bu)));
+                }
+                cs += cm;
+            }
+            v[0] = cs / (mgc * P.dx * P.dx);
         }
+        S[O_spcs + c] = cs;
     }
     wg_reduce(v, 1u, 1u, l.x, w.x, 0u);
 }
 @compute @workgroup_size(256)
 fn k_sp_nsub(@builtin(local_invocation_id) l: vec3<u32>) {
-    let dmax = final_reduce(0u, nwg_cells(), 1u, l.x);
+    let lmax = final_reduce(0u, nwg_cells(), 1u, l.x);
     if (l.x == 0u) {
         var ns = 0.0;
-        if (dmax > 0.0) { ns = clamp(ceil(dtv() * dmax / (0.2 * P.dx * P.dx)), 1.0, 500.0); }
+        // ds · Σ_faces coef/(m dx²) ≤ θ = 0.9 dans chaque maille (principe du maximum), au plus 2000 sous-pas
+        if (lmax > 0.0) { ns = clamp(ceil(dtv() * lmax / 0.9), 1.0, 2000.0); }
         D[D_NSUB_S_MAX] = max(D[D_NSUB_S_MAX], ns);
         if (ns > f32(P.nsub_sp_max)) { D[D_REDO] = 1.0; ns = 0.0; }
         D[D_NSUB_S] = ns;
@@ -57,20 +89,24 @@ fn sp_face(a: u32, b: u32, gi: u32, ds: f32, out: ptr<function, array<f32, NPMAX
     let mga = S[O_mgs + a]; let mgb = S[O_mgs + b];
     if (is_solid(a) || is_solid(b) || mga <= 1e-12 || mgb <= 1e-12) { return -1.0e38; }
     let cnt = gcount(gi);
-    let mbar = 0.5 * (mga + mgb);
     var jsum = 0.0;
+    var cm = 0.0;
     for (var q = 0u; q < cnt; q++) {
-        let da = S[O_dloc + q * n + a]; let db = S[O_dloc + q * n + b];
-        let dk = 2.0 * da * db / max(da + db, 1e-30);
-        (*out)[q] = dk * mbar * (S[O_ys + q * n + a] - S[O_ys + q * n + b]) / (P.dx * P.dx) * ds;
+        // coefficient de face : moyenne harmonique de m·D (miroir de diffuse_species)
+        let dk = harm(mga * S[O_dloc + q * n + a], mgb * S[O_dloc + q * n + b]);
+        cm = max(cm, dk);
+        (*out)[q] = dk * (S[O_ys + q * n + a] - S[O_ys + q * n + b]) / (P.dx * P.dx) * ds;
         jsum += (*out)[q];
     }
+    // positivité : la face n'emporte au plus que sa part coef/Σ_faces de la masse de l'espèce dans la donneuse
     var sc = 1.0;
     for (var q = 0u; q < cnt; q++) {
         let k = gmember(gi, q);
         (*out)[q] -= 0.5 * (S[O_ys + q * n + a] + S[O_ys + q * n + b]) * jsum;
-        var avail = 0.0;
-        if ((*out)[q] > 0.0) { avail = 0.25 * max(mass(k, a), 0.0); } else { avail = 0.25 * max(mass(k, b), 0.0); }
+        var don = b; if ((*out)[q] > 0.0) { don = a; }
+        let csd = S[O_spcs + don];
+        var share = 0.0; if (csd > 0.0) { share = min(cm / csd, 1.0); }
+        let avail = share * max(mass(k, don), 0.0);
         if (abs((*out)[q]) > avail) { sc = min(sc, avail / abs((*out)[q])); }
     }
     var ef = 0.0;
@@ -252,7 +288,7 @@ fn cc_surface_rate(j: u32, t: f32) -> f32 {
         let ki = select(cc_surface_kin(i, t), rk, i == j);
         k_ox += select(0.0, rx_nu_of(i, oi) * ki, same);
     }
-    let d_sup = cc_surface_area(j, t) * 2.0 * diff_at(oi, t, S[O_prel + cc_c] + P.p0) / rxv(j, 50u) * cc_conc(oi);
+    let d_sup = cc_surface_area(j, t) * 2.0 * diff_at(oi, t, S[O_prel + cc_c] + p0()) / rxv(j, 50u) * cc_conc(oi);
     return select(0.0, rk * d_sup / (k_ox + d_sup), k_ox + d_sup > 0.0);
 }
 // (débit direct, débit inverse) (miroir de CellChem::rate_parts)
@@ -668,7 +704,7 @@ fn k_pyrolysis(@builtin(global_invocation_id) g: vec3<u32>) {
     if (c >= n) { return; }
     let live = !is_solid(c) && !pinned(c);
     let dt = dtv();
-    let pc = max(S[O_prel + c] + P.p0, 1.0);
+    let pc = max(S[O_prel + c] + p0(), 1.0);
     let tcon = fluid_contact_temp(c);
     var touched = false;
     for (var j = 0u; j < P.nre; j++) {
@@ -726,7 +762,7 @@ fn k_burn_dt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocat
     let c = g.x;
     var m = 3.0e38;
     if (c < ncell() && !is_solid(c) && !pinned(c) && has(F_CHEM)) {
-        let pc = max(S[O_prel + c] + P.p0, 1.0);
+        let pc = max(S[O_prel + c] + p0(), 1.0);
         let tcon = fluid_contact_temp(c);
         for (var j = 0u; j < P.nre; j++) {
             let burn = rxv(j, 48u) < -0.5 && rxv(j, 52u) > 0.0;

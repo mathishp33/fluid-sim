@@ -1,6 +1,7 @@
 //! Advection : (1) masses partielles + énergie + fractions par balayages PLIC conservatifs (flux géométriques exacts),
 //! (2) vitesse par semi-lagrangien MacCormack limité.
 
+use super::mp_cells::offset_factor;
 use super::multiphase::{clampf, Bc, MultiphaseSim};
 use super::vof::Plic;
 
@@ -111,16 +112,42 @@ impl MultiphaseSim {
             a[c]
         }
     }
-    /// Gradient de Youngs (en unités « cellule »)
-    pub(crate) fn youngs_grad(&self, a: &[f64], i: usize, j: usize) -> (f64, f64) {
+    /// Normale d'interface MYC, « mixed Youngs-centered » (Aulisa et al. 2007 ; `mycs` de Basilisk), rendue en gradient (gx, gy)
+    /// = −n à un facteur près (`Plic::new` normalise). Colonnes centrées : hauteurs (sommes de 3 mailles) dans la direction la plus
+    /// proche de la normale, exactes pour une droite ; Youngs : différences pondérées 1-2-1. Retient la plus pentue des deux dans le
+    /// repère des colonnes. Quasi ordre 2, quand Youngs seul est d'ordre 1 (AUDIT.md A6 ; disque en translation, `mp_tests.rs`).
+    pub(crate) fn myc_grad(&self, a: &[f64], i: usize, j: usize) -> (f64, f64) {
         let g = |di: isize, dj: isize| self.alpha_nb(a, i as isize + di, j as isize + dj, i, j);
-        let gx = ((g(1, 1) + 2.0 * g(1, 0) + g(1, -1)) - (g(-1, 1) + 2.0 * g(-1, 0) + g(-1, -1))) / 8.0;
-        let gy = ((g(1, 1) + 2.0 * g(0, 1) + g(-1, 1)) - (g(1, -1) + 2.0 * g(0, -1) + g(-1, -1))) / 8.0;
-        (gx, gy)
+        let (sw, s, se, w, e, nw, nn, ne) = (g(-1, -1), g(0, -1), g(1, -1), g(-1, 0), g(1, 0), g(-1, 1), g(0, 1), g(1, 1));
+        // colonnes centrées : la composante la plus grande devient son signe
+        let (mut mx0, mut my0) = (0.5 * ((sw + w + nw) - (se + e + ne)), 0.5 * ((sw + s + se) - (nw + nn + ne)));
+        let rows = mx0.abs() <= my0.abs();
+        if rows {
+            my0 = if my0 > 0.0 { 1.0 } else { -1.0 };
+        } else {
+            mx0 = if mx0 > 0.0 { 1.0 } else { -1.0 };
+        }
+        // Youngs
+        let mx1 = (sw + 2.0 * w + nw) - (se + 2.0 * e + ne) + 1e-30;
+        let my1 = (sw + 2.0 * s + se) - (nw + 2.0 * nn + ne) + 1e-30;
+        let youngs = if rows { mx1.abs() / my1.abs() > mx0.abs() } else { my1.abs() / mx1.abs() > my0.abs() };
+        if youngs {
+            (-mx1, -my1)
+        } else {
+            (-mx0, -my0)
+        }
     }
 
     /// Balayage PLIC dans la direction `dir` (0 = x, 1 = y) avec les vitesses de face courantes. `aw` : α de travail.
+    /// Tampons de travail gardés d'un balayage au suivant (`PlicScratch`) : remplis comme s'ils étaient neufs.
     pub(crate) fn plic_sweep(&mut self, dir: usize, dt: f64, aw: &mut Vec<Vec<f64>>) {
+        let mut sc = std::mem::take(&mut self.plic_scratch);
+        self.plic_sweep_in(dir, dt, aw, &mut sc);
+        self.plic_scratch = sc;
+    }
+
+    fn plic_sweep_in(&mut self, dir: usize, dt: f64, aw: &mut Vec<Vec<f64>>, sc: &mut PlicScratch) {
+        let PlicScratch { an, ag, ad, agn, plic, ff, donor, recv, inflow_ghost, ghost_t, face_t, face_g, t_old, outsum, bval, bkind } = sc;
         let (nx, ny) = (self.nx, self.ny);
         let np = self.reg.phases.len();
         // groupes de phases miscibles : un groupe se comporte comme UNE phase pour l'interface (pas d'interface entre membres miscibles)
@@ -134,7 +161,7 @@ impl MultiphaseSim {
         use super::phases::MAX_PHASES;
         // 1. PLIC des groupes mixtes (sur α normalisé)
         let n = nx * ny;
-        let mut an = aw.clone();
+        an.clone_from(aw);
         {
             let anp: Vec<SyncPtr<f64>> = an.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
             for_ranges(n, MIN_LIGHT, |lo, hi| {
@@ -149,30 +176,35 @@ impl MultiphaseSim {
                 }
             });
         }
-        let ag: Vec<Vec<f64>> = groups.iter().map(|g| collect(n, MIN_LIGHT, |c| g.iter().map(|&k| an[k][c]).sum::<f64>().min(1.0))).collect();
+        ag.resize_with(ng, Vec::new);
+        for (gi, g) in groups.iter().enumerate() {
+            let an = &*an;
+            refill_with(&mut ag[gi], n, |c| g.iter().map(|&k| an[k][c]).sum::<f64>().min(1.0));
+        }
         // groupes DISPERSÉS (phases granulaires : poudre, sable) : jamais d'interface, répartis uniformément dans la cellule (voir
         // GRANULAIRE.md). Les autres groupes ont leur interface reconstruite sur leurs fractions RENORMALISÉES hors grains (du sable dans
         // l'eau n'y crée pas de fausse interface eau / « vide ») ; sans grains, tout est identique à l'algorithme d'origine.
         let disp: Vec<bool> = groups.iter().map(|g| g.iter().all(|&k| self.reg.phases[k].is_granular())).collect();
         let any_disp = disp.iter().any(|&d| d);
-        let ad: Vec<f64> = if any_disp {
-            collect(n, MIN_LIGHT, |c| (0..ng).filter(|&g| disp[g]).map(|g| ag[g][c]).sum::<f64>().min(1.0))
+        if any_disp {
+            let ag = &*ag;
+            refill_with(ad, n, |c| (0..ng).filter(|&g| disp[g]).map(|g| ag[g][c]).sum::<f64>().min(1.0));
+            agn.resize_with(ng, Vec::new);
+            for (g, a) in agn.iter_mut().enumerate() {
+                let ad = &*ad;
+                refill_with(a, n, |c| {
+                    let r = 1.0 - ad[c];
+                    if disp[g] || r <= 1e-10 { 0.0 } else { (ag[g][c] / r).min(1.0) }
+                });
+            }
         } else {
-            vec![0.0; n]
-        };
-        let agn: Vec<Vec<f64>> = if any_disp {
-            (0..ng)
-                .map(|g| {
-                    collect(n, MIN_LIGHT, |c| {
-                        let r = 1.0 - ad[c];
-                        if disp[g] || r <= 1e-10 { 0.0 } else { (ag[g][c] / r).min(1.0) }
-                    })
-                })
-                .collect()
-        } else {
-            ag.clone()
-        };
-        let mut plic: Vec<Vec<Option<Plic>>> = vec![vec![None; n]; ng];
+            refill(ad, n, 0.0);
+            agn.clone_from(ag);
+        }
+        plic.resize_with(ng, Vec::new);
+        for v in plic.iter_mut() {
+            refill(v, n, None);
+        }
         for g in 0..ng {
             if disp[g] {
                 continue;
@@ -185,7 +217,7 @@ impl MultiphaseSim {
                     let c = j * nx + i;
                     let a = a_g[c];
                     if a > 1e-10 && a < 1.0 - 1e-10 && !this.is_solid(c) {
-                        let (gx, gy) = this.youngs_grad(a_g, i, j);
+                        let (gx, gy) = this.myc_grad(a_g, i, j);
                         // SAFETY : la cellule c n'est écrite que par sa ligne
                         unsafe { *pp.at(c) = Some(Plic::new(a, gx, gy)) }
                     }
@@ -218,16 +250,16 @@ impl MultiphaseSim {
         // 2. flux géométriques par face (lus sur l'état d'avant le balayage)
         let (fi, fj) = if dir == 0 { (nx + 1, ny) } else { (nx, ny + 1) };
         let nf = fi * fj;
-        let mut ff = vec![0.0f64; nf * np];
-        let mut donor = vec![usize::MAX; nf];
-        let mut recv = vec![usize::MAX; nf];
-        let mut inflow_ghost = vec![false; nf];
-        let mut ghost_t = vec![self.t_ambient; nf];
+        refill(ff, nf * np, 0.0);
+        refill(donor, nf, usize::MAX);
+        refill(recv, nf, usize::MAX);
+        refill(inflow_ghost, nf, false);
+        refill(ghost_t, nf, self.t_ambient);
         // température reconstruite à la face (MUSCL, limiteur de van Leer) ; NaN = celle de la cellule donneuse
-        let mut face_t = vec![f64::NAN; nf];
+        refill(face_t, nf, f64::NAN);
         // groupe concerné par la reconstruction de la face (le seul présent à 99 % dans les trois cellules)
-        let mut face_g = vec![usize::MAX; nf];
-        let t_old = self.tg.clone();
+        refill(face_g, nf, usize::MAX);
+        t_old.clone_from(&self.tg);
         let van_leer = |a: f64, b: f64| if a * b > 0.0 { 2.0 * a * b / (a + b) } else { 0.0 };
         // cellule fluide sans interface (un seul groupe non dispersé présent à 99 % hors grains) : la reconstruction d'ordre 2 y est sûre
         let single = |c: usize| -> Option<usize> { (0..ng).find(|&g| !disp[g] && agn[g][c] > 0.99) };
@@ -387,7 +419,7 @@ impl MultiphaseSim {
         }
         // 3. limiteur de sortie par cellule et par phase : somme des flux sortants de la donneuse (sa face basse puis sa face haute,
         //    l'ordre de l'ancienne accumulation face par face), puis réduction des flux qui la dépassent
-        let mut outsum = vec![0.0f64; n * np];
+        refill(outsum, n * np, 0.0);
         {
             let op = SyncPtr(outsum.as_mut_ptr());
             let (ffr, dr) = (&ff, &donor);
@@ -431,8 +463,8 @@ impl MultiphaseSim {
         //    en x) ou de SA colonne (en y) : les lignes (colonnes) sont indépendantes et traitées en parallèle, chacune dans l'ordre (le GPU
         //    fait de même, une ligne par fil) ; les flux aux bords du domaine sont notés par face puis sommés dans l'ordre des faces.
         let a2 = self.dx * self.dx;
-        let mut bval = vec![0.0f64; nf * np];
-        let mut bkind = vec![0u8; nf * np];
+        refill(bval, nf * np, 0.0);
+        refill(bkind, nf * np, 0u8);
         {
             let awp: Vec<SyncPtr<f64>> = aw.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
             let mp: Vec<SyncPtr<f64>> = self.mass.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
@@ -458,24 +490,63 @@ impl MultiphaseSim {
                     let sgn = if dir == 0 { this.u[f].signum() } else { this.v[f].signum() };
                     // SAFETY (tout le bloc) : les cellules d et r appartiennent à la ligne (colonne) traitée par ce fil ; la face f aussi
                     unsafe {
+                        // température moyenne COURANTE de chaque groupe de la donneuse, flux entrants des faces précédentes compris : c'est
+                        // l'état dont la masse volumique m/α est lue (NaN : groupe absent)
+                        let mut tbar = [f64::NAN; MAX_PHASES];
+                        if d != usize::MAX {
+                            for (g, tb) in tbar.iter_mut().enumerate().take(ng) {
+                                if !this.groups[g].iter().any(|&k| ffr[f * np + k] != 0.0) {
+                                    continue;
+                                }
+                                let (mut cap, mut sl, mut off, mut mg) = (0.0, 0.0, 0.0, 0.0);
+                                for &k in &this.groups[g] {
+                                    let m = (*mp[k].at(d)).max(0.0);
+                                    let ph = &this.reg.phases[k];
+                                    cap += m * ph.c_e();
+                                    sl += m * ph.cp_slope;
+                                    off += m * ph.e0;
+                                    mg += m;
+                                }
+                                if mg > 0.0 {
+                                    *tb = super::multiphase::temp_from_parts(cap, sl, off, *egp[g].at(d));
+                                }
+                            }
+                        }
                         for k in 0..np {
                             let fk = ffr[f * np + k];
                             if fk == 0.0 {
                                 continue;
                             }
-                            let (rho_d, t_d, p_d) = if d == usize::MAX {
+                            let rho_d = if d == usize::MAX {
                                 let pr = if r != usize::MAX { this.p[r] } else { 101325.0 };
-                                (this.reg.phases[k].rho(pr, gtr[f]), gtr[f], pr)
+                                this.reg.phases[k].rho(pr, gtr[f])
                             } else {
                                 // masse volumique de la phase dans la cellule donneuse (m/α), repli EOS si α ≈ 0 ; température de SON groupe
                                 let gk = this.group_of[k];
-                                let rho_eos = this.reg.phases[k].rho(this.p[d], t_old[gk][d]);
-                                let (awd, md) = (*awp[k].at(d), *mp[k].at(d));
-                                let rho = if awd > 1e-8 { md / awd } else { rho_eos };
+                                let ph = &this.reg.phases[k];
                                 let tf = if fgr[f] == gk && !ftr[f].is_nan() { ftr[f] } else { t_old[gk][d] };
-                                (if rho.is_finite() && rho > 0.0 { rho } else { rho_eos }, tf, this.p[d])
+                                let (awd, md) = (*awp[k].at(d), *mp[k].at(d));
+                                let rho = if awd > 1e-8 { md / awd } else { f64::NAN };
+                                if rho.is_finite() && rho > 0.0 {
+                                    // masse du flux cohérente avec son énergie (AUDIT.md A1) : la bande part à la température tf (reconstruite
+                                    // à la face, ou celle du début du balayage), son énergie est m_f e(tf) ; sa masse doit donc être celle de
+                                    // son volume f_k à tf, m_f = f_k · m/α · ρ(p, tf)/ρ(p, T̄), T̄ la température courante du groupe dans la
+                                    // donneuse (m/α/ρ(p, T̄) : son écart de remplissage, gardé). Avec m/α seul, un gaz qui part à tf ≠ T̄
+                                    // emportait le volume f_k tf/T̄ : vitesse parasite de 7 % (front 293 → 600 K), 14 % (→ 1200 K), sans
+                                    // convergence en dt.
+                                    let tb = tbar[gk];
+                                    let q = if tb.is_finite() && tb > 0.0 && tf != tb { ph.rho(this.p[d], tf) / ph.rho(this.p[d], tb) } else { 1.0 };
+                                    if q.is_finite() && q > 0.0 { rho * q } else { rho }
+                                } else {
+                                    ph.rho(this.p[d], tf)
+                                }
                             };
-                            let _ = p_d;
+                            let t_d = if d == usize::MAX {
+                                gtr[f]
+                            } else {
+                                let gk = this.group_of[k];
+                                if fgr[f] == gk && !ftr[f].is_nan() { ftr[f] } else { t_old[gk][d] }
+                            };
                             // jamais plus que la masse présente dans la donneuse (traces : α ≈ 0 et masse volumique de repli EOS)
                             let mf = if d != usize::MAX { (fk * rho_d).min((*mp[k].at(d)).max(0.0)) } else { fk * rho_d };
                             mtot += mf;
@@ -541,9 +612,11 @@ impl MultiphaseSim {
             let egp: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
             let tgp: Vec<SyncPtr<f64>> = self.tg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
             let this = &*self;
-            for_ranges(n, MIN_HEAVY, |lo, hi| {
+            // (activations et énergie ajoutée, par tranche : NumDiag::energy_floor_*, AUDIT.md A4)
+            let floor = super::mp_par::map_ranges(n, MIN_HEAVY, |lo, hi| {
                 let mut egn = [0.0f64; MAX_PHASES];
                 let mut tgn = [0.0f64; MAX_PHASES];
+                let (mut cnt, mut added) = (0u64, 0.0f64);
                 for c in lo..hi {
                     if this.is_solid(c) {
                         continue;
@@ -554,6 +627,8 @@ impl MultiphaseSim {
                         if this.group_mass(g, c) > 0.0 {
                             let emin = this.group_energy_at(g, c, super::mp_thermo::T_PW_MIN);
                             if v < emin {
+                                cnt += 1;
+                                added += emin - v;
                                 v = emin;
                             }
                         }
@@ -571,7 +646,13 @@ impl MultiphaseSim {
                         }
                     }
                 }
+                (cnt, added)
             });
+            let dx2 = self.dx * self.dx;
+            for (cnt, added) in floor {
+                self.diag.energy_floor_count += cnt;
+                self.diag.energy_floor_added += added * dx2;
+            }
         }
         let _ = Bc::Wall;
     }
@@ -615,16 +696,74 @@ impl MultiphaseSim {
     }
 }
 
+/// Tampons de travail de `plic_sweep` gardés d'un balayage au suivant : 15 à 20 Mo neufs par balayage en 320 × 240 (défauts de page
+/// et mise à zéro, ~3 ms) au lieu d'un simple remplissage (~1 ms ; AUDIT.md P6)
+#[derive(Default)]
+pub(crate) struct PlicScratch {
+    an: Vec<Vec<f64>>,
+    ag: Vec<Vec<f64>>,
+    ad: Vec<f64>,
+    agn: Vec<Vec<f64>>,
+    plic: Vec<Vec<Option<Plic>>>,
+    ff: Vec<f64>,
+    donor: Vec<usize>,
+    recv: Vec<usize>,
+    inflow_ghost: Vec<bool>,
+    ghost_t: Vec<f64>,
+    face_t: Vec<f64>,
+    face_g: Vec<usize>,
+    t_old: Vec<Vec<f64>>,
+    outsum: Vec<f64>,
+    bval: Vec<f64>,
+    bkind: Vec<u8>,
+}
+
+/// v ← [x; len] dans le tampon existant
+fn refill<T: Clone>(v: &mut Vec<T>, len: usize, x: T) {
+    v.clear();
+    v.resize(len, x);
+}
+
+/// v[c] ← f(c), c < len, dans le tampon existant (mêmes valeurs que `mp_par::collect`)
+fn refill_with(v: &mut Vec<f64>, len: usize, f: impl Fn(usize) -> f64 + Sync) {
+    v.resize(len, 0.0);
+    super::mp_par::fill(v, super::mp_par::MIN_LIGHT, f);
+}
+
 fn minmod(a: f64, b: f64) -> f64 {
     if a * b <= 0.0 { 0.0 } else if a.abs() < b.abs() { a } else { b }
+}
+
+/// Valeur transportée par un flux de masse f à travers une frontière de volume de contrôle, depuis le volume amont de masse m et de
+/// vitesse u0 (um : sa voisine amont, up : sa voisine aval), AUDIT.md A3 : u0 + ½(1 − ξ) σ, ξ = |f|/m le nombre de Courant de la
+/// frontière, σ la pente MC (« monotonized central », van Leer 1977) minmod(2Δ−, ½(Δ− + Δ+), 2Δ+). Forme à limiteur de flux :
+/// φ(r) = max(0, min(2r, ½(1 + r), 2)), dans la région du second ordre à variation totale décroissante de Sweby (1984) pour ξ ≤ 1.
+/// Sans le facteur (extrapolation complète en Euler explicite, avant), le schéma était antidiffusif en ξ/2 et l'écrêtage final, non
+/// conservatif, agissait souvent. Comparé (écrêtages par pas, rupture de barrage 80 × 60 ; écart des extrema de la cavité entraînée
+/// à Re 100, 40 × 40) : sans facteur, minmod 3.9 ; −1.8 à −2.4 % · facteur + minmod 1.8 ; −2.6 à −3.1 % (plus diffusif) · facteur +
+/// van Leer 1.3 ; −2.1 à −2.4 % · facteur + MC 1.2 ; −2.0 à −2.1 %. Volume amont vide : premier ordre.
+fn muscl_carry(f: f64, m: f64, um: f64, u0: f64, up: f64) -> f64 {
+    let (a, b) = (u0 - um, up - u0);
+    let xi = if m > 0.0 { (f.abs() / m).min(1.0) } else { 1.0 };
+    u0 + 0.5 * (1.0 - xi) * minmod(minmod(2.0 * a, 2.0 * b), 0.5 * (a + b))
+}
+
+/// Écrêtage d'une vitesse advectée aux extrêmes de ses voisines ; compte ses activations au-delà de l'arrondi (AUDIT.md A3)
+fn clamp_counted(x: f64, lo: f64, hi: f64, n: &mut u64) -> f64 {
+    let c = clampf(x, lo, hi);
+    if (x - c).abs() > 1e-9 * (lo.abs() + hi.abs()) + 1e-12 { *n += 1; }
+    c
 }
 
 impl MultiphaseSim {
     /// Advection CONSERVATIVE de la quantité de mouvement ρ_f·u sur les volumes de contrôle des faces, avec les flux de masse
     /// du VOF (mfx, mfy) : ρ_f,nouveau = ρ_f − Σ flux de masse exactement, donc la vitesse d'une face d'air n'est jamais
-    /// « contaminée » par celle de l'eau voisine (Rudman 1998). Valeur transportée : reconstruction minmod d'ordre 2.
-    /// À appeler APRÈS advect_mass_energy (masses déjà mises à jour). Renvoie (u, v) advectés, sans forces.
-    pub(crate) fn advect_momentum(&self) -> (Vec<f64>, Vec<f64>) {
+    /// « contaminée » par celle de l'eau voisine (Rudman 1998). Valeur transportée : MUSCL limité d'ordre 2 (`muscl_carry`).
+    /// À appeler APRÈS advect_mass_energy (masses déjà mises à jour). Renvoie (u, v) advectés, sans forces, et le nombre de faces
+    /// où l'écrêtage final a agi (`NumDiag::momentum_clamped`).
+    pub(crate) fn advect_momentum(&self) -> (Vec<f64>, Vec<f64>, u64) {
+        use super::mp_par::{map_ranges, MIN_HEAVY};
+        use super::multiphase::SyncPtr;
         let (nx, ny) = (self.nx, self.ny);
         let np = self.reg.phases.len();
         let mnew = |c: usize| -> f64 { (0..np).map(|k| self.mass[k][c]).sum::<f64>() };
@@ -634,70 +773,119 @@ impl MultiphaseSim {
         let mut vn = v0.clone();
         let ux = |i: isize, j: isize| u0[(j.clamp(0, ny as isize - 1) as usize) * (nx + 1) + i.clamp(0, nx as isize) as usize];
         let vy = |i: isize, j: isize| v0[(j.clamp(0, ny as isize) as usize) * nx + i.clamp(0, nx as isize - 1) as usize];
+        // masses des volumes de contrôle des faces au début du pas (indices bornés comme ux, vy : nombre de Courant de `muscl_carry`)
+        let mu_cv = |i: isize, j: isize| -> f64 {
+            let (i, j) = (i.clamp(0, nx as isize) as usize, j.clamp(0, ny as isize - 1) as usize);
+            0.5 * (mold[j * nx + i.max(1) - 1] + mold[j * nx + i.min(nx - 1)])
+        };
+        let mv_cv = |i: isize, j: isize| -> f64 {
+            let (i, j) = (i.clamp(0, nx as isize - 1) as usize, j.clamp(0, ny as isize) as usize);
+            0.5 * (mold[(j.max(1) - 1) * nx + i] + mold[j.min(ny - 1) * nx + i])
+        };
+        // Bords du domaine (AUDIT.md A2) : le flux de masse à travers un bord ouvert (ou une entrée) est compté dans ρ_new, son flux de
+        // quantité de mouvement doit l'être aussi. Valeur décentrée : en sortie, la vitesse de la face elle-même (gradient nul) ; en
+        // entrée, la vitesse tangentielle du fluide qui entre — celle de l'entrée de bord du côté (sa rampe `offset_factor`), 0 pour
+        // l'ambiant d'un bord ouvert, au repos. Sans ce flux, la rangée du bord gardait en sortie une vitesse tangentielle ~100 fois
+        // trop grande, oubliée en 1 s au lieu du temps de passage d'une maille. Mur : flux de masse nul.
+        let tang = |side: usize, a: usize, b: usize, size: usize| -> f64 {
+            match self.inlet[side] {
+                Some(inl) if self.bc[side] == Bc::Wall => {
+                    let t = if side < 2 { inl.vy } else { inl.vx };
+                    0.5 * t * (offset_factor(a, size, inl.offset) + offset_factor(b, size, inl.offset))
+                }
+                _ => 0.0,
+            }
+        };
+        // Chaque face ne lit que l'état du début du pas et n'écrit qu'elle-même : lignes en parallèle (AUDIT.md P5), mêmes opérations
+        // face par face, résultat identique au bit près quel que soit le nombre de fils ; faces écrêtées comptées par tranche
+        let rows = MIN_HEAVY.div_ceil(nx);
         // composante u : faces intérieures 1..nx-1
-        for j in 0..ny {
-            for i in 1..nx {
-                let (a, b) = (j * nx + i - 1, j * nx + i);
-                if self.is_solid(a) || self.is_solid(b) { continue; }
-                let (ii, jj) = (i as isize, j as isize);
-                let rho_old = 0.5 * (mold[a] + mold[b]);
-                let rho_new = 0.5 * (mnew(a) + mnew(b));
-                // frontières en x : centres des cellules i-1 (gauche) et i (droite)
-                let fr = 0.5 * (self.mfx[j * (nx + 1) + i] + self.mfx[j * (nx + 1) + i + 1]);
-                let fl = 0.5 * (self.mfx[j * (nx + 1) + i - 1] + self.mfx[j * (nx + 1) + i]);
-                let edge = |lo: isize| -> f64 { // valeur transportée entre u(lo) et u(lo+1) ; flux défini par l'appelant
-                    let _ = lo; 0.0
-                };
-                let _ = edge;
-                let carry_x = |f: f64, lo: isize| -> f64 {
-                    if f >= 0.0 { ux(lo, jj) + 0.5 * minmod(ux(lo, jj) - ux(lo - 1, jj), ux(lo + 1, jj) - ux(lo, jj)) }
-                    else { ux(lo + 1, jj) - 0.5 * minmod(ux(lo + 1, jj) - ux(lo, jj), ux(lo + 2, jj) - ux(lo + 1, jj)) }
-                };
-                // frontières en y : coins (i, j) bas et (i, j+1) haut
-                let fb = 0.5 * (self.mfy[j * nx + i - 1] + self.mfy[j * nx + i]);
-                let ft = 0.5 * (self.mfy[(j + 1) * nx + i - 1] + self.mfy[(j + 1) * nx + i]);
-                let carry_y = |f: f64, lo: isize| -> f64 { // entre u(i,lo) et u(i,lo+1)
-                    if f >= 0.0 { ux(ii, lo) + 0.5 * minmod(ux(ii, lo) - ux(ii, lo - 1), ux(ii, lo + 1) - ux(ii, lo)) }
-                    else { ux(ii, lo + 1) - 0.5 * minmod(ux(ii, lo + 1) - ux(ii, lo), ux(ii, lo + 2) - ux(ii, lo + 1)) }
-                };
-                let (cr, cl) = (carry_x(fr, ii), carry_x(fl, ii - 1));
-                let (ct, cb) = (if j + 1 < ny { carry_y(ft, jj) } else { ux(ii, jj) }, if j > 0 { carry_y(fb, jj - 1) } else { ux(ii, jj) });
-                let (ft_, fb_) = (if j + 1 < ny { ft } else { 0.0 }, if j > 0 { fb } else { 0.0 });
-                let q = rho_old * u0[j * (nx + 1) + i] - (fr * cr - fl * cl) - (ft_ * ct - fb_ * cb);
-                let (lo, hi) = (ux(ii, jj).min(ux(ii - 1, jj)).min(ux(ii + 1, jj)).min(ux(ii, jj - 1)).min(ux(ii, jj + 1)),
-                                ux(ii, jj).max(ux(ii - 1, jj)).max(ux(ii + 1, jj)).max(ux(ii, jj - 1)).max(ux(ii, jj + 1)));
-                if rho_new > 1e-8 { un[j * (nx + 1) + i] = clampf(q / rho_new, lo, hi); }
-            }
-        }
+        let cu: u64 = {
+            let up = SyncPtr(un.as_mut_ptr());
+            map_ranges(ny, rows, |j0, j1| {
+                let mut clamped = 0u64;
+                for j in j0..j1 {
+                    for i in 1..nx {
+                        let (a, b) = (j * nx + i - 1, j * nx + i);
+                        if self.is_solid(a) || self.is_solid(b) { continue; }
+                        let (ii, jj) = (i as isize, j as isize);
+                        let rho_old = 0.5 * (mold[a] + mold[b]);
+                        let rho_new = 0.5 * (mnew(a) + mnew(b));
+                        // frontières en x : centres des cellules i-1 (gauche) et i (droite)
+                        let fr = 0.5 * (self.mfx[j * (nx + 1) + i] + self.mfx[j * (nx + 1) + i + 1]);
+                        let fl = 0.5 * (self.mfx[j * (nx + 1) + i - 1] + self.mfx[j * (nx + 1) + i]);
+                        let carry_x = |f: f64, lo: isize| -> f64 {
+                            if f >= 0.0 { muscl_carry(f, mu_cv(lo, jj), ux(lo - 1, jj), ux(lo, jj), ux(lo + 1, jj)) }
+                            else { muscl_carry(f, mu_cv(lo + 1, jj), ux(lo + 2, jj), ux(lo + 1, jj), ux(lo, jj)) }
+                        };
+                        // frontières en y : coins (i, j) bas et (i, j+1) haut
+                        let fb = 0.5 * (self.mfy[j * nx + i - 1] + self.mfy[j * nx + i]);
+                        let ft = 0.5 * (self.mfy[(j + 1) * nx + i - 1] + self.mfy[(j + 1) * nx + i]);
+                        let carry_y = |f: f64, lo: isize| -> f64 { // entre u(i,lo) et u(i,lo+1)
+                            if f >= 0.0 { muscl_carry(f, mu_cv(ii, lo), ux(ii, lo - 1), ux(ii, lo), ux(ii, lo + 1)) }
+                            else { muscl_carry(f, mu_cv(ii, lo + 1), ux(ii, lo + 2), ux(ii, lo + 1), ux(ii, lo)) }
+                        };
+                        let (cr, cl) = (carry_x(fr, ii), carry_x(fl, ii - 1));
+                        let uf = u0[j * (nx + 1) + i];
+                        let ct = if j + 1 < ny { carry_y(ft, jj) } else if ft > 0.0 { uf } else { tang(3, i - 1, i, nx) };
+                        let cb = if j > 0 { carry_y(fb, jj - 1) } else if fb < 0.0 { uf } else { tang(2, i - 1, i, nx) };
+                        let q = rho_old * uf - (fr * cr - fl * cl) - (ft * ct - fb * cb);
+                        let (mut lo, mut hi) = (ux(ii, jj).min(ux(ii - 1, jj)).min(ux(ii + 1, jj)).min(ux(ii, jj - 1)).min(ux(ii, jj + 1)),
+                                                ux(ii, jj).max(ux(ii - 1, jj)).max(ux(ii + 1, jj)).max(ux(ii, jj - 1)).max(ux(ii, jj + 1)));
+                        // ce qui entre par un bord fait partie des valeurs transportées
+                        if j + 1 == ny && ft < 0.0 { lo = lo.min(ct); hi = hi.max(ct); }
+                        if j == 0 && fb > 0.0 { lo = lo.min(cb); hi = hi.max(cb); }
+                        // SAFETY : la face (i, j) n'est écrite que par la tranche de sa ligne
+                        if rho_new > 1e-8 { unsafe { *up.at(j * (nx + 1) + i) = clamp_counted(q / rho_new, lo, hi, &mut clamped) } }
+                    }
+                }
+                clamped
+            })
+            .into_iter()
+            .sum()
+        };
         // composante v : faces intérieures 1..ny-1
-        for j in 1..ny {
-            for i in 0..nx {
-                let (a, b) = ((j - 1) * nx + i, j * nx + i);
-                if self.is_solid(a) || self.is_solid(b) { continue; }
-                let (ii, jj) = (i as isize, j as isize);
-                let rho_old = 0.5 * (mold[a] + mold[b]);
-                let rho_new = 0.5 * (mnew(a) + mnew(b));
-                let ft = 0.5 * (self.mfy[j * nx + i] + self.mfy[(j + 1) * nx + i]);
-                let fb = 0.5 * (self.mfy[(j - 1) * nx + i] + self.mfy[j * nx + i]);
-                let carry_y = |f: f64, lo: isize| -> f64 {
-                    if f >= 0.0 { vy(ii, lo) + 0.5 * minmod(vy(ii, lo) - vy(ii, lo - 1), vy(ii, lo + 1) - vy(ii, lo)) }
-                    else { vy(ii, lo + 1) - 0.5 * minmod(vy(ii, lo + 1) - vy(ii, lo), vy(ii, lo + 2) - vy(ii, lo + 1)) }
-                };
-                let fr = 0.5 * (self.mfx[j * (nx + 1) + i + 1] + self.mfx[(j - 1) * (nx + 1) + i + 1]);
-                let fl = 0.5 * (self.mfx[j * (nx + 1) + i] + self.mfx[(j - 1) * (nx + 1) + i]);
-                let carry_x = |f: f64, lo: isize| -> f64 { // entre v(lo,j) et v(lo+1,j)
-                    if f >= 0.0 { vy(lo, jj) + 0.5 * minmod(vy(lo, jj) - vy(lo - 1, jj), vy(lo + 1, jj) - vy(lo, jj)) }
-                    else { vy(lo + 1, jj) - 0.5 * minmod(vy(lo + 1, jj) - vy(lo, jj), vy(lo + 2, jj) - vy(lo + 1, jj)) }
-                };
-                let (ct, cb) = (carry_y(ft, jj), carry_y(fb, jj - 1));
-                let (cr, cl) = (if i + 1 < nx { carry_x(fr, ii) } else { vy(ii, jj) }, if i > 0 { carry_x(fl, ii - 1) } else { vy(ii, jj) });
-                let (fr_, fl_) = (if i + 1 < nx { fr } else { 0.0 }, if i > 0 { fl } else { 0.0 });
-                let q = rho_old * v0[j * nx + i] - (ft * ct - fb * cb) - (fr_ * cr - fl_ * cl);
-                let (lo, hi) = (vy(ii, jj).min(vy(ii, jj - 1)).min(vy(ii, jj + 1)).min(vy(ii - 1, jj)).min(vy(ii + 1, jj)),
-                                vy(ii, jj).max(vy(ii, jj - 1)).max(vy(ii, jj + 1)).max(vy(ii - 1, jj)).max(vy(ii + 1, jj)));
-                if rho_new > 1e-8 { vn[j * nx + i] = clampf(q / rho_new, lo, hi); }
-            }
-        }
-        (un, vn)
+        let cv: u64 = {
+            let vp = SyncPtr(vn.as_mut_ptr());
+            map_ranges(ny, rows, |j0, j1| {
+                let mut clamped = 0u64;
+                for j in j0.max(1)..j1 {
+                    for i in 0..nx {
+                        let (a, b) = ((j - 1) * nx + i, j * nx + i);
+                        if self.is_solid(a) || self.is_solid(b) { continue; }
+                        let (ii, jj) = (i as isize, j as isize);
+                        let rho_old = 0.5 * (mold[a] + mold[b]);
+                        let rho_new = 0.5 * (mnew(a) + mnew(b));
+                        let ft = 0.5 * (self.mfy[j * nx + i] + self.mfy[(j + 1) * nx + i]);
+                        let fb = 0.5 * (self.mfy[(j - 1) * nx + i] + self.mfy[j * nx + i]);
+                        let carry_y = |f: f64, lo: isize| -> f64 {
+                            if f >= 0.0 { muscl_carry(f, mv_cv(ii, lo), vy(ii, lo - 1), vy(ii, lo), vy(ii, lo + 1)) }
+                            else { muscl_carry(f, mv_cv(ii, lo + 1), vy(ii, lo + 2), vy(ii, lo + 1), vy(ii, lo)) }
+                        };
+                        let fr = 0.5 * (self.mfx[j * (nx + 1) + i + 1] + self.mfx[(j - 1) * (nx + 1) + i + 1]);
+                        let fl = 0.5 * (self.mfx[j * (nx + 1) + i] + self.mfx[(j - 1) * (nx + 1) + i]);
+                        let carry_x = |f: f64, lo: isize| -> f64 { // entre v(lo,j) et v(lo+1,j)
+                            if f >= 0.0 { muscl_carry(f, mv_cv(lo, jj), vy(lo - 1, jj), vy(lo, jj), vy(lo + 1, jj)) }
+                            else { muscl_carry(f, mv_cv(lo + 1, jj), vy(lo + 2, jj), vy(lo + 1, jj), vy(lo, jj)) }
+                        };
+                        let (ct, cb) = (carry_y(ft, jj), carry_y(fb, jj - 1));
+                        let vf = v0[j * nx + i];
+                        let cr = if i + 1 < nx { carry_x(fr, ii) } else if fr > 0.0 { vf } else { tang(1, j - 1, j, ny) };
+                        let cl = if i > 0 { carry_x(fl, ii - 1) } else if fl < 0.0 { vf } else { tang(0, j - 1, j, ny) };
+                        let q = rho_old * vf - (ft * ct - fb * cb) - (fr * cr - fl * cl);
+                        let (mut lo, mut hi) = (vy(ii, jj).min(vy(ii, jj - 1)).min(vy(ii, jj + 1)).min(vy(ii - 1, jj)).min(vy(ii + 1, jj)),
+                                                vy(ii, jj).max(vy(ii, jj - 1)).max(vy(ii, jj + 1)).max(vy(ii - 1, jj)).max(vy(ii + 1, jj)));
+                        if i + 1 == nx && fr < 0.0 { lo = lo.min(cr); hi = hi.max(cr); }
+                        if i == 0 && fl > 0.0 { lo = lo.min(cl); hi = hi.max(cl); }
+                        // SAFETY : la face (i, j) n'est écrite que par la tranche de sa ligne
+                        if rho_new > 1e-8 { unsafe { *vp.at(j * nx + i) = clamp_counted(q / rho_new, lo, hi, &mut clamped) } }
+                    }
+                }
+                clamped
+            })
+            .into_iter()
+            .sum()
+        };
+        (un, vn, cu + cv)
     }
 }

@@ -129,14 +129,23 @@ fn k_fr_mu(@builtin(global_invocation_id) g: vec3<u32>) {
     S[O_fr_mu + c] = min(m, FR_KMAX * S[O_rho_mix + c] * dx * dx / D[D_DT]);
 }
 
-// genre du nœud (i, j) (miroir de NodeKind) : 0 intérieur, 1 paroi dessous, 2 dessus, 3 gauche, 4 droite, 5 aucun (coin, bord ouvert,
-// une ou trois cellules bloquées) ; cellule bloquée = solide, ou hors d'un bord fermé
+// genre du nœud (i, j) (miroir de NodeKind) : 0 intérieur, 1 paroi dessous, 2 dessus, 3 gauche, 4 droite, 5 aucun (coin, une ou
+// trois cellules bloquées), 6 bord ouvert gauche ou droit, 7 bas ou haut (deux cellules non bloquées) ; cellule bloquée = solide, ou
+// hors d'un bord fermé
 const NK_IN: u32 = 0u;
 const NK_FLOOR: u32 = 1u;
 const NK_CEIL: u32 = 2u;
 const NK_LEFT: u32 = 3u;
 const NK_RIGHT: u32 = 4u;
 const NK_NONE: u32 = 5u;
+const NK_OPENX: u32 = 6u;
+const NK_OPENY: u32 = 7u;
+// nœud d'un bord ouvert : genre 6 ou 7 si ses deux mailles intérieures ne sont pas bloquées, 5 sinon (coins)
+fn fr_open_kind(i: u32, j: u32) -> u32 {
+    let oc = open_node(i, j);
+    if (oc.z == 0u || fr_blocked(oc.x) || fr_blocked(oc.y)) { return NK_NONE; }
+    return select(NK_OPENY, NK_OPENX, oc.z == 1u);
+}
 fn fr_kind(i: u32, j: u32) -> u32 {
     let nx = i32(P.nx); let ny = i32(P.ny);
     var bits = 0u;
@@ -149,7 +158,7 @@ fn fr_kind(i: u32, j: u32) -> u32 {
         let b = out || fr_blocked(c);
         bits = bits | select(0u, 1u << q, b);
     }
-    if (open) { return NK_NONE; }
+    if (open) { return fr_open_kind(i, j); }
     // bits : 1 = SO, 2 = SE, 4 = NO, 8 = NE
     if (bits == 0u) { return NK_IN; }
     if (bits == 3u) { return NK_FLOOR; }
@@ -169,6 +178,22 @@ fn fr_node_cnt(i: u32, j: u32) -> f32 {
         cnt += select(0.0, 1.0, inside && !fr_blocked(c));
     }
     return cnt;
+}
+// viscosité des fluides traitée implicitement à un nœud INTÉRIEUR (quatre mailles non bloquées) : moyenne harmonique des quatre
+// viscosités moins le plafond explicite du nœud (miroir de implicit_node_mu)
+fn fr_node_mv_in(i: u32, j: u32) -> f32 {
+    if (!has(F_IMPVISC)) { return 0.0; }
+    let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
+    let h = harm4(S[O_mu_cell + c0], S[O_mu_cell + c1], S[O_mu_cell + c2], S[O_mu_cell + c3]);
+    return max(h - mu_node_cap(c0, c1, c2, c3), 0.0);
+}
+// viscosité des fluides traitée implicitement à un nœud de bord ouvert (deux mailles) : moyenne harmonique moins le plafond explicite
+// (miroir de implicit_node_mu)
+fn fr_node_mv_open(i: u32, j: u32) -> f32 {
+    if (!has(F_IMPVISC)) { return 0.0; }
+    let oc = open_node(i, j);
+    let a = S[O_mu_cell + oc.x]; let b = S[O_mu_cell + oc.y];
+    return max(harm4(a, a, b, b) - mu_node_cap(oc.x, oc.y, oc.x, oc.y), 0.0);
 }
 fn fr_node_avg(o: u32, i: u32, j: u32) -> f32 {
     let nx = i32(P.nx); let ny = i32(P.ny);
@@ -193,8 +218,13 @@ fn fr_uw(o: u32, i: u32, j: u32) -> f32 {
 fn fr_wu(o: u32, i: u32, j: u32) -> f32 { return S[o + uidx(i, j)]; }
 fn fr_wv(o: u32, i: u32, j: u32) -> f32 { return S[o + nfu() + vidx(i, j)]; }
 fn fr_mu_c(c: u32) -> f32 { return S[O_fr_mu + c] + S[O_fr_mv + c]; }
-fn fr_txx(o: u32, i: u32, j: u32) -> f32 { let c = cidx(i, j); return 2.0 * fr_mu_c(c) * (fr_wu(o, i + 1u, j) - fr_wu(o, i, j)) / P.dx; }
-fn fr_tyy(o: u32, i: u32, j: u32) -> f32 { let c = cidx(i, j); return 2.0 * fr_mu_c(c) * (fr_wv(o, i, j + 1u) - fr_wv(o, i, j)) / P.dx; }
+// contraintes normales 2 μ ∂u/∂x − ⅔ μ_v ∇·u (dilatation des seuls fluides, miroir de solve_viscous)
+fn fr_dil(o: u32, i: u32, j: u32) -> f32 {
+    let c = cidx(i, j);
+    return 2.0 / 3.0 * S[O_fr_mv + c] * ((fr_wu(o, i + 1u, j) - fr_wu(o, i, j)) + (fr_wv(o, i, j + 1u) - fr_wv(o, i, j))) / P.dx;
+}
+fn fr_txx(o: u32, i: u32, j: u32) -> f32 { let c = cidx(i, j); return 2.0 * fr_mu_c(c) * (fr_wu(o, i + 1u, j) - fr_wu(o, i, j)) / P.dx - fr_dil(o, i, j); }
+fn fr_tyy(o: u32, i: u32, j: u32) -> f32 { let c = cidx(i, j); return 2.0 * fr_mu_c(c) * (fr_wv(o, i, j + 1u) - fr_wv(o, i, j)) / P.dx - fr_dil(o, i, j); }
 // cisaillement γ au nœud (genre k) : non-glissement aux parois (∂u/∂y = ±2u/dx, ∂v/∂x = ±2v/dx)
 fn fr_gamma(o: u32, i: u32, j: u32, k: u32) -> f32 {
     let dx = P.dx;
@@ -203,6 +233,9 @@ fn fr_gamma(o: u32, i: u32, j: u32, k: u32) -> f32 {
     if (k == NK_CEIL) { return -2.0 * (fr_wu(o, i, j - 1u) - fr_uw(o, i, j)) / dx; }
     if (k == NK_LEFT) { return 2.0 * (fr_wv(o, i, j) - fr_uw(o, i, j)) / dx; }
     if (k == NK_RIGHT) { return -2.0 * (fr_wv(o, i - 1u, j) - fr_uw(o, i, j)) / dx; }
+    // bord ouvert : ∂v/∂x = 0 (gauche, droite), ∂u/∂y = 0 (bas, haut)
+    if (k == NK_OPENX) { return (fr_wu(o, i, j) - fr_wu(o, i, j - 1u)) / dx; }
+    if (k == NK_OPENY) { return (fr_wv(o, i, j) - fr_wv(o, i - 1u, j)) / dx; }
     return 0.0;
 }
 // contrainte de cisaillement au nœud : μ_g (parois comprises) + μ_v des fluides (nœuds intérieurs et parois adhérentes, comme
@@ -216,8 +249,14 @@ fn fr_txy(o: u32, i: u32, j: u32) -> f32 {
         if (cq == 0u || mv <= 0.0) { return 0.0; }
         return mv * corner_gamma(fr_wu(o, i, j - 1u), fr_wu(o, i, j), fr_wv(o, i - 1u, j), fr_wv(o, i, j), i, j, cq, o != O_fr_p);
     }
+    if (k > NK_NONE) {
+        // bord ouvert : cisaillement de l'écoulement lui-même, fluides seuls ; faces du bord, données : second membre seulement
+        let mo = fr_node_mv_open(i, j);
+        if (o == O_fr_p || mo <= 0.0) { return 0.0; }
+        return mo * fr_gamma(o, i, j, k);
+    }
     var m = fr_node_avg(O_fr_mu, i, j);
-    if (k == NK_IN || fr_wall(i, j)) { m += fr_node_avg(O_fr_mv, i, j); }
+    if (k == NK_IN) { m += fr_node_mv_in(i, j); } else if (fr_wall(i, j)) { m += fr_node_avg(O_fr_mv, i, j); }
     if (m <= 0.0) { return 0.0; }
     return m * fr_gamma(o, i, j, k);
 }
@@ -225,7 +264,7 @@ fn fr_txy(o: u32, i: u32, j: u32) -> f32 {
 // adhérente)
 fn fr_nodec(i: u32, j: u32, wall: u32) -> f32 {
     let k = fr_kind(i, j);
-    if (k == NK_IN) { return fr_node_avg(O_fr_mu, i, j) + fr_node_avg(O_fr_mv, i, j); }
+    if (k == NK_IN) { return fr_node_avg(O_fr_mu, i, j) + fr_node_mv_in(i, j); }
     if (k == wall) { return 2.0 * (fr_node_avg(O_fr_mu, i, j) + select(0.0, fr_node_avg(O_fr_mv, i, j), fr_wall(i, j))); }
     if (k == NK_NONE && corner_node(i, j) != 0u) { return fr_node_avg(O_fr_mv, i, j); }
     return 0.0;
@@ -263,11 +302,13 @@ fn fr_diag(f: u32) -> f32 {
     let r = fr_rho(f) / D[D_DT];
     if (f < nfu()) {
         let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
-        return r + 2.0 * (fr_mu_c(cidx(i - 1u, j)) + fr_mu_c(cidx(i, j))) / dx2 + (fr_nodec(i, j + 1u, NK_CEIL) + fr_nodec(i, j, NK_FLOOR)) / dx2;
+        let a = cidx(i - 1u, j); let b = cidx(i, j);
+        return r + (2.0 * (fr_mu_c(a) + fr_mu_c(b)) - 2.0 / 3.0 * (S[O_fr_mv + a] + S[O_fr_mv + b])) / dx2 + (fr_nodec(i, j + 1u, NK_CEIL) + fr_nodec(i, j, NK_FLOOR)) / dx2;
     }
     let fv = f - nfu();
     let i = fv % P.nx; let j = fv / P.nx;
-    return r + 2.0 * (fr_mu_c(cidx(i, j - 1u)) + fr_mu_c(cidx(i, j))) / dx2 + (fr_nodec(i + 1u, j, NK_RIGHT) + fr_nodec(i, j, NK_LEFT)) / dx2;
+    let a = cidx(i, j - 1u); let b = cidx(i, j);
+    return r + (2.0 * (fr_mu_c(a) + fr_mu_c(b)) - 2.0 / 3.0 * (S[O_fr_mv + a] + S[O_fr_mv + b])) / dx2 + (fr_nodec(i + 1u, j, NK_RIGHT) + fr_nodec(i, j, NK_LEFT)) / dx2;
 }
 // A w = ρ/dt w − F(w) sur les inconnues
 fn fr_apply(o: u32, f: u32) -> f32 {
@@ -419,18 +460,52 @@ fn k_fr_heat(@builtin(global_invocation_id) g: vec3<u32>) {
         let wgt = select(0.5, 1.0, k == NK_IN);
         // Σ μ_g des cellules non bloquées du nœud = moyenne × nombre
         let tot = mn * fr_node_cnt(ni, nj);
-        phi += select(0.0, wgt * mn * gam * gam * mg / max(tot, 1e-30), k != NK_NONE && tot > 0.0);
+        phi += select(0.0, wgt * mn * gam * gam * mg / max(tot, 1e-30), k < NK_NONE && tot > 0.0);
     }
     var as_ = 0.0;
     for (var k = 0u; k < P.np; k++) { as_ += select(0.0, max(alpha(k, c), 0.0), gran_k(k)); }
     if (as_ <= 0.0) { return; }
-    let n = ncell();
-    let q = D[D_DT] * phi;
+    // sommation compensée, reste d'arrondi reporté au pas suivant (flow.wgsl `epsg_add`, `k_vheat_apply`)
+    let q = D[D_DT] * phi + S[O_hcarry + c];
+    var err = 0.0;
     for (var k = 0u; k < P.np; k++) {
         let a = select(0.0, max(alpha(k, c), 0.0), gran_k(k));
-        S[O_epsg + group_k(k) * n + c] += q * a / as_;
+        err += epsg_add(group_k(k), c, q * a / as_);
     }
+    S[O_hcarry + c] = err;
     cell_sync(c);
+}
+// dissipation de la part implicite des fluides (miroir de fluid_dissipation, AUDIT.md D4), ajoutée à vheat : 2 μ_v (ex² + ey²) −
+// ⅔ μ_v (ex + ey)² dans la cellule, plus sa part des nœuds voisins — intérieurs (μ_n γ², au prorata de 1/μ des quatre mailles),
+// parois adhérentes (aire ½) et coins saillants (aire 1), à parts égales entre les mailles fluides. Les trois cas calculés partout
+// (indices ramenés dans le domaine, identité là où le cas s'applique) puis sélectionnés, sans branche dans la boucle (lavapipe)
+@compute @workgroup_size(64)
+fn k_fv_heat(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell() || fr_blocked(c)) { return; }
+    let o = O_fr_ap;
+    let i = c % P.nx; let j = c / P.nx;
+    let mv = max(S[O_fr_mv + c], 0.0);
+    let ex = (fr_wu(o, i + 1u, j) - fr_wu(o, i, j)) / P.dx;
+    let ey = (fr_wv(o, i, j + 1u) - fr_wv(o, i, j)) / P.dx;
+    var phi = 2.0 * mv * (ex * ex + ey * ey) - 2.0 / 3.0 * mv * (ex + ey) * (ex + ey);
+    let muc = max(S[O_mu_cell + c], 1e-30);
+    for (var q = 0u; q < 4u; q++) {
+        let ni = i + (q & 1u); let nj = j + (q >> 1u);
+        let k = fr_kind(ni, nj);
+        let ii = clamp(ni, 1u, P.nx - 1u); let jj = clamp(nj, 1u, P.ny - 1u);
+        let gam = fr_gamma(o, ni, nj, k);
+        let inv = 1.0 / max(S[O_mu_cell + cidx(ii - 1u, jj - 1u)], 1e-30) + 1.0 / max(S[O_mu_cell + cidx(ii, jj - 1u)], 1e-30)
+            + 1.0 / max(S[O_mu_cell + cidx(ii - 1u, jj)], 1e-30) + 1.0 / max(S[O_mu_cell + cidx(ii, jj)], 1e-30);
+        let e_in = fr_node_mv_in(ii, jj) * gam * gam / (muc * inv);
+        let mn = fr_node_avg(O_fr_mv, ni, nj) / max(fr_node_cnt(ni, nj), 1.0);
+        let cq = corner_node(ii, jj);
+        let gc = corner_gamma(fr_wu(o, ii, jj - 1u), fr_wu(o, ii, jj), fr_wv(o, ii - 1u, jj), fr_wv(o, ii, jj), ii, jj, cq, true);
+        let corner = k == NK_NONE && cq != 0u && ii == ni && jj == nj;
+        let wall = k != NK_IN && k < NK_NONE && fr_wall(ni, nj);
+        phi += select(0.0, e_in, k == NK_IN) + select(0.0, 0.5 * mn * gam * gam, wall) + select(0.0, mn * gc * gc, corner);
+    }
+    S[O_vheat + c] += phi;
 }
 // u* += δ ; budget insuffisant signalé (l'hôte l'augmente au pas suivant)
 @compute @workgroup_size(64)

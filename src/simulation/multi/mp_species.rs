@@ -61,6 +61,8 @@ struct ChemOut {
     q: f64,
     xi: Vec<f64>,
     dt_cell: f64,
+    /// plafond de sous-pas atteint avant la fin du pas : avancement tronqué (NumDiag::chem_truncated, AUDIT.md D3)
+    truncated: bool,
 }
 
 /// état local d'une cellule pendant l'intégration chimique
@@ -272,6 +274,16 @@ pub fn complete_combustion(reg: &super::phases::Registry, alpha: &[f64]) -> Vec<
     n.iter().map(|x| x / tot.max(1e-300)).collect()
 }
 
+/// Diffusion des espèces : fraction θ de la borne de Gershgorin prise par sous-pas (< 1 : principe du maximum), plafond de sous-pas
+const SPECIES_THETA: f64 = 0.9;
+pub(crate) const SPECIES_NSUB_MAX: usize = 2000;
+
+/// moyenne harmonique 2ab/(a + b) (0 si l'un est nul)
+#[inline]
+fn harmonic(a: f64, b: f64) -> f64 {
+    2.0 * a * b / (a + b).max(1e-300)
+}
+
 impl MultiphaseSim {
     // ================================================================ diffusion des espèces
     /// Diffusion de Fick des espèces dans les groupes miscibles (diffusivité propre à chaque espèce + vitesse de correction).
@@ -289,123 +301,261 @@ impl MultiphaseSim {
             }
             // groupe thermique de ce groupe miscible : la diffusion déplace masse ET énergie à sa température
             let gt = self.group_of[g[0]];
-            // diffusivités locales D_k(T, p) × F_eff (flamme épaissie)
-            let dloc: Vec<Vec<f64>> = g
-                .iter()
-                .map(|&k| {
-                    super::mp_par::collect(n, super::mp_par::MIN_HEAVY, |c| {
-                        if self.is_solid(c) { 0.0 } else { self.reg.phases[k].diffusivity_at(self.tg[gt][c], self.p[c]).max(0.0) * self.flame_factor[c].max(1.0) }
-                    })
-                })
-                .collect();
-            let dmax = dloc.iter().flat_map(|v| v.iter()).fold(0.0f64, |a, &b| a.max(b));
+            let ng = g.len();
+            use super::multiphase::SyncPtr;
+            use super::mp_par::{for_ranges, for_rows, MIN_HEAVY};
+            // Diffusivités locales D_k(T, p) × F_eff (flamme épaissie), rangées par maille : dl[c·ng + q]. La puissance réelle de
+            // diffusivity_at (T^1.75 des gaz, le plus coûteux) ne dépend de l'espèce que par T_ref : calculée une fois par maille et par
+            // T_ref distincte (diffusivity_factors, mêmes arrondis que diffusivity_at).
+            let keys: Vec<Option<u64>> = g.iter().map(|&k| self.reg.phases[k].diffusivity_factor_key()).collect();
+            let src: Vec<Option<usize>> = (0..ng).map(|q| keys[q].and_then(|key| (0..q).find(|&r| keys[r] == Some(key)))).collect();
+            let mut dl = vec![0.0; n * ng];
+            {
+                let dp = SyncPtr(dl.as_mut_ptr());
+                let (this, src) = (&*self, &src);
+                for_ranges(n, MIN_HEAVY, |lo, hi| {
+                    let mut fac = [(0.0f64, 0.0f64); super::phases::MAX_PHASES];
+                    for c in lo..hi {
+                        if this.is_solid(c) {
+                            continue;
+                        }
+                        let (t, p, ff) = (this.tg[gt][c], this.p[c], this.flame_factor[c].max(1.0));
+                        for (q, &k) in g.iter().enumerate() {
+                            let ph = &this.reg.phases[k];
+                            fac[q] = match src[q] {
+                                Some(r) => fac[r],
+                                None => ph.diffusivity_factors(t, p),
+                            };
+                            // SAFETY : la maille c n'est écrite que par sa tranche
+                            unsafe {
+                                *dp.at(c * ng + q) = (ph.diffusivity * fac[q].0 * fac[q].1).max(0.0) * ff;
+                            }
+                        }
+                    }
+                });
+            }
+            let dmax = dl.iter().fold(0.0f64, |a, &b| a.max(b));
             if dmax <= 0.0 {
                 continue;
             }
-            let nsub = ((dt * dmax / (0.2 * dx * dx)).ceil() as usize).clamp(1, 500);
+            let bodies = self.has_bodies();
+            // part ouverte de la face (a, b), a < b, b voisine de droite ou du haut de a (corps rigides ; 1 sans corps)
+            let open = |s: &MultiphaseSim, a: usize, b: usize| -> f64 {
+                if !bodies {
+                    1.0
+                } else if b == a + 1 {
+                    s.u_open(b % nx, b / nx)
+                } else {
+                    s.v_open(b % nx, b / nx)
+                }
+            };
+            // Coefficient de la face pour une espèce (AUDIT.md D2) : moyenne HARMONIQUE de m·D (m masse volumique du groupe, D la
+            // diffusivité) — exacte pour deux couches en série (flux continu ; c'est aussi la masse volumique d'un mélange moitié-moitié
+            // des deux mailles) et bornée par 2·min(m D). Avec la moyenne arithmétique des masses, une maille d'hydrogène voisine de
+            // l'air échangeait comme si elle était 8 fois plus dense : le pas explicite permis la vidait de 160 % par face.
+            let mg0: Vec<f64> = super::mp_par::collect(n, MIN_HEAVY, |c| {
+                if self.is_solid(c) { 0.0 } else { g.iter().map(|&k| self.mass[k][c].max(0.0)).sum() }
+            });
+            // Somme, sur les faces de chaque maille, du plus grand coefficient des espèces : borne de Gershgorin du sous-pas et parts
+            // du limiteur de positivité. La masse du groupe d'une maille ne change pas pendant la diffusion (Σ_q J_q = 0 à chaque face),
+            // ni les diffusivités : calculée une fois. Chaque face n'est évaluée qu'une fois (face (c, c + 1) rangée en cfx[c], (c, c + nx)
+            // en cfy[c] ; −1 : face sans diffusion), la moyenne harmonique étant symétrique au bit près.
+            let (mut cfx, mut cfy) = (vec![-1.0; n], vec![-1.0; n]);
+            {
+                let (px, py) = (SyncPtr(cfx.as_mut_ptr()), SyncPtr(cfy.as_mut_ptr()));
+                let (this, mg0_, dl_, open_) = (&*self, &mg0, &dl, &open);
+                let coef = |a: usize, b: usize| -> f64 {
+                    if this.is_solid(a) || this.is_solid(b) || mg0_[a] <= 1e-12 || mg0_[b] <= 1e-12 {
+                        return -1.0;
+                    }
+                    let mut cm = 0.0f64;
+                    for q in 0..ng {
+                        cm = cm.max(harmonic(mg0_[a] * dl_[a * ng + q], mg0_[b] * dl_[b * ng + q]));
+                    }
+                    open_(this, a, b) * cm
+                };
+                for_rows(ny, nx, MIN_HEAVY, |j| {
+                    for i in 0..nx {
+                        let c = j * nx + i;
+                        // SAFETY : les faces de droite et du haut de la maille c ne sont écrites que par sa ligne
+                        unsafe {
+                            if i + 1 < nx {
+                                *px.at(c) = coef(c, c + 1);
+                            }
+                            if j + 1 < ny {
+                                *py.at(c) = coef(c, c + nx);
+                            }
+                        }
+                    }
+                });
+            }
+            let csum: Vec<f64> = super::mp_par::collect(n, MIN_HEAVY, |c| {
+                if self.is_solid(c) || mg0[c] <= 1e-12 {
+                    return 0.0;
+                }
+                let (i, j) = (c % nx, c / nx);
+                let mut s = 0.0;
+                for v in [(i > 0).then(|| cfx[c - 1]), (i + 1 < nx).then(|| cfx[c]), (j > 0).then(|| cfy[c - nx]), (j + 1 < ny).then(|| cfy[c])].into_iter().flatten() {
+                    if v >= 0.0 {
+                        s += v;
+                    }
+                }
+                s
+            });
+            // sous-pas : ds · Σ_faces coef / (m_c dx²) ≤ θ dans chaque maille — la mise à jour explicite d'une fraction massique y est
+            // alors une moyenne pondérée positive de ses voisines (principe du maximum ; positivité sans limiteur)
+            let lmax = (0..n).filter(|&c| mg0[c] > 1e-12).map(|c| csum[c] / (mg0[c] * dx * dx)).fold(0.0f64, f64::max);
+            let need = (dt * lmax / SPECIES_THETA).ceil().max(1.0);
+            if need > SPECIES_NSUB_MAX as f64 {
+                self.diag.species_nsub_capped += 1;
+            }
+            let nsub = (need.min(SPECIES_NSUB_MAX as f64)) as usize;
             let ds = dt / nsub as f64;
-            let ng = g.len();
+            let limited = std::sync::atomic::AtomicU64::new(0);
             // (choix de la forme selon la taille seulement : le résultat ne dépend pas du nombre de fils)
             let par = n >= 2048;
+            // par maille et par espèce (indice c·ng + q) : fraction massique, m·D, énergie interne massique à la température du groupe
             let mut mg = vec![0.0; n];
-            let mut y: Vec<Vec<f64>> = vec![vec![0.0; n]; ng];
+            let (mut y, mut md, mut ek) = (vec![0.0; n * ng], vec![0.0; n * ng], vec![0.0; n * ng]);
+            // flux des faces (grandes grilles) : face (c, c + 1) en c, (c, c + nx) en c ; masses par espèce, énergie, face active
+            let (mut fx, mut fy) = if par { (vec![0.0; n * ng], vec![0.0; n * ng]) } else { (vec![], vec![]) };
+            let (mut ex, mut ey) = if par { (vec![0.0; n], vec![0.0; n]) } else { (vec![], vec![]) };
+            let (mut okx, mut oky) = if par { (vec![false; n], vec![false; n]) } else { (vec![], vec![]) };
             let mut new_m: Vec<Vec<f64>> = vec![vec![0.0; n]; ng];
             let mut new_e = vec![0.0; n];
             for _ in 0..nsub {
-                // masse du groupe et fractions massiques
+                // masse du groupe, fractions massiques, m·D et énergies internes des espèces (température du sous-pas)
                 {
-                    let mp = super::multiphase::SyncPtr(mg.as_mut_ptr());
-                    let yp: Vec<super::multiphase::SyncPtr<f64>> = y.iter_mut().map(|v| super::multiphase::SyncPtr(v.as_mut_ptr())).collect();
-                    let this = &*self;
-                    super::mp_par::for_ranges(n, super::mp_par::MIN_HEAVY, |lo, hi| {
+                    let mp = SyncPtr(mg.as_mut_ptr());
+                    let (yp, mdp, ekp) = (SyncPtr(y.as_mut_ptr()), SyncPtr(md.as_mut_ptr()), SyncPtr(ek.as_mut_ptr()));
+                    let (this, dl_) = (&*self, &dl);
+                    for_ranges(n, MIN_HEAVY, |lo, hi| {
                         for c in lo..hi {
                             let m: f64 = if this.is_solid(c) { 0.0 } else { g.iter().map(|&k| this.mass[k][c].max(0.0)).sum() };
-                            // SAFETY : la cellule c n'est écrite que par sa tranche
+                            let t = this.tg[gt][c];
+                            // SAFETY : la maille c n'est écrite que par sa tranche
                             unsafe {
                                 *mp.at(c) = m;
                                 for (q, &k) in g.iter().enumerate() {
-                                    *yp[q].at(c) = if m > 0.0 { this.mass[k][c].max(0.0) / m } else { 0.0 };
+                                    *yp.at(c * ng + q) = if m > 0.0 { this.mass[k][c].max(0.0) / m } else { 0.0 };
+                                    *mdp.at(c * ng + q) = m * dl_[c * ng + q];
+                                    *ekp.at(c * ng + q) = this.reg.phases[k].e_int(t);
                                 }
                             }
                         }
                     });
                 }
-                // flux à travers la face (a, b), a < b, de a vers b : même calcul vu des deux cellules ⇒ conservation exacte
+                // flux à travers la face (a, b), a < b, de a vers b, évalué une seule fois ⇒ conservation exacte
                 let this = &*self;
-                let (mg_, y_, dl_) = (&mg, &y, &dloc);
-                let bodies = this.has_bodies();
+                let (mg_, y_, md_, ek_, cs_, lim_) = (&mg, &y, &md, &ek, &csum, &limited);
+                let open_ = &open;
                 let face = |a: usize, b: usize, out: &mut [f64; super::phases::MAX_PHASES], ef: &mut f64| -> bool {
                     if this.is_solid(a) || this.is_solid(b) || mg_[a] <= 1e-12 || mg_[b] <= 1e-12 {
                         return false;
                     }
                     // corps rigides : diffusion par la part ouverte de la face (b voisine de droite ou du haut de a) ; sans corps : 1
-                    let op = if !bodies {
-                        1.0
-                    } else if b == a + 1 {
-                        this.u_open(b % nx, b / nx)
-                    } else {
-                        this.v_open(b % nx, b / nx)
-                    };
+                    let op = open_(this, a, b);
                     if op == 0.0 {
                         return false;
                     }
-                    let mbar = 0.5 * (mg_[a] + mg_[b]);
+                    let (ya, yb) = (&y_[a * ng..(a + 1) * ng], &y_[b * ng..(b + 1) * ng]);
+                    let (da, db) = (&md_[a * ng..(a + 1) * ng], &md_[b * ng..(b + 1) * ng]);
                     let mut jsum = 0.0;
+                    let mut cm = 0.0f64;
                     for q in 0..ng {
-                        let (da, db) = (dl_[q][a], dl_[q][b]);
-                        let dk = 2.0 * da * db / (da + db).max(1e-300);
-                        out[q] = op * (dk * mbar * (y_[q][a] - y_[q][b]) / (dx * dx) * ds);
+                        let dk = harmonic(da[q], db[q]);
+                        cm = cm.max(dk);
+                        out[q] = op * (dk * (ya[q] - yb[q]) / (dx * dx) * ds);
                         jsum += out[q];
                     }
+                    // positivité : une face n'emporte au plus que sa part op·coef/Σ_faces de la masse de l'espèce dans la donneuse — sous
+                    // la borne du sous-pas elle n'en emporte qu'une fraction θ, et le limiteur n'agit pas (compté s'il agit)
+                    let share = |d: usize| if cs_[d] > 0.0 { (op * cm / cs_[d]).min(1.0) } else { 0.0 };
+                    let (sh_a, sh_b) = (share(a), share(b));
                     let mut scale = 1.0f64;
                     for (q, &k) in g.iter().enumerate() {
-                        out[q] -= 0.5 * (y_[q][a] + y_[q][b]) * jsum;
-                        let avail = 0.25 * if out[q] > 0.0 { this.mass[k][a].max(0.0) } else { this.mass[k][b].max(0.0) };
+                        out[q] -= 0.5 * (ya[q] + yb[q]) * jsum;
+                        let (don, sh) = if out[q] > 0.0 { (a, sh_a) } else { (b, sh_b) };
+                        let avail = sh * this.mass[k][don].max(0.0);
                         if out[q].abs() > avail {
                             scale = scale.min(avail / out[q].abs());
                         }
                     }
+                    if scale < 1.0 {
+                        lim_.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    // énergie emportée : chaque espèce à la température de sa maille donneuse
                     *ef = 0.0;
-                    for (q, &k) in g.iter().enumerate() {
+                    for q in 0..ng {
                         out[q] *= scale;
-                        let t_don = if out[q] > 0.0 { this.tg[gt][a] } else { this.tg[gt][b] };
-                        *ef += out[q] * this.reg.phases[k].e_int(t_don);
+                        let e_don = if out[q] > 0.0 { ek_[a * ng + q] } else { ek_[b * ng + q] };
+                        *ef += out[q] * e_don;
                     }
                     true
                 };
-                let nm: Vec<super::multiphase::SyncPtr<f64>> = new_m.iter_mut().map(|v| super::multiphase::SyncPtr(v.as_mut_ptr())).collect();
-                let ne = super::multiphase::SyncPtr(new_e.as_mut_ptr());
-                let row = |j: usize| {
-                    let mut out = [0.0f64; super::phases::MAX_PHASES];
-                    let mut ef = 0.0;
-                    for i in 0..nx {
-                        let c = j * nx + i;
-                        let mut dm = [0.0f64; super::phases::MAX_PHASES];
-                        let mut de = 0.0;
-                        let nbs = [(i > 0).then(|| c - 1), (i + 1 < nx).then(|| c + 1), (j > 0).then(|| c - nx), (j + 1 < ny).then(|| c + nx)];
-                        for b in nbs.into_iter().flatten() {
-                            let (lo, hi) = if c < b { (c, b) } else { (b, c) };
-                            if face(lo, hi, &mut out, &mut ef) {
-                                let sgn = if c == lo { -1.0 } else { 1.0 };
+                if par {
+                    // grandes grilles : flux de chaque face (par lignes en parallèle), puis bilan de chaque maille sur ses faces gauche,
+                    // droite, basse, haute (dans cet ordre, toujours le même : résultat indépendant du nombre de fils)
+                    {
+                        let (fxp, fyp, exp, eyp) = (SyncPtr(fx.as_mut_ptr()), SyncPtr(fy.as_mut_ptr()), SyncPtr(ex.as_mut_ptr()), SyncPtr(ey.as_mut_ptr()));
+                        let (oxp, oyp) = (SyncPtr(okx.as_mut_ptr()), SyncPtr(oky.as_mut_ptr()));
+                        for_rows(ny, nx, MIN_HEAVY, |j| {
+                            let mut out = [0.0f64; super::phases::MAX_PHASES];
+                            let mut ef = 0.0;
+                            for i in 0..nx {
+                                let c = j * nx + i;
+                                // SAFETY : les faces de droite et du haut de la maille c ne sont écrites que par sa ligne
+                                unsafe {
+                                    let okr = i + 1 < nx && face(c, c + 1, &mut out, &mut ef);
+                                    *oxp.at(c) = okr;
+                                    if okr {
+                                        for q in 0..ng {
+                                            *fxp.at(c * ng + q) = out[q];
+                                        }
+                                        *exp.at(c) = ef;
+                                    }
+                                    let okt = j + 1 < ny && face(c, c + nx, &mut out, &mut ef);
+                                    *oyp.at(c) = okt;
+                                    if okt {
+                                        for q in 0..ng {
+                                            *fyp.at(c * ng + q) = out[q];
+                                        }
+                                        *eyp.at(c) = ef;
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    let nm: Vec<SyncPtr<f64>> = new_m.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
+                    let ne = SyncPtr(new_e.as_mut_ptr());
+                    let (fx_, fy_, ex_, ey_, okx_, oky_) = (&fx, &fy, &ex, &ey, &okx, &oky);
+                    for_rows(ny, nx, MIN_HEAVY, |j| {
+                        for i in 0..nx {
+                            let c = j * nx + i;
+                            let mut dm = [0.0f64; super::phases::MAX_PHASES];
+                            let mut de = 0.0;
+                            // (face rangée, signe : la maille reçoit le flux de gauche et du bas, cède celui de droite et du haut)
+                            let nbs = [
+                                (i > 0 && okx_[c - 1]).then(|| (&fx_[(c - 1) * ng..c * ng], ex_[c - 1], 1.0)),
+                                (i + 1 < nx && okx_[c]).then(|| (&fx_[c * ng..(c + 1) * ng], ex_[c], -1.0)),
+                                (j > 0 && oky_[c - nx]).then(|| (&fy_[(c - nx) * ng..(c - nx + 1) * ng], ey_[c - nx], 1.0)),
+                                (j + 1 < ny && oky_[c]).then(|| (&fy_[c * ng..(c + 1) * ng], ey_[c], -1.0)),
+                            ];
+                            for (fl, ef, sgn) in nbs.into_iter().flatten() {
                                 for q in 0..ng {
-                                    dm[q] += sgn * out[q];
+                                    dm[q] += sgn * fl[q];
                                 }
                                 de += sgn * ef;
                             }
-                        }
-                        // SAFETY : la cellule c n'est écrite que par sa ligne
-                        unsafe {
-                            for (q, &k) in g.iter().enumerate() {
-                                *nm[q].at(c) = (this.mass[k][c] + dm[q]).max(0.0);
+                            // SAFETY : la maille c n'est écrite que par sa ligne
+                            unsafe {
+                                for (q, &k) in g.iter().enumerate() {
+                                    *nm[q].at(c) = (this.mass[k][c] + dm[q]).max(0.0);
+                                }
+                                *ne.at(c) = this.eg[gt][c] + de;
                             }
-                            *ne.at(c) = this.eg[gt][c] + de;
                         }
-                    }
-                };
-                if par {
-                    // grandes grilles : chaque cellule rassemble les flux de ses 4 faces (chaque face calculée deux fois, identiquement),
-                    // par tranches de lignes en parallèle
-                    super::mp_par::for_rows(ny, nx, super::mp_par::MIN_HEAVY, row);
+                    });
                 } else {
                     // séquentiel : chaque face une seule fois, répartie sur ses deux cellules
                     for (q, &k) in g.iter().enumerate() {
@@ -441,6 +591,7 @@ impl MultiphaseSim {
                 std::mem::swap(&mut self.eg[gt], &mut new_e);
                 self.sync_cells(|_| true);
             }
+            self.diag.species_limited += limited.into_inner();
         }
     }
 
@@ -667,6 +818,7 @@ impl MultiphaseSim {
                 self.reacted[j] += o.xi[j] * a2;
             }
             dt_next = dt_next.min(o.dt_cell);
+            self.diag.chem_truncated += o.truncated as u64;
         }
         self.sync_cells(|c| touched[c]);
         let v = if dt_next.is_finite() { dt_next.max(1e-8) } else { f64::INFINITY };
@@ -1038,7 +1190,8 @@ impl MultiphaseSim {
             // pas de temps suivant : expansion visée `target` par pas
             let dv = (cc.volume(p, t_new) - v0).abs() / v0.max(1e-300);
             let dt_cell = if dv > 1e-3 { target * if stopped { tl } else { dt } / dv } else { f64::INFINITY };
-            Some(ChemOut { c, m: cc.m, temp: t_new, q, xi: xi_tot, dt_cell })
+            let truncated = !stopped && tl < dt * (1.0 - 1e-12);
+            Some(ChemOut { c, m: cc.m, temp: t_new, q, xi: xi_tot, dt_cell, truncated })
         }
     }
 

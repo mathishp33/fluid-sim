@@ -974,6 +974,9 @@ fn auto_scales(sim: &MultiphaseSim, o: &RenderOpts) -> AutoScales {
             }
         }
     }
+    // vorticité sous la résolution des vitesses (1e-6 |u|max par maille, une quinzaine d'ulp f32) : bruit d'arrondi, affiché presque
+    // noir au lieu d'être porté à pleine échelle (flamme plane à 2.4 m/s : 6e-11 m/s par maille en f64, 1.5e-11 en f32)
+    let wmax = wmax.max(1e-6 * smax);
     AutoScales { pmax, rmin, rmax, smax, qmax, dmax, wmax }
 }
 
@@ -1221,6 +1224,8 @@ pub struct MpStats {
     pub flame_factor: f64,
     /// (nom, avancement cumulé mol/m) par réaction
     pub reactions: Vec<(String, f64)>,
+    /// compteurs des garde-fous numériques (calcul CPU, AUDIT.md)
+    pub diag: super::multiphase::NumDiag,
 }
 
 pub fn compute_stats(sim: &MultiphaseSim) -> MpStats {
@@ -1252,6 +1257,7 @@ pub fn compute_stats(sim: &MultiphaseSim) -> MpStats {
     st.heat_input = sim.energy_input;
     st.effects = sim.special_count();
     st.rollbacks = sim.rollbacks;
+    st.diag = sim.diag;
     st.chem_heat = sim.chem_heat;
     st.radiated = sim.radiated;
     st.chem_power = sim.heat_release.iter().sum::<f64>() * sim.dx * sim.dx;

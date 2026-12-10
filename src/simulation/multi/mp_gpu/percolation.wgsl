@@ -333,7 +333,7 @@ fn k_sk_mark(@builtin(global_invocation_id) g: vec3<u32>) {
     let now = sk_now(c);
     let was = S[O_skel + c] > 0.5;
     if (now && !was) {
-        let pa = S[O_prel + c] + P.p0;
+        let pa = S[O_prel + c] + p0();
         let s0 = clamp(S[O_dc_ps + c], 0.0, max(pa - 2.0 * P_FLOOR, 0.0));
         S[O_sig + c] = s0;
         S[O_prel + c] -= s0;
@@ -400,7 +400,7 @@ fn k_sk_update(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoc
         let s0 = S[O_sig + c];
         let s1 = max(s0 + S[O_cx + c], 0.0);
         S[O_sig + c] = s1;
-        v[0] = abs(s1 - s0) / max(0.1, 2e-6 * max(S[O_prel + c] + P.p0 + s1, 0.0));
+        v[0] = abs(s1 - s0) / max(0.1, 2e-6 * max(S[O_prel + c] + p0() + s1, 0.0));
     }
     wg_reduce(v, 1u, 1u, l.x, w.x, 0u);
 }

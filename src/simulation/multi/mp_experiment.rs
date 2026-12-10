@@ -2636,6 +2636,21 @@ fn stats_columns(sim: &MultiphaseSim) -> Vec<String> {
         v.push("chaleur de réaction (J/m)".into());
         v.push("puissance chimique (W/m)".into());
         v.push("énergie rayonnée (J/m)".into());
+        v.push("chimie tronquée : mailles".into());
+    }
+    // garde-fous numériques (NumDiag, AUDIT.md ; calcul CPU — le GPU ne les compte pas) : nuls dans un calcul sain
+    for s in [
+        "plancher d'énergie : mailles",
+        "plancher d'énergie : énergie ajoutée (J/m)",
+        "travail de pression borné : mailles",
+        "travail de pression borné : énergie créée (J/m)",
+        "quantité de mouvement écrêtée : faces",
+        "diffusion des espèces limitée : flux",
+        "diffusion des espèces : sous-pas plafonnés",
+        "pas refaits : état invalide",
+        "pas refaits : Courant",
+    ] {
+        v.push(s.into());
     }
     v
 }
@@ -2645,9 +2660,12 @@ fn stats_values(sim: &MultiphaseSim) -> Vec<f64> {
     let mut v = vec![st.dt, st.pressure_iters as f64, st.rollbacks as f64];
     v.extend(st.phases.iter().map(|p| p.1));
     v.extend([st.kinetic, st.internal, st.t_min, st.t_max, st.p_min, st.p_max, st.speed_max, st.heat_input]);
+    let d = &st.diag;
     if !sim.reg.reactions.is_empty() {
-        v.extend([st.chem_heat, st.chem_power, st.radiated]);
+        v.extend([st.chem_heat, st.chem_power, st.radiated, d.chem_truncated as f64]);
     }
+    v.extend([d.energy_floor_count as f64, d.energy_floor_added, d.pw_clipped as f64, d.pw_clip_energy, d.momentum_clamped as f64]);
+    v.extend([d.species_limited as f64, d.species_nsub_capped as f64, d.rollback_state as f64, d.rollback_courant as f64]);
     v
 }
 
@@ -2759,6 +2777,8 @@ pub struct Runner {
     regs: std::collections::HashMap<usize, RegState>,
     /// journal muet (répétitions au-delà de la troisième)
     quiet: bool,
+    /// chimie tronquée au plafond de sous-pas déjà signalée au journal (AUDIT.md D3)
+    chem_trunc_noted: bool,
     probes: Vec<Probe>,
     stats: bool,
     /// en-têtes des colonnes des mesures (t, pas, puis les mesures)
@@ -2836,6 +2856,7 @@ impl Runner {
             when: vec![],
             regs: Default::default(),
             quiet: false,
+            chem_trunc_noted: false,
             probes: vec![],
             stats: false,
             columns: vec!["t (s)".into(), "pas".into()],
@@ -4276,6 +4297,15 @@ impl Runner {
             }
         }
         self.sim.dt_max = dt_max0;
+        // chimie tronquée au plafond de sous-pas (AUDIT.md D3) : signalée au journal la première fois (puis colonne des statistiques)
+        if self.sim.diag.chem_truncated > 0 && !self.chem_trunc_noted && !self.quiet {
+            self.chem_trunc_noted = true;
+            self.note(format!(
+                "avertissement : la chimie a atteint son plafond de sous-pas dans {} maille(s), avancement du pas tronqué (réaction trop \
+                 raide pour le pas ; « chimie tronquée » dans les statistiques)",
+                self.sim.diag.chem_truncated
+            ));
+        }
         // pas effondré (aussi sur le GPU) : une vitesse s'emballe vers la limite, les pas acceptés raccourcissent sans fin
         let collapse = super::mp_step::DT_COLLAPSE;
         if self.sim.diverged || (self.sim.last_dt < collapse && remaining > 1e3 * collapse) {

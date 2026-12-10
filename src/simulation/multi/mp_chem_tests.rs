@@ -142,8 +142,9 @@ fn methane_air_laminar_flame_speed_and_adiabatic_temperature() {
     println!("CH4–air : U_lab = {u_lab:.3} m/s, T_b = {tb_max:.0} K, σ = {sigma:.2}, S_L = {s_l:.3} m/s");
     // références : T_ad (équilibre complet, 1 atm, 298 K) = 2226 K — le modèle (dissociation CO2/H2O, sans radicaux OH, H, O) donne
     // 2230–2320 K ; S_L = 0.36–0.40 m/s mesurée (stœchiométrique, 1 atm), cible du calage du mécanisme global 0.38. Le modèle donne
-    // 0.384 m/s (2231 K). Il donnait 0.47–0.49 tant que la correction de fermeture faisait osciller l'écoulement (flamme pulsée par
-    // l'acoustique du tube) : bornes resserrées pour détecter ce genre de régression
+    // 0.390 m/s (2234 K ; 0.384 m/s et 2231 K avant la diffusion des espèces en moyenne harmonique, AUDIT.md D2). Il donnait
+    // 0.47–0.49 tant que la correction de fermeture faisait osciller l'écoulement (flamme pulsée par l'acoustique du tube) : bornes
+    // resserrées pour détecter ce genre de régression
     assert!(tb_max > 2150.0 && tb_max < 2340.0, "T_b = {tb_max}");
     assert!(s_l > 0.34 && s_l < 0.43, "S_L = {s_l}");
 }
@@ -318,6 +319,62 @@ fn species_diffusion_moves_no_net_mass_and_hydrogen_diffuses_fastest() {
     }
     let beyond = |k: usize| (22..40).map(|i| s.mass[k][s.idx(i, 1)] / s.reg.phases[k].molar_mass).sum::<f64>();
     assert!(beyond(h2) > 3.0 * beyond(co2), "H2 {} vs CO2 {}", beyond(h2), beyond(co2));
+}
+
+#[test]
+fn hydrogen_and_nitrogen_interdiffuse_like_the_two_layer_solution_without_the_limiter() {
+    // AUDIT.md D2 : H2 pur (à gauche) contre N2 pur, même T, même p, même D. Pendant la diffusion seule, la masse volumique ρ du
+    // groupe de chaque maille ne change pas : ρ(x) ∂y/∂t = ∂x(ρ D ∂x y), deux couches de ρ différents. Solution des couches
+    // semi-infinies : y = 1 − C erfc(−ξ) à gauche, C' erfc(ξ) à droite, ξ = x/(2√(D t)), C = ρ_d/(ρ_g + ρ_d), C' = ρ_g/(ρ_g + ρ_d)
+    // — à l'interface y = ρ_g/(ρ_g + ρ_d) ≈ 0.067. Le coefficient de face harmonique de m·D la donne ; la moyenne arithmétique des
+    // masses vidait la maille d'hydrogène 8 fois trop vite, rattrapée par un limiteur à 25 % qui ne doit plus agir.
+    let lib = MaterialLibrary::default().with_combustion();
+    let b = lib.build().unwrap();
+    let (nx, dx) = (200, 5e-4);
+    let mut s = MultiphaseSim::new(nx, 3, dx, b.registry, b.ambient);
+    s.ambient_mix = b.ambient_mix.clone();
+    s.gravity = [0.0, 0.0];
+    let (h2, n2) = (idx(&s.reg, H2), idx(&s.reg, N2));
+    let d = 5e-5;
+    for k in [h2, n2] {
+        s.reg.phases[k].diffusivity = d;
+        s.reg.phases[k].t_ref = 293.15;
+    }
+    let np = s.reg.phases.len();
+    let mut left = vec![0.0; np];
+    left[h2] = 1.0;
+    let mut right = vec![0.0; np];
+    right[n2] = 1.0;
+    let x0 = 0.5 * nx as f64 * dx;
+    s.paint_mixture(move |x, _| Some(if x < x0 { left.clone() } else { right.clone() }));
+    s.finalize_init(|_, _| 293.15);
+    s.refresh();
+    let (rl, rr) = (s.mass[h2][s.idx(10, 1)], s.mass[n2][s.idx(nx - 10, 1)]);
+    let m_h2 = s.total_mass(h2);
+    let t_end = 0.2;
+    for _ in 0..20 {
+        s.diffuse_species(t_end / 20.0);
+    }
+    let (cl, cr) = (rr / (rl + rr), rl / (rl + rr));
+    let w = 2.0 * (d * t_end).sqrt();
+    let mut emax = 0.0f64;
+    for i in 0..nx {
+        let c = s.idx(i, 1);
+        let m: f64 = (0..np).map(|k| s.mass[k][c]).sum();
+        let y = s.mass[h2][c] / m;
+        let x = (i as f64 + 0.5) * dx - x0;
+        let ya = if x < 0.0 { 1.0 - cl * (1.0 - erf(-x / w)) } else { cr * (1.0 - erf(x / w)) };
+        assert!((-1e-12..=1.0 + 1e-12).contains(&y), "y = {y} hors de [0, 1] en {i}");
+        emax = emax.max((y - ya).abs());
+    }
+    eprintln!(
+        "ρ_g = {rl:.4}, ρ_d = {rr:.4} ; y(interface) = {cr:.4} ; écart max à la solution {emax:.2e} ; limiteur {} ; plafonds {}",
+        s.diag.species_limited, s.diag.species_nsub_capped
+    );
+    assert!(emax < 0.01, "écart max {emax}");
+    assert_eq!(s.diag.species_limited, 0, "le limiteur de positivité a agi");
+    assert_eq!(s.diag.species_nsub_capped, 0);
+    assert!((s.total_mass(h2) - m_h2).abs() < 1e-12 * m_h2);
 }
 
 #[test]
@@ -846,7 +903,8 @@ fn a_gunpowder_heap_on_an_open_bottom_has_no_runaway_jet() {
     // le tas de poudre de la fenêtre multiphasique quand l'écran de départ ouvre le bas (« Outlet ») : 16 × 16 mailles de 1 cm, le
     // tas posé sur le bord ouvert. Le gaz qui sort du pied du tas par le bas accélérait sans fin (la face d'un bord ouvert n'avait
     // pas de convection) : 1000 m/s en 18 pas, puis pas effondré et divergence au 29e. Bernoulli à la sortie : moins de 500 m/s. Sans
-    // sol, le souffle chasse le tas par le bas avant qu'il ait brûlé (plus de 90 % de la poudre) ; masse conservée, sorties comprises
+    // sol, le souffle chasse le tas par le bas avant qu'il ait brûlé (plus de 90 % de la poudre, la fin en 30 ms : 2.3 % de poudre
+    // restante à 20 ms, 1.1 % à 30 ms, 0.3 % à 40 ms) ; masse conservée, sorties comprises
     use super::mp_materials::POUDRE;
     use super::mp_tests::P_ATM;
     let mut s = build_scenario_with(&MaterialLibrary::default(), MpScenario::Gunpowder, 16, 16, 0.01, 9.81).unwrap();
@@ -856,7 +914,7 @@ fn a_gunpowder_heap_on_an_open_bottom_has_no_runaway_jet() {
     let kept = |s: &MultiphaseSim| (0..np).map(|q| s.total_mass(q) - s.boundary_flux[q]).sum::<f64>();
     let (m0, all0) = (s.total_mass(w), kept(&s));
     let mut vmax = 0.0f64;
-    while s.time < 0.02 && !s.diverged {
+    while s.time < 0.03 && !s.diverged {
         s.step();
         vmax = vmax.max(s.max_speed());
     }
@@ -867,6 +925,7 @@ fn a_gunpowder_heap_on_an_open_bottom_has_no_runaway_jet() {
     assert!(vmax < 700.0, "jet qui s'emballe : {vmax} m/s");
     assert!((kept(&s) / all0 - 1.0).abs() < 1e-9, "masse : {all0} → {}", kept(&s));
     assert!(left < 0.02, "tas resté en place : {left}");
+    assert!(out > 0.9, "tas brûlé sur place plutôt que chassé : {out} sorti");
 }
 
 /// Lit tassé de 4 × 6 mailles de 1 cm, sans gravité ni chimie, dans l'azote : braises de charbon de bois (1450 K) dans les 3 rangées du

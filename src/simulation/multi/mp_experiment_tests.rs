@@ -747,13 +747,15 @@ clapet rect (0.1, 0.05) (0.11, 0.1) vers le bas seuil 300 Pa
 #[test]
 fn a_check_valve_lets_water_through_one_way_only() {
     // rupture de barrage, haut ouvert, clapet sur toute la hauteur à x = 15 cm : l'eau passe à droite et n'en revient jamais —
-    // le ballottement la pompe d'un côté (sans clapet, les niveaux s'égalisent : 62 % de l'eau à droite)
+    // le ballottement la pompe d'un côté (sans clapet, les niveaux s'égalisent : 62 % de l'eau à droite). Le reflux se lit sur le
+    // débit à la sortie du clapet, compté par le solveur : la masse de droite peut baisser sans reflux, quand une gerbe sort par le
+    // haut ouvert (0.0099 kg/m vers 1.07 s depuis la pesanteur aux interfaces, AUDIT.md N3)
     let text = |dir: &str, t: &str| {
         format!(
             "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm
 bord haut ouvert
 clapet rect (0.15, 0) (0.16, 0.3) vers {dir}
-mesurer toutes les 20 ms : masse \"eau\" dans rect (0.16, 0) (0.4, 0.3), masse \"eau\" dans rect (0, 0) (0.15, 0.3)
+mesurer toutes les 20 ms : masse \"eau\" dans rect (0.16, 0) (0.4, 0.3), masse \"eau\" dans rect (0, 0) (0.15, 0.3), débit massique \"eau\" à travers ligne (0.16, 0) (0.16, 0.3)
 simuler {t}
 "
         )
@@ -765,10 +767,9 @@ simuler {t}
         r
     };
     let check = |r: &Runner, what: &str| -> f64 {
-        let mut prev = 0.0f64;
+        // débit moyen depuis le relevé précédent (20 ms) : pas plus de 1e-4 kg/m à rebours
         for row in &r.rows {
-            assert!(row[2] >= prev - 1e-4, "{what} : l'eau repasse le clapet à t = {} ({} puis {} kg/m)", row[0], prev, row[2]);
-            prev = prev.max(row[2]);
+            assert!(row[4] * 0.02 >= -1e-4, "{what} : l'eau repasse le clapet à t = {} ({} kg/(m·s))", row[0], row[4]);
         }
         let last = r.rows.last().unwrap();
         let (right, left) = (last[2] / 0.24, last[3] / 0.15);

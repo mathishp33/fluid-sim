@@ -3,6 +3,7 @@
 //! (`multiphase::MultiphaseSim`, référence) et GPU f32 (`gpu_multiphase`, `mp_gpu/*.wgsl`).
 pub mod mp_advect;
 pub mod mp_force;
+pub mod mp_curvature;
 pub mod mp_pressure;
 pub mod mp_step;
 pub mod mp_thermo;

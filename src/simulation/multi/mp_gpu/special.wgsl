@@ -8,13 +8,14 @@
 // Clapets anti-retour (miroir de check_valve_open, mp_cells.rs) : au début du pas, chaque face de clapet (descripteur d = σ (1 + seuil)
 // dans cvu / cvv, 0 ailleurs) est libre ou fermée (vitesse imposée nulle). Fermée, elle s'ouvre si la poussée vers l'aval Δ (poids du
 // fluide déduit) dépasse le seuil ; ouverte, elle le reste sauf si Δ < −10⁻³ p et w + dt Δ / (ρ dx) < 0 (D[D_DT] : le pas
-// précédent, k_dt_final ne l'a pas encore remplacé). pa, pb : pressions relatives (p − p0).
-fn cv_open(d: f32, w: f32, pa: f32, pb: f32, rho_a: f32, rho_b: f32, g: f32) -> bool {
+// précédent, k_dt_final ne l'a pas encore remplacé). pa, pb : pressions relatives (p − p0) ; gap : écart φ_f − φ̃_f du potentiel de
+// pesanteur à une interface liquide–gaz voisine (grav_gap sur les ψ de k_grav_psi, lancé juste avant ; 0 sans pesanteur ni liquide).
+fn cv_open(d: f32, w: f32, pa: f32, pb: f32, rho_a: f32, rho_b: f32, g: f32, gap: f32) -> bool {
     let s = sign(d);
     let rho = 0.5 * (rho_a + rho_b);
-    let drive = s * (pa - pb + rho * g * P.dx);
+    let drive = s * (pa - pb + rho * g * P.dx + gap * (rho_b - rho_a));
     if (s * w > 0.0) {
-        let noise = CV_NOISE * abs(0.5 * (pa + pb) + P.p0);
+        let noise = CV_NOISE * abs(0.5 * (pa + pb) + p0());
         return !(drive < -noise && s * w + D[D_DT] * drive / (max(rho, 1e-9) * P.dx) < 0.0);
     }
     return drive > abs(d) - 1.0;
@@ -48,7 +49,9 @@ fn k_check_valves(@builtin(global_invocation_id) g: vec3<u32>) {
             let j = f / (P.nx + 1u);
             let b = j * P.nx + i;
             let a = b - 1u;
-            let open = cv_open(d, S[O_U + f], S[O_prel + a], S[O_prel + b], S[O_rho_mix + a], S[O_rho_mix + b], P.gx);
+            var gap = 0.0;
+            if (has(F_IGRAV)) { gap = grav_gap(a, b, 0.5 * P.gx * P.dx); }
+            let open = cv_open(d, S[O_U + f], S[O_prel + a], S[O_prel + b], S[O_rho_mix + a], S[O_rho_mix + b], P.gx, gap);
             S[O_pfu_on + f] = select(1.0, 0.0, open);
             S[O_pfu + f] = 0.0;
         }
@@ -60,7 +63,9 @@ fn k_check_valves(@builtin(global_invocation_id) g: vec3<u32>) {
             let j = f / P.nx;
             let b = j * P.nx + i;
             let a = b - P.nx;
-            let open = cv_open(d, S[O_V + f], S[O_prel + a], S[O_prel + b], S[O_rho_mix + a], S[O_rho_mix + b], P.gy);
+            var gap = 0.0;
+            if (has(F_IGRAV)) { gap = grav_gap(a, b, 0.5 * P.gy * P.dx); }
+            let open = cv_open(d, S[O_V + f], S[O_prel + a], S[O_prel + b], S[O_rho_mix + a], S[O_rho_mix + b], P.gy, gap);
             S[O_pfv_on + f] = select(1.0, 0.0, open);
             S[O_pfv + f] = 0.0;
         }

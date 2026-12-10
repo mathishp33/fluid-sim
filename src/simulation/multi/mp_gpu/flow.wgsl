@@ -60,8 +60,18 @@ fn k_red_dt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocati
     if (i < ncell() && !is_solid(i)) {
         let r = S[O_rho_mix + i];
         v[1] = -r; v[2] = r;
+        // viscosité entièrement explicite : plafonds de la maille et du nœud de son coin haut-droit (miroir de explicit_viscous_dt)
         let mu = S[O_mu_cell + i];
-        if (mu > 0.0) { v[3] = -(0.2 * r * P.dx * P.dx / mu); }
+        if (mu > 0.0) { v[3] = -(VISC_EXPLICIT * mu_face_rho(i) * P.dx * P.dx / mu); }
+        let ix = i % P.nx; let jy = i / P.nx;
+        if (ix + 1u < P.nx && jy + 1u < P.ny) {
+            let c1 = i + 1u; let c2 = i + P.nx; let c3 = i + P.nx + 1u;
+            if (!is_solid(c1) && !is_solid(c2) && !is_solid(c3)) {
+                let mn = harm4(mu, S[O_mu_cell + c1], S[O_mu_cell + c2], S[O_mu_cell + c3]);
+                let rn = min(min(r, S[O_rho_mix + c1]), min(S[O_rho_mix + c2], S[O_rho_mix + c3]));
+                if (mn > 0.0) { v[3] = max(v[3], -(VISC_EXPLICIT * rn * P.dx * P.dx / mn)); }
+            }
+        }
         var sg = 0.0;
         for (var k = 0u; k < P.np; k++) { if (sigma_k(k) > sg && mass(k, i) > 1e-9) { sg = sigma_k(k); } }
         v[4] = sg;
@@ -120,7 +130,8 @@ fn k_dt_final(@builtin(local_invocation_id) l: vec3<u32>) {
         if (has(F_FLAME) && flame > 0.5) { dt = min(dt, P.cfl_flame * P.dx / P.flame_u_floor); }
         let gg = sqrt(P.gx * P.gx + P.gy * P.gy);
         if (gg > 0.0) { dt = min(dt, 0.5 * sqrt(P.dx / gg)); }
-        if (dtvis > 0.0 && dtvis < 1e37 && !has(F_IMPVISC)) { dt = min(dt, dtvis); }
+        // (viscosité active et entièrement explicite seulement, comme `if self.viscous && !self.implicit_viscosity` de choose_dt)
+        if (has(F_VISC) && !has(F_IMPVISC) && dtvis > 0.0 && dtvis < 1e37) { dt = min(dt, dtvis); }
         if (has(F_ST) && sig > 0.0 && rmax > 0.0) {
             dt = min(dt, P.cap_safety * sqrt((rmin + rmax) * P.dx * P.dx * P.dx / (4.0 * PI * sig)));
         }
@@ -238,18 +249,15 @@ fn k_accel(@builtin(global_invocation_id) g: vec3<u32>) {
     }
 }
 
-// tension de surface : w1 = marqueur liquide ℓ, w2 = courbure (1e30 = indéfinie), w3 = ℓ lissé, w4 = σ(cellule)
+// tension de surface : w1 = marqueur liquide ℓ, w3 = courbure de la 1re passe en 1/maille (1e30 : pas d'interface ; 2e30 : à
+// compléter), w2 = courbure finale en 1/m (1e30 = pas d'interface), w4 = σ(cellule). Courbure par fonctions de hauteur, miroir de
+// mp_curvature.rs (k_curv : hauteurs puis ajustement sur les hauteurs mixtes ; k_curv_avg : moyenne des voisines, sinon ajustement
+// sur les centres des segments PLIC, sinon 0)
 fn mk(i: i32, j: i32, ci_: u32, cj_: u32) -> f32 {
     let ii = u32(clamp(i, 0, i32(P.nx) - 1)); let jj = u32(clamp(j, 0, i32(P.ny) - 1));
     let c = cidx(ii, jj);
     if (is_solid(c)) { return S[O_w1 + cidx(ci_, cj_)]; }
     return S[O_w1 + c];
-}
-fn smk(i: i32, j: i32, ci_: u32, cj_: u32) -> f32 {
-    let ii = u32(clamp(i, 0, i32(P.nx) - 1)); let jj = u32(clamp(j, 0, i32(P.ny) - 1));
-    let c = cidx(ii, jj);
-    if (is_solid(c)) { return S[O_w3 + cidx(ci_, cj_)]; }
-    return S[O_w3 + c];
 }
 @compute @workgroup_size(64)
 fn k_marker(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -257,27 +265,130 @@ fn k_marker(@builtin(global_invocation_id) g: vec3<u32>) {
     if (c >= n) { return; }
     var l = 0.0; var sg = 0.0;
     if (!is_solid(c)) {
-        for (var k = 0u; k < P.np; k++) { if (!is_gas(k)) { l += alpha(k, c); sg += alpha(k, c) * sigma_k(k); } }
+        // liquides seuls, comme liquid_marker (les grains ne font pas partie du liquide)
+        for (var k = 0u; k < P.np; k++) { if (!is_gas(k) && !gran_k(k)) { l += alpha(k, c); sg += alpha(k, c) * sigma_k(k); } }
     }
     S[O_w1 + c] = clamp(l, 0.0, 1.0);
     if (l < 1e-12) { S[O_w4 + c] = 0.0; } else { S[O_w4 + c] = sg / l; }
 }
-@compute @workgroup_size(64)
-fn k_smooth(@builtin(global_invocation_id) g: vec3<u32>) {
-    let c = g.x;
-    if (c >= ncell()) { return; }
-    let i = i32(c % P.nx); let j = i32(c / P.nx);
-    var s = 0.0;
-    for (var dj = -1; dj <= 1; dj++) { for (var di = -1; di <= 1; di++) {
-        s += f32((2 - abs(di)) * (2 - abs(dj))) * mk(i + di, j + dj, u32(i), u32(j));
-    } }
-    S[O_w3 + c] = s / 16.0;
+// maille fluide (i, j) du domaine : son indice, sinon -1
+fn cv_fluid(i: i32, j: i32) -> i32 {
+    if (i < 0 || j < 0 || i >= i32(P.nx) || j >= i32(P.ny)) { return -1; }
+    let c = cidx(u32(i), u32(j));
+    if (is_solid(c)) { return -1; }
+    return i32(c);
 }
-fn nrm(i: i32, j: i32, ci_: u32, cj_: u32) -> vec2<f32> {
-    let gx = (smk(i + 1, j, ci_, cj_) - smk(i - 1, j, ci_, cj_)) * 0.5;
-    let gy = (smk(i, j + 1, ci_, cj_) - smk(i, j - 1, ci_, cj_)) * 0.5;
-    let s = max(sqrt(gx * gx + gy * gy), 1e-12);
-    return vec2<f32>(-gx / s, -gy / s);
+fn cv_iface(c: u32) -> bool {
+    let a = S[O_w1 + c];
+    return !is_solid(c) && a > 1e-6 && a < 1.0 - 1e-6;
+}
+// gradient de Youngs de ℓ (voisines solides à la valeur de la maille, hors du domaine à l'indice ramené)
+fn cv_youngs(iu: u32, ju: u32) -> vec2<f32> {
+    let i = i32(iu); let j = i32(ju);
+    let gx = ((mk(i + 1, j + 1, iu, ju) + 2.0 * mk(i + 1, j, iu, ju) + mk(i + 1, j - 1, iu, ju)) - (mk(i - 1, j + 1, iu, ju) + 2.0 * mk(i - 1, j, iu, ju) + mk(i - 1, j - 1, iu, ju))) / 8.0;
+    let gy = ((mk(i + 1, j + 1, iu, ju) + 2.0 * mk(i, j + 1, iu, ju) + mk(i - 1, j + 1, iu, ju)) - (mk(i + 1, j - 1, iu, ju) + 2.0 * mk(i, j - 1, iu, ju) + mk(i - 1, j - 1, iu, ju))) / 8.0;
+    return vec2<f32>(gx, gy);
+}
+// colonne de 7 mailles le long de y (vert) ou de x, décalée de off, centrée sur la ligne de (i, j) ; mailles hors du domaine ou
+// solides : fraction de la maille fluide la plus proche de la colonne (à distance égale, du côté du centre). false si toute la
+// colonne est dans la paroi
+fn cv_column(i: i32, j: i32, vert: bool, off: i32, col: ptr<function, array<f32, 7>>) -> bool {
+    var raw: array<f32, 7>;
+    var ok: array<bool, 7>;
+    var any = false;
+    for (var k = 0; k < 7; k++) {
+        var ii = i + off; var jj = j + k - 3;
+        if (!vert) { ii = i + k - 3; jj = j + off; }
+        let c = cv_fluid(ii, jj);
+        ok[k] = c >= 0;
+        raw[k] = 0.0;
+        if (c >= 0) { raw[k] = S[O_w1 + u32(c)]; any = true; }
+    }
+    if (!any) { return false; }
+    for (var k = 0; k < 7; k++) {
+        if (ok[k]) { (*col)[k] = raw[k]; continue; }
+        var found = 0.0;
+        for (var d = 1; d < 7; d++) {
+            var nr = k + d; var fr = k - d;
+            if (k >= 3) { nr = k - d; fr = k + d; }
+            if (nr >= 0 && nr < 7 && ok[nr]) { found = raw[nr]; break; }
+            if (fr >= 0 && fr < 7 && ok[fr]) { found = raw[fr]; break; }
+        }
+        (*col)[k] = found;
+    }
+    return true;
+}
+// hauteur Σ ℓ d'une colonne qui contient toute l'interface (bout plein côté liquide, bout vide, monotone), sinon -1
+fn cv_height(col: ptr<function, array<f32, 7>>, liq_low: bool) -> f32 {
+    var w: array<f32, 7>;
+    var s = 0.0;
+    for (var k = 0; k < 7; k++) {
+        if (liq_low) { w[k] = (*col)[k]; } else { w[k] = (*col)[6 - k]; }
+        s += (*col)[k];
+    }
+    if (w[0] < 1.0 - 1e-2 || w[6] > 1e-2) { return -1.0; }
+    for (var k = 0; k < 6; k++) { if (w[k + 1] > w[k] + 1e-2) { return -1.0; } }
+    return s;
+}
+fn cv_col_height(i: i32, j: i32, vert: bool, off: i32, liq_low: bool) -> f32 {
+    var col: array<f32, 7>;
+    if (!cv_column(i, j, vert, off, &col)) { let ok0 = cv_column(i, j, vert, 0, &col); }
+    return cv_height(&col, liq_low);
+}
+// milieu (xy) et longueur (z) du segment PLIC dans la maille unité ; z = 0 sans segment
+fn cv_segment(pl: vec3<f32>) -> vec3<f32> {
+    var q: array<vec2<f32>, 4>;
+    var nq = 0;
+    if (abs(pl.y) > 1e-6) {
+        for (var s = 0; s < 2; s++) {
+            let x = f32(s); let y = (pl.z - pl.x * x) / pl.y;
+            if (y >= -1e-6 && y <= 1.0 + 1e-6) { q[nq] = vec2<f32>(x, clamp(y, 0.0, 1.0)); nq++; }
+        }
+    }
+    if (abs(pl.x) > 1e-6) {
+        for (var s = 0; s < 2; s++) {
+            let y = f32(s); let x = (pl.z - pl.y * y) / pl.x;
+            if (x >= -1e-6 && x <= 1.0 + 1e-6) { q[nq] = vec2<f32>(clamp(x, 0.0, 1.0), y); nq++; }
+        }
+    }
+    var best = vec3<f32>(0.0);
+    var bd = -1.0;
+    for (var a = 0; a < nq; a++) {
+        for (var b = a + 1; b < nq; b++) {
+            let d = dot(q[a] - q[b], q[a] - q[b]);
+            if (d > bd) { bd = d; best = vec3<f32>(0.5 * (q[a] + q[b]), sqrt(d)); }
+        }
+    }
+    if (bd <= 1e-12) { return vec3<f32>(0.0); }
+    return best;
+}
+// origine du repère d'ajustement : milieu du segment PLIC de la maille, relatif à son centre
+fn cv_origin(a: f32, gr: vec2<f32>) -> vec2<f32> {
+    let sg = cv_segment(plic_new(a, gr.x, gr.y));
+    if (sg.z > 0.0) { return sg.xy - vec2<f32>(0.5); }
+    return vec2<f32>(0.0);
+}
+// courbure (1/maille) de la parabole des moindres carrés pondérés par les points (x, y, poids), repère d'origine o et de normale
+// sortante n : κ = −2a/(1 + b²)^{3/2}, bornée à ±2 ; 1e30 si les points ne la déterminent pas (miroir de parabola_kappa)
+fn cv_parabola(p: ptr<function, array<vec3<f32>, 9>>, np: i32, o: vec2<f32>, n: vec2<f32>) -> f32 {
+    let t = vec2<f32>(-n.y, n.x);
+    var s0 = 0.0; var s1 = 0.0; var s2 = 0.0; var s3 = 0.0; var s4 = 0.0;
+    var r0 = 0.0; var r1 = 0.0; var r2 = 0.0;
+    for (var k = 0; k < np; k++) {
+        let pk = (*p)[k];
+        let d = pk.xy - o;
+        let xp = dot(d, t); let zp = dot(d, n); let w = pk.z;
+        let x2 = xp * xp;
+        s0 += w; s1 += w * xp; s2 += w * x2; s3 += w * x2 * xp; s4 += w * x2 * x2;
+        r0 += w * zp; r1 += w * zp * xp; r2 += w * zp * x2;
+    }
+    let c0 = vec3<f32>(s4, s3, s2); let c1 = vec3<f32>(s3, s2, s1); let c2 = vec3<f32>(s2, s1, s0);
+    let rh = vec3<f32>(r2, r1, r0);
+    let det = determinant(mat3x3<f32>(c0, c1, c2));
+    if (!(abs(det) > 1e-5 * max(s4 * s2 * s0, 1e-30))) { return 1e30; }
+    let a = determinant(mat3x3<f32>(rh, c1, c2)) / det;
+    let b = determinant(mat3x3<f32>(c0, rh, c2)) / det;
+    return clamp(-2.0 * a / pow(1.0 + b * b, 1.5), -2.0, 2.0);
 }
 @compute @workgroup_size(64)
 fn k_curv(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -285,33 +396,107 @@ fn k_curv(@builtin(global_invocation_id) g: vec3<u32>) {
     if (c >= ncell()) { return; }
     let iu = c % P.nx; let ju = c / P.nx;
     let i = i32(iu); let j = i32(ju);
-    let a = S[O_w1 + c];
     var kap = 1e30;
-    if (a > 1e-6 && a < 1.0 - 1e-6) {
-        let gx = ((mk(i + 1, j + 1, iu, ju) + 2.0 * mk(i + 1, j, iu, ju) + mk(i + 1, j - 1, iu, ju)) - (mk(i - 1, j + 1, iu, ju) + 2.0 * mk(i - 1, j, iu, ju) + mk(i - 1, j - 1, iu, ju))) / 8.0;
-        let gy = ((mk(i + 1, j + 1, iu, ju) + 2.0 * mk(i, j + 1, iu, ju) + mk(i - 1, j + 1, iu, ju)) - (mk(i + 1, j - 1, iu, ju) + 2.0 * mk(i, j - 1, iu, ju) + mk(i - 1, j - 1, iu, ju))) / 8.0;
-        let vertical = abs(gy) >= abs(gx);
-        var hs: array<f32, 3>;
-        var valid = true;
-        for (var q = 0; q < 3; q++) {
-            let off = q - 1;
-            var s = 0.0; var first = 0.0; var last = 0.0;
-            for (var t = -3; t <= 3; t++) {
-                var v = 0.0;
-                if (vertical) { v = mk(i + off, j + t, iu, ju); } else { v = mk(i + t, j + off, iu, ju); }
-                if (t == -3) { first = v; }
-                if (t == 3) { last = v; }
-                s += v;
+    if (cv_iface(c)) {
+        kap = 2e30;
+        let gr = cv_youngs(iu, ju);
+        // directions par composante de la normale décroissante
+        var dv: array<bool, 2>; var dg: array<f32, 2>;
+        if (abs(gr.y) >= abs(gr.x)) { dv[0] = true; dg[0] = gr.y; dv[1] = false; dg[1] = gr.x; }
+        else { dv[0] = false; dg[0] = gr.x; dv[1] = true; dg[1] = gr.y; }
+        var hts: array<f32, 6>;
+        for (var q = 0; q < 6; q++) { hts[q] = -1.0; }
+        var done = false;
+        for (var d = 0; d < 2; d++) {
+            if (done || dg[d] == 0.0) { continue; }
+            let liq_low = dg[d] < 0.0;
+            for (var q = 0; q < 3; q++) { hts[d * 3 + q] = cv_col_height(i, j, dv[d], q - 1, liq_low); }
+            if (hts[d * 3] >= 0.0 && hts[d * 3 + 1] >= 0.0 && hts[d * 3 + 2] >= 0.0) {
+                let h1 = 0.5 * (hts[d * 3 + 2] - hts[d * 3]);
+                let h2 = hts[d * 3 + 2] - 2.0 * hts[d * 3 + 1] + hts[d * 3];
+                kap = -h2 / pow(1.0 + h1 * h1, 1.5);
+                done = true;
             }
-            if (abs(first - last) < 0.5) { valid = false; }
-            hs[q] = s;
         }
-        if (valid) {
-            let h1 = 0.5 * (hs[2] - hs[0]);
-            let h2 = hs[2] - 2.0 * hs[1] + hs[0];
-            kap = -h2 / pow(1.0 + h1 * h1, 1.5) / P.dx;
+        let gl = length(gr);
+        if (!done && gl > 1e-12) {
+            // hauteurs mixtes : positions d'interface indépendantes (à 0.5 maille au moins les unes des autres) à 1.5 maille au plus
+            let n = -gr / gl;
+            var p: array<vec3<f32>, 9>;
+            var np = 0;
+            for (var d = 0; d < 2; d++) {
+                if (dg[d] == 0.0) { continue; }
+                let liq_low = dg[d] < 0.0;
+                for (var q = 0; q < 3; q++) {
+                    let h = hts[d * 3 + q];
+                    if (h < 0.0) { continue; }
+                    var z = 3.5 - h;
+                    if (liq_low) { z = h - 3.5; }
+                    if (abs(z) > 1.5) { continue; }
+                    var pt = vec2<f32>(f32(q - 1), z);
+                    if (!dv[d]) { pt = vec2<f32>(z, f32(q - 1)); }
+                    var indep = true;
+                    for (var m = 0; m < np; m++) { if (dot(p[m].xy - pt, p[m].xy - pt) < 0.25) { indep = false; } }
+                    if (indep) { p[np] = vec3<f32>(pt, 1.0); np++; }
+                }
+            }
+            if (np >= 3) {
+                let kf = cv_parabola(&p, np, cv_origin(S[O_w1 + c], gr), n);
+                if (kf < 1e29) { kap = kf; }
+            }
+        }
+    }
+    S[O_w3 + c] = kap;
+}
+// ajustement sur les centres des segments PLIC des mailles interfaciales du bloc 3 × 3, pondérés par leur longueur (1/maille ;
+// 1e30 si impossible)
+fn cv_centroid_fit(iu: u32, ju: u32) -> f32 {
+    let gr = cv_youngs(iu, ju);
+    let gl = length(gr);
+    if (!(gl > 1e-12)) { return 1e30; }
+    let n = -gr / gl;
+    var p: array<vec3<f32>, 9>;
+    var np = 0;
+    for (var dj = -1; dj <= 1; dj++) {
+        for (var di = -1; di <= 1; di++) {
+            let b = cv_fluid(i32(iu) + di, i32(ju) + dj);
+            if (b < 0) { continue; }
+            let bu = u32(b);
+            if (!cv_iface(bu)) { continue; }
+            let gb = cv_youngs(bu % P.nx, bu / P.nx);
+            let sg = cv_segment(plic_new(S[O_w1 + bu], gb.x, gb.y));
+            if (sg.z > 0.0) { p[np] = vec3<f32>(f32(di) + sg.x - 0.5, f32(dj) + sg.y - 0.5, sg.z); np++; }
+        }
+    }
+    if (np < 3) { return 1e30; }
+    return cv_parabola(&p, np, cv_origin(S[O_w1 + cidx(iu, ju)], gr), n);
+}
+@compute @workgroup_size(64)
+fn k_curv_avg(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    let k0 = S[O_w3 + c];
+    var kap = 1e30;
+    if (k0 < 1e29) {
+        kap = k0 / P.dx;
+    } else if (k0 > 1.5e30) {
+        // moyenne des courbures estimées dans le bloc 3 × 3, sinon ajustement sur les centres des segments, sinon 0
+        let iu = c % P.nx; let ju = c / P.nx;
+        var s = 0.0; var w = 0.0;
+        for (var dj = -1; dj <= 1; dj++) {
+            for (var di = -1; di <= 1; di++) {
+                let b = cv_fluid(i32(iu) + di, i32(ju) + dj);
+                if (b < 0) { continue; }
+                let kb = S[O_w3 + u32(b)];
+                if (cv_iface(u32(b)) && kb < 1e29) { s += kb; w += 1.0; }
+            }
+        }
+        if (w > 0.0) {
+            kap = s / w / P.dx;
         } else {
-            kap = (nrm(i + 1, j, iu, ju).x - nrm(i - 1, j, iu, ju).x + nrm(i, j + 1, iu, ju).y - nrm(i, j - 1, iu, ju).y) * 0.5 / P.dx;
+            let kf = cv_centroid_fit(iu, ju);
+            kap = 0.0;
+            if (kf < 1e29) { kap = kf / P.dx; }
         }
     }
     S[O_w2 + c] = kap;
@@ -327,6 +512,8 @@ fn st_face(a: u32, b: u32) -> f32 {
     let sg = (S[O_w4 + a] * wa + S[O_w4 + b] * wb) / w;
     return sg * kf * (lb - la) / P.dx;
 }
+// force capillaire de l'interface transportée, juste avant la projection : u* += dt σ κ ∇ℓ / ρ_f avec la masse volumique de face de
+// la projection (miroir de capillary_force et apply_face_force)
 @compute @workgroup_size(64)
 fn k_force_st(@builtin(global_invocation_id) g: vec3<u32>) {
     let f = g.x;
@@ -334,22 +521,80 @@ fn k_force_st(@builtin(global_invocation_id) g: vec3<u32>) {
         let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
         if (i >= 1u && i < P.nx) {
             let a = cidx(i - 1u, j); let b = cidx(i, j);
-            if (!is_solid(a) && !is_solid(b)) { S[O_Fx + f] += dtv() * st_face(a, b) / frho_x(i, j); }
+            if (!is_solid(a) && !is_solid(b)) { S[O_Us + f] += dtv() * st_face(a, b) / frho_x(i, j); }
         }
     }
     if (f < nfv()) {
         let i = f % P.nx; let j = f / P.nx;
         if (j >= 1u && j < P.ny) {
             let a = cidx(i, j - 1u); let b = cidx(i, j);
-            if (!is_solid(a) && !is_solid(b)) { S[O_Fy + f] += dtv() * st_face(a, b) / frho_y(i, j); }
+            if (!is_solid(a) && !is_solid(b)) { S[O_Vs + f] += dtv() * st_face(a, b) / frho_y(i, j); }
+        }
+    }
+}
+// pesanteur aux interfaces liquide–gaz (miroir de interface_potential_offsets et interface_gravity_force, AUDIT.md N3).
+// k_grav_psi : w3 = ψ = g·(x_s − x_c) des mailles d'interface (0 < ℓ < 1, sans grains), x_s milieu du segment PLIC du marqueur ℓ
+// (w1, normale MYC) ; 3e38 ailleurs. Après k_force_st, qui a fini de lire la courbure brute de w3
+@compute @workgroup_size(64)
+fn k_grav_psi(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    var psi = 3.0e38;
+    let a = S[O_w1 + c];
+    var grains = false;
+    if (has(F_GRAN)) { for (var k = 0u; k < P.np; k++) { if (gran_k(k) && alpha(k, c) > 0.0) { grains = true; } } }
+    if (!is_solid(c) && a > 1e-6 && a < 1.0 - 1e-6 && !grains) {
+        let iu = c % P.nx; let ju = c / P.nx;
+        let i = i32(iu); let j = i32(ju);
+        let gr = myc_vals(mk(i - 1, j - 1, iu, ju), mk(i, j - 1, iu, ju), mk(i + 1, j - 1, iu, ju), mk(i - 1, j, iu, ju),
+                          mk(i + 1, j, iu, ju), mk(i - 1, j + 1, iu, ju), mk(i, j + 1, iu, ju), mk(i + 1, j + 1, iu, ju));
+        let sg = cv_segment(plic_new(a, gr.x, gr.y));
+        if (sg.z > 0.0) { psi = (P.gx * (sg.x - 0.5) + P.gy * (sg.y - 0.5)) * P.dx; }
+    }
+    S[O_w3 + c] = psi;
+}
+// écart φ_f − φ̃_f du potentiel de pesanteur entre le centre de la face (a | b) et l'interface (miroir de interface_potential_gap) ;
+// half = ½ g·e dx, e de a vers b
+fn grav_gap(a: u32, b: u32, half: f32) -> f32 {
+    let pa = S[O_w3 + a]; let pb = S[O_w3 + b];
+    let ia = pa < 1e38; let ib = pb < 1e38;
+    if (ia && ib) { return -0.5 * (pa + pb); }
+    if (ia) { return half - pa; }
+    if (ib) { return -half - pb; }
+    return 0.0;
+}
+// u* += dt (φ_f − φ̃_f)(ρ_b − ρ_a) / (dx ρ_f), masse volumique de face de la projection
+@compute @workgroup_size(64)
+fn k_force_grav(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu()) {
+        let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
+        if (i >= 1u && i < P.nx) {
+            let a = cidx(i - 1u, j); let b = cidx(i, j);
+            if (!is_solid(a) && !is_solid(b)) {
+                let fx = grav_gap(a, b, 0.5 * P.gx * P.dx) * (S[O_rho_mix + b] - S[O_rho_mix + a]) / P.dx;
+                if (fx != 0.0) { S[O_Us + f] += dtv() * fx / frho_x(i, j); }
+            }
+        }
+    }
+    if (f < nfv()) {
+        let i = f % P.nx; let j = f / P.nx;
+        if (j >= 1u && j < P.ny) {
+            let a = cidx(i, j - 1u); let b = cidx(i, j);
+            if (!is_solid(a) && !is_solid(b)) {
+                let fy = grav_gap(a, b, 0.5 * P.gy * P.dx) * (S[O_rho_mix + b] - S[O_rho_mix + a]) / P.dx;
+                if (fy != 0.0) { S[O_Vs + f] += dtv() * fy / frho_y(i, j); }
+            }
         }
     }
 }
 // viscosité : w2 = τxx, w3 = τyy (centres), w5 = τxy (nœuds)
 // plafond de la viscosité traitée explicitement (au-delà : implicite, friction.wgsl), miroir de explicit_mu_cap
 // (bornée par la masse volumique de ses faces, ½ (ρ_c + ρ_voisine))
-fn mu_exp_cap(c: u32) -> f32 {
-    if (!has(F_IMPVISC)) { return 3.0e38; }
+// borne de stabilité de la viscosité explicite (miroir de mp_friction::VISC_EXPLICIT, AUDIT.md B4)
+const VISC_EXPLICIT: f32 = 0.15;
+// masse volumique minimale des faces de la maille c, ½ (ρ_c + ρ_voisine la plus légère)
+fn mu_face_rho(c: u32) -> f32 {
     let i = c % P.nx; let j = c / P.nx;
     let rc = S[O_rho_mix + c];
     var rn = rc;
@@ -357,22 +602,36 @@ fn mu_exp_cap(c: u32) -> f32 {
     if (i + 1u < P.nx && !is_solid(c + 1u)) { rn = min(rn, S[O_rho_mix + c + 1u]); }
     if (j > 0u && !is_solid(c - P.nx)) { rn = min(rn, S[O_rho_mix + c - P.nx]); }
     if (j + 1u < P.ny && !is_solid(c + P.nx)) { rn = min(rn, S[O_rho_mix + c + P.nx]); }
-    return 0.2 * 0.5 * (rc + rn) * P.dx * P.dx / D[D_DT];
+    return 0.5 * (rc + rn);
 }
-// plafond de la viscosité explicite d'un nœud : 0.2 ρ_min dx² / dt sur ses quatre cellules (miroir de explicit_node_mu_cap)
+fn mu_exp_cap(c: u32) -> f32 {
+    if (!has(F_IMPVISC)) { return 3.0e38; }
+    return VISC_EXPLICIT * mu_face_rho(c) * P.dx * P.dx / D[D_DT];
+}
+// plafond de la viscosité explicite d'un nœud : VISC_EXPLICIT ρ_min dx² / dt sur ses quatre cellules (miroir de explicit_node_mu_cap)
 fn mu_node_cap(c0: u32, c1: u32, c2: u32, c3: u32) -> f32 {
     if (!has(F_IMPVISC)) { return 3.0e38; }
     let r = min(min(S[O_rho_mix + c0], S[O_rho_mix + c1]), min(S[O_rho_mix + c2], S[O_rho_mix + c3]));
-    return 0.2 * r * P.dx * P.dx / D[D_DT];
+    return VISC_EXPLICIT * r * P.dx * P.dx / D[D_DT];
 }
 fn mu_exp(c: u32) -> f32 { return min(S[O_mu_cell + c], mu_exp_cap(c)); }
+// moyenne harmonique de quatre viscosités, 0 si l'une est nulle (miroir de harmonic_mean)
+fn harm4(a: f32, b: f32, c: f32, d: f32) -> f32 {
+    if (!(a > 0.0 && b > 0.0 && c > 0.0 && d > 0.0)) { return 0.0; }
+    return 4.0 / (1.0 / a + 1.0 / b + 1.0 / c + 1.0 / d);
+}
 @compute @workgroup_size(64)
 fn k_visc_diag(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (c >= ncell()) { return; }
     let i = c % P.nx; let j = c / P.nx;
-    S[O_w2 + c] = 2.0 * mu_exp(c) * (S[O_U + uidx(i + 1u, j)] - S[O_U + uidx(i, j)]) / P.dx;
-    S[O_w3 + c] = 2.0 * mu_exp(c) * (S[O_V + vidx(i, j + 1u)] - S[O_V + vidx(i, j)]) / P.dx;
+    // 2 μ ∂u/∂x − ⅔ μ ∇·u (miroir de add_forces)
+    let ex = (S[O_U + uidx(i + 1u, j)] - S[O_U + uidx(i, j)]) / P.dx;
+    let ey = (S[O_V + vidx(i, j + 1u)] - S[O_V + vidx(i, j)]) / P.dx;
+    let mu = mu_exp(c);
+    let dil = 2.0 / 3.0 * mu * (ex + ey);
+    S[O_w2 + c] = 2.0 * mu * ex - dil;
+    S[O_w3 + c] = 2.0 * mu * ey - dil;
 }
 @compute @workgroup_size(64)
 fn k_visc_xy(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -382,15 +641,36 @@ fn k_visc_xy(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = q % W; let j = q / W;
     var t = 0.0;
     var inner = false;
+    // dissipation du nœud (AUDIT.md D4), w6 : > 0 à un nœud intérieur (μ γ² / Σ 1/μ_c, la maille c en prend w6/μ_c : couches en
+    // série), < 0 contre une paroi ou à un coin (−part de chaque maille fluide, à parts égales)
+    var e6 = 0.0;
     if (i >= 1u && i < P.nx && j >= 1u && j < P.ny) {
         let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
         if (!(is_solid(c0) || is_solid(c1) || is_solid(c2) || is_solid(c3))) {
-            let mu = min(0.25 * (mu_exp(c0) + mu_exp(c1) + mu_exp(c2) + mu_exp(c3)), mu_node_cap(c0, c1, c2, c3));
-            t = mu * ((S[O_U + uidx(i, j)] - S[O_U + uidx(i, j - 1u)]) / P.dx + (S[O_V + vidx(i, j)] - S[O_V + vidx(i - 1u, j)]) / P.dx);
+            // moyenne harmonique des viscosités totales, partagée au nœud (miroir de add_forces et implicit_node_mu)
+            let mu = min(harm4(S[O_mu_cell + c0], S[O_mu_cell + c1], S[O_mu_cell + c2], S[O_mu_cell + c3]), mu_node_cap(c0, c1, c2, c3));
+            let gam = (S[O_U + uidx(i, j)] - S[O_U + uidx(i, j - 1u)]) / P.dx + (S[O_V + vidx(i, j)] - S[O_V + vidx(i - 1u, j)]) / P.dx;
+            t = mu * gam;
+            if (mu > 0.0) {
+                let inv = 1.0 / S[O_mu_cell + c0] + 1.0 / S[O_mu_cell + c1] + 1.0 / S[O_mu_cell + c2] + 1.0 / S[O_mu_cell + c3];
+                e6 = mu * gam * gam / inv;
+            }
             inner = true;
         }
     }
-    if (!inner) {
+    let oc = open_node(i, j);
+    if (!inner && oc.z != 0u) {
+        // bord ouvert : cisaillement de l'écoulement lui-même, ∂u_t/∂n = 0 (miroir de add_forces) ; donnée de la frontière, sans
+        // dissipation
+        if (!is_solid(oc.x) && !is_solid(oc.y)) {
+            let ma = S[O_mu_cell + oc.x]; let mb = S[O_mu_cell + oc.y];
+            let mu = min(harm4(ma, ma, mb, mb), mu_node_cap(oc.x, oc.y, oc.x, oc.y));
+            var gam = 0.0;
+            if (oc.z == 1u) { gam = (S[O_U + uidx(i, j)] - S[O_U + uidx(i, j - 1u)]) / P.dx; }
+            else { gam = (S[O_V + vidx(i, j)] - S[O_V + vidx(i - 1u, j)]) / P.dx; }
+            t = mu * gam;
+        }
+    } else if (!inner) {
         // paroi adhérente (bord du domaine, surface d'un solide) : non-glissement à sa vitesse, la face voisine à une demi-maille
         // (miroir de wall_node_txy) ; glissement libre ailleurs
         let wn = wall_node(i, j);
@@ -404,9 +684,11 @@ fn k_visc_xy(@builtin(global_invocation_id) g: vec3<u32>) {
             if (!is_solid(a) && !is_solid(b)) {
                 let mu = min(0.5 * (mu_exp(a) + mu_exp(b)), mu_node_cap(a, b, a, b));
                 t = 2.0 * mu * d / P.dx;
+                // aire ½ (face voisine à une demi-maille), deux mailles fluides
+                if (mu > 0.0) { e6 = -0.25 * t * t / mu; }
             }
         } else {
-            // coin saillant d'un solide adhérent (miroir de corner_node_txy) : μ des trois mailles fluides
+            // coin saillant d'un solide adhérent (miroir de corner_node_shear) : μ des trois mailles fluides
             let cq = corner_node(i, j);
             if (cq != 0u) {
                 let c0 = cidx(i - 1u, j - 1u); let c1 = cidx(i, j - 1u); let c2 = cidx(i - 1u, j); let c3 = cidx(i, j);
@@ -414,10 +696,70 @@ fn k_visc_xy(@builtin(global_invocation_id) g: vec3<u32>) {
                 if (cq == 2u) { f0 = c0; f1 = c2; f2 = c3; } else if (cq == 3u) { f0 = c0; f1 = c1; f2 = c3; } else if (cq == 4u) { f0 = c0; f1 = c1; f2 = c2; }
                 let mu = min((mu_exp(f0) + mu_exp(f1) + mu_exp(f2)) / 3.0, mu_node_cap(f0, f1, f2, f0));
                 t = mu * corner_gamma(S[O_U + uidx(i, j - 1u)], S[O_U + uidx(i, j)], S[O_V + vidx(i - 1u, j)], S[O_V + vidx(i, j)], i, j, cq, true);
+                if (mu > 0.0) { e6 = -t * t / (3.0 * mu); }
             }
         }
     }
     S[O_w5 + q] = t;
+    S[O_w6 + q] = e6;
+}
+// dissipation visqueuse explicite Φ = τ : D de la maille (miroir de add_forces, AUDIT.md D4) : τxx ex + τyy ey, plus sa part des
+// quatre nœuds (w6) ; initialise vheat, rendu à l'énergie avant la projection (k_vheat_apply). Sélections plutôt que branches
+// (lavapipe)
+@compute @workgroup_size(64)
+fn k_visc_heat(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    let i = c % P.nx; let j = c / P.nx;
+    let ex = (S[O_U + uidx(i + 1u, j)] - S[O_U + uidx(i, j)]) / P.dx;
+    let ey = (S[O_V + vidx(i, j + 1u)] - S[O_V + vidx(i, j)]) / P.dx;
+    var phi = S[O_w2 + c] * ex + S[O_w3 + c] * ey;
+    let W = P.nx + 1u;
+    let muc = max(S[O_mu_cell + c], 1e-30);
+    for (var q = 0u; q < 4u; q++) {
+        let e = S[O_w6 + (j + (q >> 1u)) * W + i + (q & 1u)];
+        phi += select(-e, e / muc, e > 0.0);
+    }
+    S[O_vheat + c] = select(phi, 0.0, is_solid(c));
+}
+// ajoute q à ε_g de la maille c et renvoie l'erreur d'arrondi exacte de l'addition (TwoSum de Knuth, sans hypothèse sur les
+// grandeurs) : une source plus petite qu'un demi-ulp de ε_g (≈ ρc |T − T_STD| · 6e-8) disparaîtrait sinon entièrement en f32
+fn epsg_add(g: u32, c: u32, q: f32) -> f32 {
+    let o = O_epsg + g * ncell() + c;
+    let a = S[o];
+    let s = a + q;
+    let bb = s - a;
+    S[o] = s;
+    return (a - (s - bb)) + (q - bb);
+}
+// chaleur dt·Φ (parts explicite et implicite) rendue aux groupes de la maille au prorata de Σ α_k μ_k(T_g) (miroir de
+// add_viscous_heat, AUDIT.md D4), en sommation compensée : l'arrondi de chaque ajout est reporté au pas suivant (hcarry), la chaleur
+// n'est que différée de moins d'un demi-ulp, jamais perdue (en f32 l'huile à 293 K perdait toute sa chaleur visqueuse : 8e-8 K/pas)
+@compute @workgroup_size(64)
+fn k_vheat_apply(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    let q = D[D_DT] * S[O_vheat + c] + S[O_hcarry + c];
+    S[O_vheat + c] = 0.0;
+    S[O_hcarry + c] = 0.0;
+    if (q == 0.0 || is_solid(c)) { return; }
+    var s = 0.0;
+    for (var gq = 0u; gq < P.ng; gq++) { s += vheat_weight(gq, c); }
+    if (!(s > 0.0)) { S[O_hcarry + c] = q; return; }
+    var err = 0.0;
+    for (var gq = 0u; gq < P.ng; gq++) { err += epsg_add(gq, c, q * vheat_weight(gq, c) / s); }
+    S[O_hcarry + c] = err;
+    cell_sync(c);
+}
+// poids du groupe g dans la chaleur visqueuse de la maille : Σ α_k μ_k(T_g) de ses phases (boucle à borne uniforme et sélections,
+// sans tableau privé : lavapipe)
+fn vheat_weight(g: u32, c: u32) -> f32 {
+    var s = 0.0;
+    for (var k = 0u; k < P.np; k++) {
+        let a = alpha(k, c);
+        s += select(0.0, a * mu_k(k, ptemp(k, c)), a > 0.0 && group_k(k) == g);
+    }
+    return s;
 }
 @compute @workgroup_size(64)
 fn k_visc_apply(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -516,10 +858,12 @@ fn plic_area(pl: vec3<f32>, x0i: f32, x1i: f32, y0i: f32, y1i: f32) -> f32 {
     if (pl.y < 0.0) { let t = y0; y0 = 1.0 - y1; y1 = 1.0 - t; }
     let a = pl.z - neg;
     let mx = abs(pl.x); let my = abs(pl.y);
-    if (mx < 1e-4) { return (x1 - x0) * (clamp(a / my, y0, y1) - y0); }
-    if (my < 1e-4) { return (y1 - y0) * (clamp(a / mx, x0, x1) - x0); }
-    // intégrale de la hauteur de la droite le long de l'axe de plus petite composante normale (pente ≤ 1) : exacte et stable en
-    // f32. L'inclusion-exclusion des triangles (Σ ± s²/(2 m_x m_y), celle du CPU en f64) perd ~1 % sur une bande étroite quand
+    // interface parallèle à un axe à moins de 1e-7 près : son inclinaison change l'aire de moins de ½·m ≤ 5e-8, la résolution du
+    // f32 (au seuil 1e-4 d'avant, elle était négligée jusqu'à 5e-5 ; AUDIT.md A7). Au-dessus, la formule de bande perd ~ε²/m
+    if (mx < 1e-7) { return (x1 - x0) * (clamp(a / my, y0, y1) - y0); }
+    if (my < 1e-7) { return (y1 - y0) * (clamp(a / mx, x0, x1) - x0); }
+    // intégrale de la hauteur de la droite le long de l'axe de plus petite composante normale (pente ≤ 1) : exacte et stable (miroir
+    // de vof::area). L'inclusion-exclusion des triangles (Σ ± s²/(2 m_x m_y)) perdait ~1 % sur une bande étroite en f32 quand
     // l'interface est presque parallèle à un axe (m ~ 1e-3 : termes ~ 400 pour une aire ~ 1e-3)
     if (mx <= my) { return band_area(a, mx, my, x0, x1, y0, y1); }
     return band_area(a, my, mx, y0, y1, x0, x1);
@@ -538,13 +882,23 @@ fn ag_at(gi: u32, i: i32, j: i32, ci_: u32, cj_: u32) -> f32 {
     if (is_solid(c)) { return agr(gi, cidx(ci_, cj_)); }
     return agr(gi, c);
 }
-fn youngs_g(gi: u32, i: u32, j: u32) -> vec2<f32> {
+// normale MYC rendue en gradient −n (miroir de myc_grad, AUDIT.md A6) : colonnes centrées ou Youngs, la plus pentue des deux
+fn myc_g(gi: u32, i: u32, j: u32) -> vec2<f32> {
     let I = i32(i); let J = i32(j);
-    let gx = ((ag_at(gi, I + 1, J + 1, i, j) + 2.0 * ag_at(gi, I + 1, J, i, j) + ag_at(gi, I + 1, J - 1, i, j))
-            - (ag_at(gi, I - 1, J + 1, i, j) + 2.0 * ag_at(gi, I - 1, J, i, j) + ag_at(gi, I - 1, J - 1, i, j))) / 8.0;
-    let gy = ((ag_at(gi, I + 1, J + 1, i, j) + 2.0 * ag_at(gi, I, J + 1, i, j) + ag_at(gi, I - 1, J + 1, i, j))
-            - (ag_at(gi, I + 1, J - 1, i, j) + 2.0 * ag_at(gi, I, J - 1, i, j) + ag_at(gi, I - 1, J - 1, i, j))) / 8.0;
-    return vec2<f32>(gx, gy);
+    return myc_vals(ag_at(gi, I - 1, J - 1, i, j), ag_at(gi, I, J - 1, i, j), ag_at(gi, I + 1, J - 1, i, j), ag_at(gi, I - 1, J, i, j),
+                    ag_at(gi, I + 1, J, i, j), ag_at(gi, I - 1, J + 1, i, j), ag_at(gi, I, J + 1, i, j), ag_at(gi, I + 1, J + 1, i, j));
+}
+// normale MYC du bloc 3 × 3 (sud-ouest, sud, sud-est, ouest, est, nord-ouest, nord, nord-est), rendue en gradient −n
+fn myc_vals(sw: f32, so: f32, se: f32, we: f32, ea: f32, nw: f32, no: f32, ne: f32) -> vec2<f32> {
+    var mx0 = 0.5 * ((sw + we + nw) - (se + ea + ne));
+    var my0 = 0.5 * ((sw + so + se) - (nw + no + ne));
+    let rows = abs(mx0) <= abs(my0);
+    my0 = select(my0, select(-1.0, 1.0, my0 > 0.0), rows);
+    mx0 = select(select(-1.0, 1.0, mx0 > 0.0), mx0, rows);
+    let mx1 = (sw + 2.0 * we + nw) - (se + 2.0 * ea + ne) + 1e-30;
+    let my1 = (sw + 2.0 * so + se) - (nw + 2.0 * no + ne) + 1e-30;
+    let youngs = select(abs(my1) / abs(mx1) > abs(my0), abs(mx1) / abs(my1) > abs(mx0), rows);
+    return select(vec2<f32>(-mx0, -my0), vec2<f32>(-mx1, -my1), youngs);
 }
 fn van_leer(a: f32, b: f32) -> f32 { if (a * b > 0.0) { return 2.0 * a * b / (a + b); } return 0.0; }
 // groupe présent à 99 % dans la cellule (sinon ng = aucun) ; avec des grains : groupe non dispersé à 99 % hors grains
@@ -601,7 +955,7 @@ fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
         // entrée par le bord : ambiant (pur ou mélange) ou fluide de l'entrée du côté
         var side = 0u;
         if (dir == 0u) { if (info.fi != 0u) { side = 1u; } } else { if (info.fj == 0u) { side = 2u; } else { side = 3u; } }
-        let ib = T_INL + side * 4u;
+        let ib = T_INL + side * 6u;
         var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
         var gt = P.t_amb;
         if (T[ib] > 0.5 && bc == 0u) {
@@ -665,7 +1019,7 @@ fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
                     var want = 0.0;
                     if (pos == last) { want = rem; }
                     else if (an_ > 1e-6 && an_ < 1.0 - 1e-6) {
-                        let gr = youngs_g(gi, ci_, cj_);
+                        let gr = myc_g(gi, ci_, cj_);
                         let pl = plic_new(an_, gr.x, gr.y);
                         if (dir == 0u) { want = scale * plic_area(pl, s0, s1, 0.0, 1.0); } else { want = scale * plic_area(pl, 0.0, 1.0, s0, s1); }
                     }
@@ -695,7 +1049,7 @@ fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
             var want = 0.0;
             if (pos == ng - 1u) { want = rem; }
             else if (a > 1e-6 && a < 1.0 - 1e-6) {
-                let gr = youngs_g(gi, ci_, cj_);
+                let gr = myc_g(gi, ci_, cj_);
                 let pl = plic_new(a, gr.x, gr.y);
                 if (dir == 0u) { want = plic_area(pl, s0, s1, 0.0, 1.0); } else { want = plic_area(pl, 0.0, 1.0, s0, s1); }
             }
@@ -794,6 +1148,13 @@ fn k_sweep_seq(@builtin(global_invocation_id) g: vec3<u32>) {
         var fw = 0u; var fsg = 1.0;
         if (dir == 0u) { fw = u32(S[O_fw_u + f]); if (S[O_U + f] < 0.0) { fsg = -1.0; } }
         else { fw = u32(S[O_fw_v + f]); if (S[O_V + f] < 0.0) { fsg = -1.0; } }
+        // température moyenne COURANTE de chaque groupe de la donneuse (flux entrants des faces précédentes compris), l'état dont la
+        // masse volumique m/α est lue (miroir de plic_sweep ; −1 : groupe absent)
+        var tbar: array<f32, NPMAX>;
+        for (var gq = 0u; gq < P.ng; gq++) {
+            tbar[gq] = -1.0;
+            if (d >= 0) { if (group_mass(gq, u32(d)) > 0.0) { tbar[gq] = group_temp_from(gq, u32(d), epsg(gq, u32(d))); } }
+        }
         for (var k = 0u; k < np; k++) {
             var fk = S[O_fl_vol + f * np + k];
             if (fk == 0.0) { continue; }
@@ -810,8 +1171,19 @@ fn k_sweep_seq(@builtin(global_invocation_id) g: vec3<u32>) {
                 let told = ptemp(k, dc);
                 t_d = told; if (S[O_ftf + f] > 0.0 && S[O_ftg + f] == f32(group_k(k))) { t_d = S[O_ftf + f]; }
                 let aw = S[O_aw + k * n + dc];
-                var rho_d = rho_k(k, S[O_prel + dc], told);
-                if (aw > 1e-8) { let qq = mass(k, dc) / aw; if (qq > 0.0 && qq < 1e30) { rho_d = qq; } }
+                var rho_d = rho_k(k, S[O_prel + dc], t_d);
+                if (aw > 1e-8) {
+                    let qq = mass(k, dc) / aw;
+                    if (qq > 0.0 && qq < 1e30) {
+                        rho_d = qq;
+                        // masse du flux cohérente avec son énergie (AUDIT.md A1) : volume f_k à t_d, écart de remplissage gardé
+                        let tb = tbar[group_k(k)];
+                        if (tb > 0.0 && t_d != tb) {
+                            let q = rho_k(k, S[O_prel + dc], t_d) / rho_k(k, S[O_prel + dc], tb);
+                            if (q > 0.0 && q < 1e30) { rho_d = qq * q; }
+                        }
+                    }
+                }
                 mf = min(fk * rho_d, max(mass(k, dc), 0.0));
                 S[O_aw + k * n + dc] -= fk;
                 S[O_mass + k * n + dc] -= mf;
@@ -867,21 +1239,51 @@ fn ux_(i: i32, j: i32) -> f32 { return S[O_U + u32(clamp(j, 0, i32(P.ny) - 1)) *
 fn vy_(i: i32, j: i32) -> f32 { return S[O_V + u32(clamp(j, 0, i32(P.ny))) * P.nx + u32(clamp(i, 0, i32(P.nx) - 1))]; }
 fn minmod(a: f32, b: f32) -> f32 { if (a * b <= 0.0) { return 0.0; } if (abs(a) < abs(b)) { return a; } return b; }
 fn mnew(c: u32) -> f32 { var s = 0.0; for (var k = 0u; k < P.np; k++) { s += mass(k, c); } return s; }
+// masses des volumes de contrôle des faces au début du pas, indices bornés comme ux_, vy_ (miroir de mu_cv, mv_cv)
+fn mu_cv(i: i32, j: i32) -> f32 {
+    let ic = u32(clamp(i, 0, i32(P.nx))); let jc = u32(clamp(j, 0, i32(P.ny) - 1));
+    return 0.5 * (S[O_mtot_old + jc * P.nx + max(ic, 1u) - 1u] + S[O_mtot_old + jc * P.nx + min(ic, P.nx - 1u)]);
+}
+fn mv_cv(i: i32, j: i32) -> f32 {
+    let ic = u32(clamp(i, 0, i32(P.nx) - 1)); let jc = u32(clamp(j, 0, i32(P.ny)));
+    return 0.5 * (S[O_mtot_old + (max(jc, 1u) - 1u) * P.nx + ic] + S[O_mtot_old + min(jc, P.ny - 1u) * P.nx + ic]);
+}
+// pente MC, facteur ½(1 − ξ), ξ = |f|/m (miroir de muscl_carry, AUDIT.md A3), écrit ½ max(m − af, 0)/m avec af = |f| que les
+// appelants connaissent par branche. Écrit `min(abs(f) / m, 1.0)` (ou `min(-f / m, 1.0)`), il perdait la valeur absolue (la
+// négation) sur le GPU AMD Radeon intégré du développement, pilote 32.0.21030 : facteur ½(1 + |f|/m) pour f < 0 (BUGFIXES.md)
+fn muscl_carry(af: f32, m: f32, um: f32, u0: f32, up: f32) -> f32 {
+    let w = select(0.0, max(m - af, 0.0) / m, m > 0.0);
+    let a = u0 - um; let b = up - u0;
+    return u0 + 0.5 * w * minmod(minmod(2.0 * a, 2.0 * b), 0.5 * (a + b));
+}
 fn carry_ux(f: f32, lo: i32, j: i32) -> f32 {
-    if (f >= 0.0) { return ux_(lo, j) + 0.5 * minmod(ux_(lo, j) - ux_(lo - 1, j), ux_(lo + 1, j) - ux_(lo, j)); }
-    return ux_(lo + 1, j) - 0.5 * minmod(ux_(lo + 1, j) - ux_(lo, j), ux_(lo + 2, j) - ux_(lo + 1, j));
+    if (f >= 0.0) { return muscl_carry(f, mu_cv(lo, j), ux_(lo - 1, j), ux_(lo, j), ux_(lo + 1, j)); }
+    return muscl_carry(-f, mu_cv(lo + 1, j), ux_(lo + 2, j), ux_(lo + 1, j), ux_(lo, j));
 }
 fn carry_uy(f: f32, i: i32, lo: i32) -> f32 {
-    if (f >= 0.0) { return ux_(i, lo) + 0.5 * minmod(ux_(i, lo) - ux_(i, lo - 1), ux_(i, lo + 1) - ux_(i, lo)); }
-    return ux_(i, lo + 1) - 0.5 * minmod(ux_(i, lo + 1) - ux_(i, lo), ux_(i, lo + 2) - ux_(i, lo + 1));
+    if (f >= 0.0) { return muscl_carry(f, mu_cv(i, lo), ux_(i, lo - 1), ux_(i, lo), ux_(i, lo + 1)); }
+    return muscl_carry(-f, mu_cv(i, lo + 1), ux_(i, lo + 2), ux_(i, lo + 1), ux_(i, lo));
 }
 fn carry_vy(f: f32, i: i32, lo: i32) -> f32 {
-    if (f >= 0.0) { return vy_(i, lo) + 0.5 * minmod(vy_(i, lo) - vy_(i, lo - 1), vy_(i, lo + 1) - vy_(i, lo)); }
-    return vy_(i, lo + 1) - 0.5 * minmod(vy_(i, lo + 1) - vy_(i, lo), vy_(i, lo + 2) - vy_(i, lo + 1));
+    if (f >= 0.0) { return muscl_carry(f, mv_cv(i, lo), vy_(i, lo - 1), vy_(i, lo), vy_(i, lo + 1)); }
+    return muscl_carry(-f, mv_cv(i, lo + 1), vy_(i, lo + 2), vy_(i, lo + 1), vy_(i, lo));
 }
 fn carry_vx(f: f32, lo: i32, j: i32) -> f32 {
-    if (f >= 0.0) { return vy_(lo, j) + 0.5 * minmod(vy_(lo, j) - vy_(lo - 1, j), vy_(lo + 1, j) - vy_(lo, j)); }
-    return vy_(lo + 1, j) - 0.5 * minmod(vy_(lo + 1, j) - vy_(lo, j), vy_(lo + 2, j) - vy_(lo + 1, j));
+    if (f >= 0.0) { return muscl_carry(f, mv_cv(lo, j), vy_(lo - 1, j), vy_(lo, j), vy_(lo + 1, j)); }
+    return muscl_carry(-f, mv_cv(lo + 1, j), vy_(lo + 2, j), vy_(lo + 1, j), vy_(lo, j));
+}
+// vitesse tangentielle du fluide qui entre par le côté `side` à travers le bord voisin des mailles a et b (indices le long du côté) :
+// celle de l'entrée de bord (rampe `offset_factor`), 0 pour l'ambiant d'un bord ouvert (miroir de advect_momentum, AUDIT.md A2)
+fn offset_f(x: u32, size: u32, off: f32) -> f32 {
+    if (off < 0.5) { return 1.0; }
+    if (size <= 2u || off >= f32(size)) { return 0.0; }
+    return clamp(f32(min(x, size - 1u - x)) / off, 0.0, 1.0);
+}
+fn inlet_tang(side: u32, a: u32, b: u32, size: u32) -> f32 {
+    let ib = T_INL + side * 6u;
+    var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
+    if (T[ib] > 0.5 && bc == 0u) { return 0.5 * T[ib + 4u] * (offset_f(a, size, T[ib + 5u]) + offset_f(b, size, T[ib + 5u])); }
+    return 0.0;
 }
 @compute @workgroup_size(64)
 fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -902,12 +1304,16 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
                 let fb = 0.5 * (S[O_mfy + j * P.nx + i - 1u] + S[O_mfy + j * P.nx + i]);
                 let ft = 0.5 * (S[O_mfy + (j + 1u) * P.nx + i - 1u] + S[O_mfy + (j + 1u) * P.nx + i]);
                 let cr = carry_ux(fr, ii, jj); let cl = carry_ux(fl, ii - 1, jj);
-                var ct = ux_(ii, jj); var cb = ct; var ft_ = 0.0; var fb_ = 0.0;
-                if (j + 1u < P.ny) { ct = carry_uy(ft, ii, jj); ft_ = ft; }
-                if (j > 0u) { cb = carry_uy(fb, ii, jj - 1); fb_ = fb; }
-                let q = rho_old * S[O_U + f] - (fr * cr - fl * cl) - (ft_ * ct - fb_ * cb);
-                let lo = min(min(min(min(ux_(ii, jj), ux_(ii - 1, jj)), ux_(ii + 1, jj)), ux_(ii, jj - 1)), ux_(ii, jj + 1));
-                let hi = max(max(max(max(ux_(ii, jj), ux_(ii - 1, jj)), ux_(ii + 1, jj)), ux_(ii, jj - 1)), ux_(ii, jj + 1));
+                // bords du domaine : flux décentré (sortie : la face elle-même ; entrée : vitesse tangentielle du dehors)
+                let uf = S[O_U + f];
+                var ct = uf; var cb = uf;
+                if (j + 1u < P.ny) { ct = carry_uy(ft, ii, jj); } else if (ft <= 0.0) { ct = inlet_tang(3u, i - 1u, i, P.nx); }
+                if (j > 0u) { cb = carry_uy(fb, ii, jj - 1); } else if (fb >= 0.0) { cb = inlet_tang(2u, i - 1u, i, P.nx); }
+                let q = rho_old * uf - (fr * cr - fl * cl) - (ft * ct - fb * cb);
+                var lo = min(min(min(min(ux_(ii, jj), ux_(ii - 1, jj)), ux_(ii + 1, jj)), ux_(ii, jj - 1)), ux_(ii, jj + 1));
+                var hi = max(max(max(max(ux_(ii, jj), ux_(ii - 1, jj)), ux_(ii + 1, jj)), ux_(ii, jj - 1)), ux_(ii, jj + 1));
+                if (j + 1u == P.ny && ft < 0.0) { lo = min(lo, ct); hi = max(hi, ct); }
+                if (j == 0u && fb > 0.0) { lo = min(lo, cb); hi = max(hi, cb); }
                 if (rho_new > 1e-8) { out = clamp(q / rho_new, lo, hi); }
             }
         }
@@ -927,12 +1333,15 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
                 let fr = 0.5 * (S[O_mfx + j * W + i + 1u] + S[O_mfx + (j - 1u) * W + i + 1u]);
                 let fl = 0.5 * (S[O_mfx + j * W + i] + S[O_mfx + (j - 1u) * W + i]);
                 let ct = carry_vy(ft, ii, jj); let cb = carry_vy(fb, ii, jj - 1);
-                var cr = vy_(ii, jj); var cl = cr; var fr_ = 0.0; var fl_ = 0.0;
-                if (i + 1u < P.nx) { cr = carry_vx(fr, ii, jj); fr_ = fr; }
-                if (i > 0u) { cl = carry_vx(fl, ii - 1, jj); fl_ = fl; }
-                let q = rho_old * S[O_V + f] - (ft * ct - fb * cb) - (fr_ * cr - fl_ * cl);
-                let lo = min(min(min(min(vy_(ii, jj), vy_(ii, jj - 1)), vy_(ii, jj + 1)), vy_(ii - 1, jj)), vy_(ii + 1, jj));
-                let hi = max(max(max(max(vy_(ii, jj), vy_(ii, jj - 1)), vy_(ii, jj + 1)), vy_(ii - 1, jj)), vy_(ii + 1, jj));
+                let vf = S[O_V + f];
+                var cr = vf; var cl = vf;
+                if (i + 1u < P.nx) { cr = carry_vx(fr, ii, jj); } else if (fr <= 0.0) { cr = inlet_tang(1u, j - 1u, j, P.ny); }
+                if (i > 0u) { cl = carry_vx(fl, ii - 1, jj); } else if (fl >= 0.0) { cl = inlet_tang(0u, j - 1u, j, P.ny); }
+                let q = rho_old * vf - (ft * ct - fb * cb) - (fr * cr - fl * cl);
+                var lo = min(min(min(min(vy_(ii, jj), vy_(ii, jj - 1)), vy_(ii, jj + 1)), vy_(ii - 1, jj)), vy_(ii + 1, jj));
+                var hi = max(max(max(max(vy_(ii, jj), vy_(ii, jj - 1)), vy_(ii, jj + 1)), vy_(ii - 1, jj)), vy_(ii + 1, jj));
+                if (i + 1u == P.nx && fr < 0.0) { lo = min(lo, cr); hi = max(hi, cr); }
+                if (i == 0u && fl > 0.0) { lo = min(lo, cl); hi = max(hi, cl); }
                 if (rho_new > 1e-8) { out = clamp(q / rho_new, lo, hi); }
             }
         }
@@ -962,39 +1371,41 @@ fn k_save_p(@builtin(global_invocation_id) g: vec3<u32>) {
     if (has(F_PC) && !is_solid(c)) {
         for (var q = 0u; q < P.npc; q++) {
             let liq = u32(T[T_PC + q * PC_STRIDE]);
-            if (alpha(liq, c) > 1e-3) { fl = max(fl, min(psat_q(q, ptemp(liq, c)), 0.95 * max(p0 + P.p0, P_FLOOR))); }
+            if (alpha(liq, c) > 1e-3) { fl = max(fl, min(psat_q(q, ptemp(liq, c)), 0.95 * max(p0 + p0(), P_FLOOR))); }
         }
     }
-    S[O_floor + c] = fl - P.p0;
+    S[O_floor + c] = fl - p0();
 }
 // Volume V et κ_eff à la pression relative pr, groupe g à la température t[g], couplage χ (miroir de cell_closure_g) ; gam[g] =
-// dT_g/dp, wpw[g] = part du groupe dans le travail de pression
+// dT_g/dp = p ΣVκ_T / (C + p ΣVβ) (réponse adiabatique cohérente avec e = e(T), AUDIT.md C5), wpw[g] = C_g gam[g], part du groupe
+// dans le travail de pression
 fn closure_g(c: u32, pr: f32, t: ptr<function, array<f32, NPMAX>>, chi_in: f32, gam: ptr<function, array<f32, NPMAX>>, wpw: ptr<function, array<f32, NPMAX>>) -> vec2<f32> {
-    var v = 0.0; var kt = 0.0; var own = 0.0; var vb_all = 0.0; var mcp_all = 0.0; var mcpt = 0.0;
-    var vbg: array<f32, NPMAX>; var mcpg: array<f32, NPMAX>;
+    var v = 0.0; var kt = 0.0; var own = 0.0; var vb_all = 0.0; var mc_all = 0.0;
+    var mcg: array<f32, NPMAX>; var gog: array<f32, NPMAX>;
+    let pw = max(pr + p0(), 1.0);
     for (var g = 0u; g < P.ng; g++) {
         let tg = (*t)[g];
-        var vb = 0.0; var mcp = 0.0;
+        var vb = 0.0; var kv = 0.0; var mc = 0.0;
         // borne uniforme (P.np) et appartenance testée, sans « continue » (lavapipe)
         for (var k = 0u; k < P.np; k++) {
             let m = mass(k, c);
             if (group_k(k) == g && m > 0.0) {
                 let vk = m / rho_k(k, pr, tg);
-                v += vk; kt += vk * kappa_k(k, pr); vb += vk * beta_k(k, tg); mcp += m * cp_k(k);
+                v += vk; kv += vk * kappa_k(k, pr); vb += vk * beta_k(k, tg); mc += m * max(cet_k(k, tg), 1.0);
             }
         }
-        vbg[g] = vb; mcpg[g] = mcp;
-        if (mcp > 0.0) { own += tg * vb * vb / mcp; }
-        vb_all += vb; mcp_all += mcp; mcpt += mcp * tg;
+        var go = 0.0; if (mc > 0.0) { go = pw * kv / max(mc + pw * vb, 0.5 * mc); }
+        mcg[g] = mc; gog[g] = go;
+        own += vb * go;
+        kt += kv; vb_all += vb; mc_all += mc;
     }
     let chi = clamp(chi_in, 0.0, 1.0);
-    var tm = 0.0; var gm = 0.0;
-    if (mcp_all > 0.0) { tm = mcpt / mcp_all; gm = tm * vb_all / mcp_all; }
+    var gm = 0.0;
+    if (mc_all > 0.0) { gm = pw * kt / max(mc_all + pw * vb_all, 0.5 * mc_all); }
     let mix = gm * vb_all;
     for (var g = 0u; g < P.ng; g++) {
-        var go = 0.0; if (mcpg[g] > 0.0) { go = (*t)[g] * vbg[g] / mcpg[g]; }
-        (*gam)[g] = chi * gm + (1.0 - chi) * go;
-        (*wpw)[g] = max(mcpg[g] * (*gam)[g], 0.0);
+        (*gam)[g] = chi * gm + (1.0 - chi) * gog[g];
+        (*wpw)[g] = max(mcg[g] * (*gam)[g], 0.0);
     }
     return vec2<f32>(v, kt - (chi * mix + (1.0 - chi) * own));
 }
@@ -1048,7 +1459,7 @@ fn face_u(f: u32) -> f32 {
     if (i == 0u) {
         let b = cidx(0u, j);
         if (P.bc_l == 1u && !is_solid(b)) {
-            let pb = open_in(open_p(P.pb_l, P.rho_l, P.drho_l, 0.0, (f32(j) + 0.5) * P.dx), P.rho_l, S[O_U + f]);
+            let pb = open_in(open_p(pb_rel(P.pb_l, P.pblo_l), P.rho_l, P.drho_l, 0.0, (f32(j) + 0.5) * P.dx), P.rho_l, S[O_U + f]);
             let po = open_out(pb, S[O_rho_mix + b], -us, -0.5 * (us + S[O_Us + f + 1u]));
             return us - dtv() / S[O_rho_mix + b] * (ptot(b) - po) / (0.5 * P.dx);
         }
@@ -1056,7 +1467,7 @@ fn face_u(f: u32) -> f32 {
     }
     let a = cidx(P.nx - 1u, j);
     if (P.bc_r == 1u && !is_solid(a)) {
-        let pb = open_in(open_p(P.pb_r, P.rho_r, P.drho_r, f32(P.nx) * P.dx, (f32(j) + 0.5) * P.dx), P.rho_r, -S[O_U + f]);
+        let pb = open_in(open_p(pb_rel(P.pb_r, P.pblo_r), P.rho_r, P.drho_r, f32(P.nx) * P.dx, (f32(j) + 0.5) * P.dx), P.rho_r, -S[O_U + f]);
         let po = open_out(pb, S[O_rho_mix + a], us, 0.5 * (us + S[O_Us + f - 1u]));
         return us - dtv() / S[O_rho_mix + a] * (po - ptot(a)) / (0.5 * P.dx);
     }
@@ -1074,7 +1485,7 @@ fn face_v(f: u32) -> f32 {
     if (j == 0u) {
         let b = cidx(i, 0u);
         if (P.bc_b == 1u && !is_solid(b)) {
-            let pb = open_in(open_p(P.pb_b, P.rho_b, P.drho_b, (f32(i) + 0.5) * P.dx, 0.0), P.rho_b, S[O_V + f]);
+            let pb = open_in(open_p(pb_rel(P.pb_b, P.pblo_b), P.rho_b, P.drho_b, (f32(i) + 0.5) * P.dx, 0.0), P.rho_b, S[O_V + f]);
             let po = open_out(pb, S[O_rho_mix + b], -vs, -0.5 * (vs + S[O_Vs + f + P.nx]));
             return vs - dtv() / S[O_rho_mix + b] * (ptot(b) - po) / (0.5 * P.dx);
         }
@@ -1082,7 +1493,7 @@ fn face_v(f: u32) -> f32 {
     }
     let a = cidx(i, P.ny - 1u);
     if (P.bc_t == 1u && !is_solid(a)) {
-        let pb = open_in(open_p(P.pb_t, P.rho_t, P.drho_t, (f32(i) + 0.5) * P.dx, f32(P.ny) * P.dx), P.rho_t, -S[O_V + f]);
+        let pb = open_in(open_p(pb_rel(P.pb_t, P.pblo_t), P.rho_t, P.drho_t, (f32(i) + 0.5) * P.dx, f32(P.ny) * P.dx), P.rho_t, -S[O_V + f]);
         let po = open_out(pb, S[O_rho_mix + a], vs, 0.5 * (vs + S[O_Vs + f - P.nx]));
         return vs - dtv() / S[O_rho_mix + a] * (po - ptot(a)) / (0.5 * P.dx);
     }
@@ -1169,7 +1580,7 @@ fn k_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
 // mise à jour de Newton d'une cellule contenant du gaz quand |δp| > 50 % de p : loi polytropique tangente au même κ
 // (miroir de MultiphaseSim::gas_newton_update ; pr = pression relative)
 fn gas_newton_update(c: u32, pr: f32, kap: f32, dp: f32) -> f32 {
-    let pa = pr + P.p0;
+    let pa = pr + p0();
     if (abs(dp) <= 0.5 * max(pa, P_FLOOR)) { return dp; }
     var vg = 0.0; var kl = 0.0;
     let n = ncell();
@@ -1204,7 +1615,7 @@ fn k_p_update(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoca
         else { S[O_clamped + c] = 0.0; }
         S[O_prel + c] = pk;
         // f32 : |δp| rapporté au bruit d'arrondi (0.1 Pa, 2e-6 p)
-        v[0] = abs(pk - p_old) / max(0.1, 2e-6 * max(pk + P.p0, 0.0));
+        v[0] = abs(pk - p_old) / max(0.1, 2e-6 * max(pk + p0(), 0.0));
     }
     wg_reduce(v, 1u, 1u, l.x, w.x, 0u);
 }
@@ -1251,7 +1662,7 @@ fn k_pressure_work(@builtin(global_invocation_id) g: vec3<u32>) {
     var ksum = 0.0; var asum = 0.0;
     for (var gq = 0u; gq < P.ng; gq++) { ksum += wp[gq]; asum += group_alpha(gq, c); }
     asum = max(asum, 1e-30);
-    let pc = max(S[O_prel + c] + P.p0, 0.0);
+    let pc = max(S[O_prel + c] + p0(), 0.0);
     let de_tot = -dt * pc * d;
     // part due au changement de phase (−p·ΔV_pc) : au groupe du liquide, partagée comme la chaleur latente, bornée au signe et à
     // l'amplitude de −p∇·u dt (miroir de pressure_work) ; ΔV_pc remis à zéro pour le pas suivant
@@ -1316,6 +1727,76 @@ fn k_fill_cav(@builtin(global_invocation_id) g: vec3<u32>) {
     cell_sync(c);
 }
 
+// recentrage de la pression relative à la fin d'un pas accepté : prel −= Δ, pressions d'évent comprises (Δ = D[D_PSHIFT], écrit par
+// k_pref_final ; 0 : rien à faire)
+@compute @workgroup_size(64)
+fn k_shift_p(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    let d = D[D_PSHIFT];
+    if (c >= ncell() || d == 0.0) { return; }
+    S[O_prel + c] -= d;
+    if (S[O_vent_on + c] > 0.5) { S[O_vent_p + c] -= d; }
+}
+// classe de masse volumique d'une maille : facteur 4 par classe, [1, 4) kg/m³ en 2, ≥ 1024 en 7 (miroir de rho_bin)
+fn rho_bin(rho: f32) -> u32 { return u32(clamp(floor(0.5 * log2(max(rho, 1e-30))) + 2.0, 0.0, f32(NPB - 1u))); }
+// pressions relatives extrêmes des mailles fluides par classe de masse volumique (k_pref_final en tire la référence)
+@compute @workgroup_size(64)
+fn k_pref(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
+    var lo: array<f32, 8>; var hi: array<f32, 8>;
+    for (var q = 0u; q < NPB; q++) { lo[q] = -3.0e38; hi[q] = -3.0e38; }
+    let c = g.x;
+    if (c < ncell() && !is_solid(c)) {
+        let r = S[O_prel + c];
+        let b = rho_bin(S[O_rho_mix + c]);
+        lo[b] = -r; hi[b] = r;
+    }
+    wg_reduce(lo, NPB, 1u, l.x, w.x, 0u);
+    wg_reduce(hi, NPB, 1u, l.x, w.x, NPB);
+}
+// Recentrage de la référence à la fin d'un pas accepté (miroir de reference_pressure). Le f32 de prel résout |prel| à 6e-8 près,
+// d'où un bruit de vitesse dt δp/(ρ dx) d'autant plus fort que le fluide est léger : la référence minimise f(x) = max w |p − x| sur
+// les pressions extrêmes de chaque classe de masse volumique (w = 1/ρ de sa borne basse), centre pondéré de la paire qui maximise
+// w_i w_j |p_j − p_i|/(w_i + w_j). Quand la pression a dérivé (l'air d'un canal à 5 cm/s monte de 152 Pa en se mettant en mouvement),
+// f(p0()) dépasse 1.5 fois l'optimum plus 1 Pa dans la classe la plus légère : Δ (au plus p0()/2, pour que pr + Δ − pr soit exact)
+// est retranché de prel et des pressions d'évent (k_shift_p) et ajouté à D_PREF — la pression absolue ne change pas. Fait sur le
+// GPU à chaque pas, la décision est la même pas à pas et en série ; un pas refusé ne recentre pas (son instantané sera repris).
+@compute @workgroup_size(256)
+fn k_pref_final(@builtin(local_invocation_id) l: vec3<u32>) {
+    let nw = nwg_cells();
+    var lo: array<f32, 8>; var hi: array<f32, 8>;
+    for (var q = 0u; q < NPB; q++) {
+        lo[q] = -final_reduce(q, nw, 1u, l.x);
+        hi[q] = final_reduce(NPB + q, nw, 1u, l.x);
+    }
+    if (l.x != 0u) { return; }
+    for (var q = 0u; q < NPB; q++) { D[D_PBIN + q] = lo[q]; D[D_PBIN + NPB + q] = hi[q]; }
+    D[D_PSHIFT] = 0.0;
+    if (D[D_BAD] > 0.5) { return; }
+    var pp: array<f32, 16>; var pw: array<f32, 16>;
+    var npt = 0u; var wmax = 0.0;
+    for (var b = 0u; b < NPB; b++) {
+        if (lo[b] <= hi[b]) {
+            let w = exp2(4.0 - 2.0 * f32(b));
+            pp[npt] = lo[b]; pw[npt] = w; npt += 1u;
+            pp[npt] = hi[b]; pw[npt] = w; npt += 1u;
+            wmax = max(wmax, w);
+        }
+    }
+    if (npt == 0u) { return; }
+    var fopt = -1.0; var x = 0.0; var f0 = 0.0;
+    for (var a = 0u; a < npt; a++) {
+        f0 = max(f0, pw[a] * abs(pp[a]));
+        for (var c = a; c < npt; c++) {
+            let f = pw[a] * pw[c] * abs(pp[c] - pp[a]) / (pw[a] + pw[c]);
+            if (f > fopt) { fopt = f; x = (pw[a] * pp[a] + pw[c] * pp[c]) / (pw[a] + pw[c]); }
+        }
+    }
+    if (f0 <= 1.5 * fopt + wmax) { return; }
+    let pr = D[D_PREF];
+    let pn = pr + clamp(x, -0.5 * pr, 0.5 * pr);
+    D[D_PSHIFT] = pn - pr;
+    D[D_PREF] = pn;
+}
 // ---------------------------------------------------------------- contrôle de fin de pas (miroir de state_is_sane) + extrema
 @compute @workgroup_size(64)
 fn k_sanity(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
@@ -1326,7 +1807,7 @@ fn k_sanity(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocati
     if (i < nfu()) { let u = S[O_U + i]; if (!(u == u) || abs(u) > P.speed_limit) { v[0] = 1.0; } v[1] = abs(u); }
     if (i < nfv()) { let u = S[O_V + i]; if (!(u == u) || abs(u) > P.speed_limit) { v[0] = 1.0; } v[1] = max(v[1], abs(u)); }
     if (i < ncell()) {
-        let t = S[O_temp + i]; let e = S[O_eps + i]; let p = S[O_prel + i] + P.p0;
+        let t = S[O_temp + i]; let e = S[O_eps + i]; let p = S[O_prel + i] + p0();
         if (!(t == t) || !(e == e) || !(p == p) || abs(t) > 1e30 || abs(e) > 1e37 || abs(p) > 1e37) { v[0] = 1.0; }
         if (!is_solid(i)) {
             if (t < 50.0 || t > 5000.0 || p < 0.0) { v[0] = 1.0; }

@@ -26,7 +26,7 @@ fn k_rd_red(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocati
         v[4] = max(1e-9, length(cv));
         v[3] = abs(S[O_heat_rel + c]);
         if (!is_solid(c)) {
-            v[0] = max(1.0, abs(S[O_prel + c] + P.p0 - 101325.0));
+            v[0] = max(1.0, abs(S[O_prel + c] + p0() - 101325.0));
             v[1] = -S[O_rho_mix + c];
             v[2] = S[O_rho_mix + c];
             v[5] = max(1e-9, abs(div_uv(i, j)));
@@ -92,7 +92,8 @@ fn k_render(@builtin(global_invocation_id) g: vec3<u32>) {
     var pmax = P.rd_pscale;
     if (pmax <= 0.0) { pmax = D[D_SCALE + 0u]; }
     let rmin = -D[D_SCALE + 1u]; let rmax = D[D_SCALE + 2u];
-    let qmax = D[D_SCALE + 3u]; let smax = D[D_SCALE + 4u]; let dmax = D[D_SCALE + 5u]; let wmax = D[D_SCALE + 6u];
+    let qmax = D[D_SCALE + 3u]; let smax = D[D_SCALE + 4u]; let dmax = D[D_SCALE + 5u];
+    let wmax = max(D[D_SCALE + 6u], 1e-6 * smax);   // vorticité de bruit d'arrondi : presque noire (miroir de auto_scales)
     let show = (P.rd_flags & 1u) != 0u;
     let white = (P.rd_flags & 2u) != 0u;
     let mode = P.rd_mode;
@@ -110,7 +111,7 @@ fn k_render(@builtin(global_invocation_id) g: vec3<u32>) {
         }
     } else {
         if (mode == 0u) { rgb = phase_mix(c, 1.0); }
-        else if (mode == 1u) { rgb = signed_rgb(S[O_prel + c] + P.p0 - 101325.0, pmax); }
+        else if (mode == 1u) { rgb = signed_rgb(S[O_prel + c] + p0() - 101325.0, pmax); }
         else if (mode == 2u) { rgb = temp_rgb((S[O_temp + c] - P.t_amb) / ts); }
         else if (mode == 3u) {
             let v = cell_vel(i, j);

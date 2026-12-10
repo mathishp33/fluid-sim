@@ -20,6 +20,34 @@ pub enum Bc {
     Open { p: f64 },
 }
 
+/// Compteurs des garde-fous numériques depuis le début (diagnostic, non sauvegardé ; AUDIT.md) : ce qu'ils comptent ne doit pas
+/// arriver dans un calcul sain, et se voit ainsi au lieu d'agir en silence (colonnes des statistiques). Ceux d'un pas annulé par le
+/// filet de sécurité sont oubliés avec lui, sauf les retours arrière eux-mêmes. Calcul CPU seulement : le GPU ne les tient pas.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct NumDiag {
+    /// diffusion des espèces : flux de face réduits par le limiteur de positivité (sous la borne de sous-pas : 0 attendu)
+    pub species_limited: u64,
+    /// diffusion des espèces : diffusions dont le nombre de sous-pas nécessaire dépassait le plafond `SPECIES_NSUB_MAX`
+    pub species_nsub_capped: u64,
+    /// quantité de mouvement : faces où l'écrêtage aux extrêmes des voisines a agi au-delà de l'arrondi (non conservatif ; rare sous
+    /// la reconstruction à facteur ½(1 − ξ), AUDIT.md A3)
+    pub momentum_clamped: u64,
+    /// advection de la masse et de l'énergie : énergies de groupe relevées au plancher T_PW_MIN (maille presque vide dont le flux
+    /// d'énergie sortant dépassait le contenu, AUDIT.md A4), et énergie ainsi ajoutée (J par m de profondeur)
+    pub energy_floor_count: u64,
+    pub energy_floor_added: f64,
+    /// travail de pression : mailles où la borne de dt·∇·u (±50 % de volume) ou celles de la variation d'énergie d'un groupe (−50 % /
+    /// +100 % de T, T ≥ T_PW_MIN) ont agi (AUDIT.md D5), et énergie qu'elles ont créée, appliquée − exacte (J/m ; < 0 : retirée)
+    pub pw_clipped: u64,
+    pub pw_clip_energy: f64,
+    /// chimie : mailles dont l'intégration a atteint le plafond de sous-pas avant la fin du pas — avancement tronqué (AUDIT.md D3)
+    pub chem_truncated: u64,
+    /// filet de sécurité (`step`) : pas refaits pour un état invalide (NaN, T ou masse aberrante, vitesse au-delà de la limite), et
+    /// pour un nombre de Courant au-delà de `cfl_reject` seulement (AUDIT.md C4) ; leur somme est `rollbacks`
+    pub rollback_state: u64,
+    pub rollback_courant: u64,
+}
+
 /// L'état complet est sérialisable (sauvegarde d'expérience, `mp_state`) : un champ ajouté ici est enregistré d'office (le format
 /// bincode n'est pas auto-descriptif : ajouter, retirer ou réordonner un champ change le format — incrémenter `mp_state::VERSION`).
 #[derive(Serialize, Deserialize)]
@@ -97,6 +125,15 @@ pub struct MultiphaseSim {
     pub rho_mix: Vec<f64>,
     pub mu_cell: Vec<f64>,
     pub k_cell: Vec<f64>,
+    /// facteurs de pression des liquides de Tait gardés entre deux `refresh` (AUDIT.md P2)
+    #[serde(skip)]
+    pub(crate) tait: TaitCache,
+    /// tampons de l'instantané du filet de sécurité, gardés d'un pas au suivant (`step_guarded`, AUDIT.md P6)
+    #[serde(skip)]
+    pub(crate) snap_buf: Option<Box<super::mp_step::Snapshot>>,
+    /// tampons de travail des balayages PLIC (`plic_sweep`, AUDIT.md P6)
+    #[serde(skip)]
+    pub(crate) plic_scratch: super::mp_advect::PlicScratch,
 
     // numérique
     pub cfl: f64,
@@ -140,6 +177,9 @@ pub struct MultiphaseSim {
     /// chaleur produite par le frottement des grains depuis le début (J par m de profondeur ; bilans)
     #[serde(skip)]
     pub friction_heat: f64,
+    /// chaleur produite par la viscosité des fluides depuis le début (J par m de profondeur ; Φ = τ : D, AUDIT.md D4)
+    #[serde(skip)]
+    pub viscous_heat: f64,
     /// masse (kg par m de profondeur) entrée par les bords ouverts, par phase : M_k(t) − M_k(0) = flux_k − (changements de phase)
     pub boundary_flux: Vec<f64>,
     /// masse transformée liquide→vapeur cumulée par paire (kg/m), pour les bilans
@@ -250,6 +290,9 @@ pub struct MultiphaseSim {
     pub flame_factor: Vec<f64>,
     /// puissance chimique dégagée au dernier pas (W/m³, > 0 = exothermique)
     pub heat_release: Vec<f64>,
+    /// compteurs des garde-fous numériques (non sauvegardés)
+    #[serde(skip)]
+    pub diag: NumDiag,
     /// chaleur de réaction dégagée depuis le début (J par m de profondeur) et énergie rayonnée (J/m)
     pub chem_heat: f64,
     pub radiated: f64,
@@ -306,6 +349,48 @@ pub fn temp_from_masses(phases: &[super::phases::Phase], m: impl Iterator<Item =
         off += mk * p.e0;
     }
     temp_from_parts(cap, slope, off, e)
+}
+
+/// Facteurs de pression des liquides de Tait ((p + B)/(p0 + B))^(1/n) par liquide et par maille, avec la pression qui a donné chacun
+/// (`refresh_props` ne refait `powf` que là où p a changé). Sans indicateur à invalider : la clé est la pression elle-même ; rebâti
+/// quand les liquides de Tait, leurs paramètres ou la grille changent.
+#[derive(Clone, Default)]
+pub(crate) struct TaitCache {
+    /// (phase, p0, B, n) de chaque liquide de Tait
+    eos: Vec<(usize, f64, f64, f64)>,
+    /// emplacement de chaque phase dans `key` / `fac` (usize::MAX : pas un liquide de Tait)
+    slot: Vec<usize>,
+    /// bits de la pression qui a donné le facteur (u64::MAX : aucun)
+    key: Vec<Vec<u64>>,
+    fac: Vec<Vec<f64>>,
+}
+
+impl TaitCache {
+    fn prepare(&mut self, phases: &[super::phases::Phase], n: usize) {
+        use super::phases::Eos;
+        let want: Vec<(usize, f64, f64, f64)> = phases
+            .iter()
+            .enumerate()
+            .filter_map(|(k, ph)| match ph.eos {
+                Eos::Tait { p0, b, n, .. } => Some((k, p0, b, n)),
+                Eos::IdealGas { .. } => None,
+            })
+            .collect();
+        let same = self.slot.len() == phases.len()
+            && self.eos.len() == want.len()
+            && self.eos.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits() && a.2.to_bits() == b.2.to_bits() && a.3.to_bits() == b.3.to_bits())
+            && self.key.iter().all(|v| v.len() == n);
+        if same {
+            return;
+        }
+        self.slot = vec![usize::MAX; phases.len()];
+        for (s, w) in want.iter().enumerate() {
+            self.slot[w.0] = s;
+        }
+        self.key = vec![vec![u64::MAX; n]; want.len()];
+        self.fac = vec![vec![0.0; n]; want.len()];
+        self.eos = want;
+    }
 }
 
 /// Même inversion à partir de C = Σ m c_e, S = Σ m s, E0 = Σ m e0 (sous-ensemble de phases : un groupe).
@@ -382,6 +467,9 @@ impl MultiphaseSim {
             rho_mix: vec![1.0; n],
             mu_cell: vec![0.0; n],
             k_cell: vec![0.0; n],
+            tait: TaitCache::default(),
+            snap_buf: None,
+            plic_scratch: Default::default(),
             cfl: 0.4,
             maccormack: false,
             cap_safety: 0.3,
@@ -406,6 +494,7 @@ impl MultiphaseSim {
             last_newton_iters: 0,
             last_friction_iters: 0,
             friction_heat: 0.0,
+            viscous_heat: 0.0,
             pressure_clamped: vec![false; n],
             pc_dvol: vec![vec![0.0; n]; ng],
             boundary_flux: vec![0.0; np],
@@ -453,6 +542,7 @@ impl MultiphaseSim {
             chem_volume_limit: 0.5,
             flame_factor: vec![1.0; n],
             heat_release: vec![0.0; n],
+            diag: NumDiag::default(),
             chem_heat: 0.0,
             radiated: 0.0,
             reacted: vec![0.0; nre],
@@ -631,6 +721,10 @@ impl MultiphaseSim {
             _ => 101325.0,
         };
         let g = -self.gravity[1];
+        // pesanteur aux interfaces liquide–gaz (AUDIT.md N3) : la pression initiale équilibre aussi la force de la face au-dessus
+        // (`interface_gravity_force`) — une interface plane part au repos exact
+        let psi = self.interface_potential_offsets();
+        let half = 0.5 * self.gravity[1] * self.dx;
         for i in 0..nx {
             let mut p_above = p_top;
             let mut rho_above = 0.0;
@@ -645,12 +739,17 @@ impl MultiphaseSim {
                 let t = self.temp[c];
                 let rho_of = |sim: &Self, p: f64| -> f64 { (0..sim.reg.phases.len()).map(|k| sim.alpha[k][c] * sim.reg.phases[k].rho(p, t)).sum() };
                 let mut pc = p_above;
+                // écart de potentiel φ_f − φ̃_f de la face au-dessus (0 sans interface, ou si la maille au-dessus est solide)
+                let gap = match &psi {
+                    Some(s) if j + 1 < ny && !self.is_solid(c + nx) => Self::interface_potential_gap(s, c, c + nx, half),
+                    _ => 0.0,
+                };
                 for _ in 0..8 {
                     let rc = rho_of(self, pc);
                     pc = if j == ny - 1 {
                         p_top + g * 0.5 * self.dx * rc
                     } else {
-                        p_above + g * self.dx * 0.5 * (rho_above + rc)
+                        p_above + g * self.dx * 0.5 * (rho_above + rc) - gap * (rho_above - rc)
                     };
                 }
                 self.p[c] = pc;
@@ -711,9 +810,22 @@ impl MultiphaseSim {
     /// Recalcule T (depuis e), α (depuis m, p, T), ρ_mix, μ, k de chaque cellule. Parallèle par tranches de lignes (`mp_par`) ;
     /// les phases absentes d'une cellule (cas le plus fréquent) ne coûtent rien.
     pub fn refresh(&mut self) {
+        self.refresh_props(true, true);
+    }
+
+    /// `refresh` dont μ (`with_mu`) et k (`with_k`) ne sont recalculées que si demandé ; sinon elles gardent leur valeur. Le pas ne
+    /// les recalcule qu'avant leurs lecteurs (μ : forces, pas de temps, couplages des corps ; k : conduction ; les deux à la fin du
+    /// pas, pour l'état public) : mêmes valeurs à chaque lecture, au bit près (AUDIT.md P2). Le facteur de pression des liquides
+    /// de Tait (`powf`) n'est recalculé que là où p a changé depuis le dernier appel, c'est-à-dire une fois par pas, après la
+    /// projection.
+    pub(crate) fn refresh_props(&mut self, with_mu: bool, with_k: bool) {
         let np = self.reg.phases.len();
         let (nx, ny) = (self.nx, self.ny);
         let n = nx * ny;
+        self.tait.prepare(&self.reg.phases, n);
+        let tslot = &self.tait.slot;
+        let tkey: Vec<SyncPtr<u64>> = self.tait.key.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
+        let tfac: Vec<SyncPtr<f64>> = self.tait.fac.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
         let ng = self.groups.len();
         let temp = SyncPtr(self.temp.as_mut_ptr());
         let etot = SyncPtr(self.e.as_mut_ptr());
@@ -752,7 +864,22 @@ impl MultiphaseSim {
                     let mut vol = 0.0;
                     for k in 0..np {
                         let m = this.mass[k][c];
-                        vk[k] = if m > 0.0 { m / this.reg.phases[k].rho(p, tgn[this.group_of[k]]) } else { 0.0 };
+                        vk[k] = if m > 0.0 {
+                            let (ph, t) = (&this.reg.phases[k], tgn[this.group_of[k]]);
+                            let s = tslot[k];
+                            if s == usize::MAX {
+                                m / ph.rho(p, t)
+                            } else {
+                                // facteur de pression gardé tant que p n'a pas changé (même valeur que `rho`, au bit près)
+                                if *tkey[s].at(c) != p.to_bits() {
+                                    *tfac[s].at(c) = ph.tait_factor(p);
+                                    *tkey[s].at(c) = p.to_bits();
+                                }
+                                m / ph.tait_rho(t, *tfac[s].at(c))
+                            }
+                        } else {
+                            0.0
+                        };
                         vol += vk[k];
                     }
                     let (mut rho, mut mu, mut kc) = (0.0, 0.0, 0.0);
@@ -763,13 +890,21 @@ impl MultiphaseSim {
                         rho += this.mass[k][c];
                         if a > 0.0 {
                             let tk = tgn[this.group_of[k]];
-                            mu += a * this.reg.phases[k].mu(tk);
-                            kc += a * this.reg.phases[k].k(tk);
+                            if with_mu {
+                                mu += a * this.reg.phases[k].mu(tk);
+                            }
+                            if with_k {
+                                kc += a * this.reg.phases[k].k(tk);
+                            }
                         }
                     }
                     *rho_mix.at(c) = rho * inv;
-                    *mu_cell.at(c) = mu;
-                    *k_cell.at(c) = kc;
+                    if with_mu {
+                        *mu_cell.at(c) = mu;
+                    }
+                    if with_k {
+                        *k_cell.at(c) = kc;
+                    }
                 }
             }
         };

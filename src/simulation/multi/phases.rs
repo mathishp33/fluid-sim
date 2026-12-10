@@ -207,12 +207,23 @@ impl Phase {
     }
     /// coefficient de diffusion moléculaire à (T, p) : gaz D ∝ T^1.75 / p (Fuller / Chapman–Enskog), liquide D ∝ T / μ(T) (Stokes–Einstein)
     pub fn diffusivity_at(&self, t: f64, p: f64) -> f64 {
+        let (a, b) = self.diffusivity_factors(t, p);
+        self.diffusivity * a * b
+    }
+    /// facteurs de température et de pression de `diffusivity_at` : D = (diffusivity × a) × b. Gaz : a = (T/T_ref)^1.75,
+    /// b = 101 325/p ; liquide : a = T/T_ref, b = μ_ref/μ(T)
+    pub fn diffusivity_factors(&self, t: f64, p: f64) -> (f64, f64) {
         let tr = self.t_ref.max(1.0);
         if self.is_gas() {
-            self.diffusivity * (t.max(50.0) / tr).powf(1.75) * (101325.0 / p.max(1e3))
+            ((t.max(50.0) / tr).powf(1.75), 101325.0 / p.max(1e3))
         } else {
-            self.diffusivity * (t.max(50.0) / tr) * (self.mu_ref / self.mu(t).max(1e-12))
+            (t.max(50.0) / tr, self.mu_ref / self.mu(t).max(1e-12))
         }
+    }
+    /// deux phases de même clé ont les mêmes `diffusivity_factors` à (T, p) donnés : gaz, par leur T_ref ; liquide : aucune (μ(T)
+    /// propre à chacun)
+    pub fn diffusivity_factor_key(&self) -> Option<u64> {
+        self.is_gas().then(|| self.t_ref.max(1.0).to_bits())
     }
     /// enthalpie molaire (J/mol)
     pub fn h_molar(&self, t: f64) -> f64 {
@@ -231,7 +242,22 @@ impl Phase {
     pub fn rho(&self, p: f64, t: f64) -> f64 {
         match self.eos {
             Eos::IdealGas { r_spec } => p.max(1.0) / (r_spec * t.max(1.0)),
-            Eos::Tait { p0, b, n, thermal } => thermal.rho_p0(t) * ((p + b).max(1.0) / (p0 + b)).powf(1.0 / n),
+            Eos::Tait { thermal, .. } => thermal.rho_p0(t) * self.tait_factor(p),
+        }
+    }
+    /// Facteur de pression de Tait ((p + B)/(p0 + B))^(1/n) : ρ = ρ_p0(T) × ce facteur (1 pour un gaz ; `refresh` le garde par
+    /// maille tant que p ne change pas)
+    pub fn tait_factor(&self, p: f64) -> f64 {
+        match self.eos {
+            Eos::IdealGas { .. } => 1.0,
+            Eos::Tait { p0, b, n, .. } => ((p + b).max(1.0) / (p0 + b)).powf(1.0 / n),
+        }
+    }
+    /// ρ d'un liquide de Tait à T, de facteur de pression `f` (`tait_factor`) : même résultat que `rho`, au bit près
+    pub fn tait_rho(&self, t: f64, f: f64) -> f64 {
+        match self.eos {
+            Eos::Tait { thermal, .. } => thermal.rho_p0(t) * f,
+            Eos::IdealGas { .. } => f64::NAN,
         }
     }
     /// Compressibilité ISOTHERME −(1/V) dV/dp = (1/ρ) dρ/dp|_T

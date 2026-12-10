@@ -49,89 +49,133 @@ impl MultiphaseSim {
         let mut ks = vec![0.0; n];
         let mut cs = vec![0.0; n];
         let mut ts = self.temp.clone();
-        let amax = {
+        {
             let (kgp, agp, cgp) = (ptrs(&mut kg), ptrs(&mut ag), ptrs(&mut cg));
             let (ksp, csp) = (SyncPtr(ks.as_mut_ptr()), SyncPtr(cs.as_mut_ptr()));
             let this = &*self;
-            map_ranges(n, MIN_HEAVY, |lo, hi| {
-                let mut amax = 0.0f64;
+            for_ranges(n, MIN_HEAVY, |lo, hi| {
                 for c in lo..hi {
                     // SAFETY : la cellule c n'est écrite que par sa tranche
                     unsafe {
                         if this.is_solid(c) {
-                            let (k, cap) = (this.k_cell[c], this.heat_capacity(c));
-                            *ksp.at(c) = k;
-                            *csp.at(c) = cap;
-                            if cap > 0.0 {
-                                amax = amax.max(k / cap);
-                            }
+                            *ksp.at(c) = this.k_cell[c];
+                            *csp.at(c) = this.heat_capacity(c);
                             continue;
                         }
                         let ff = this.flame_factor[c].max(1.0);
-                        let open = if bodies { this.cell_open_max(c) } else { 1.0 };
                         for g in 0..ng {
                             if this.group_mass(g, c) <= 0.0 {
                                 continue;
                             }
-                            let a = this.group_alpha(g, c);
-                            let k = this.group_k(g, c) * ff;
-                            let cap = this.group_cap_at(g, c, this.tg[g][c]);
-                            *agp[g].at(c) = a;
-                            *kgp[g].at(c) = k;
-                            *cgp[g].at(c) = cap;
-                            if cap > 0.0 && a > 0.0 {
-                                amax = amax.max(open * (k * a / cap));
-                                // rayonnement dans le tas : conductance de face ≤ k_rad à la température du nœud le plus chaud, f/C ne
-                                // dépend que du matériau ; marge 2 (miroir de k_cond_prep)
-                                if gran[g] {
-                                    let tg = this.tg[g][c];
-                                    let f = (a / gmx[g]).min(1.0);
-                                    amax = amax.max(open * (2.0 * super::mp_granular::bed_rad_k(gd[g], tg, tg, f, 1.0) / cap));
+                            *agp[g].at(c) = this.group_alpha(g, c);
+                            *kgp[g].at(c) = this.group_k(g, c) * ff;
+                            *cgp[g].at(c) = this.group_cap_at(g, c, this.tg[g][c]);
+                        }
+                    }
+                }
+            });
+        }
+        // taux de Gershgorin de chaque nœud : Σ_liens K / (C dx²), avec les conductances K de la boucle des sous-pas (rayonnement du
+        // tas avec une marge 2 : il croît comme T³ pendant les sous-pas). ds ≤ 0.9 / max(taux) fait de chaque nouvelle température une
+        // combinaison convexe des anciennes : principe du maximum. L'ancienne borne, ds ≤ 0.2 dx² / max(k α / C), laissait ds Σ/C
+        // monter à 1.6 (conductance harmonique jusqu'à 2 min(k_a, k_b), sur quatre faces) : une maille d'air dans l'eau tombait 25 K
+        // sous l'eau qui la refroidissait, puis oscillait (AUDIT.md D1). Solides isothermes exclus : leur température est imposée à
+        // chaque sous-pas (conditions de Dirichlet), et une plaque de cuivre isotherme imposait à l'eau voisine 800 fois trop de sous-pas
+        let mut rs = vec![0.0; n];
+        let mut rg = vec![vec![0.0; n]; ng];
+        let rmax = {
+            let rsp = SyncPtr(rs.as_mut_ptr());
+            let rgp = ptrs(&mut rg);
+            let (kg, ag, cg, ks, cs, tgn) = (&kg, &ag, &cg, &ks, &cs, &tgn);
+            let this = &*self;
+            map_ranges(n, MIN_HEAVY, |lo, hi| {
+                let mut rmax = 0.0f64;
+                let ou = |ii: usize, jj: usize| if bodies { this.u_open(ii, jj) } else { 1.0 };
+                let ov = |ii: usize, jj: usize| if bodies { this.v_open(ii, jj) } else { 1.0 };
+                for c in lo..hi {
+                    if this.is_solid(c) && matches!(this.thermal[c], super::mp_cells::MpThermal::Isothermal(_)) {
+                        continue;
+                    }
+                    let (i, j) = (c % nx, c / nx);
+                    let mut sr = 0.0;
+                    let mut gr = [0.0f64; MAX_PHASES];
+                    let faces = [(j > 0, c.wrapping_sub(nx), i, j, false), (i > 0, c.wrapping_sub(1), i, j, true), (i + 1 < nx, c + 1, i + 1, j, true), (j + 1 < ny, c + nx, i, j + 1, false)];
+                    for (ok, b, fi, fj, xface) in faces {
+                        if !ok {
+                            continue;
+                        }
+                        let op = if xface { ou(fi, fj) } else { ov(fi, fj) };
+                        match (this.is_solid(c), this.is_solid(b)) {
+                            (true, true) => sr += harm(ks[c], ks[b]),
+                            (true, false) => {
+                                for h in 0..ng {
+                                    if ag[h][b] > 0.0 {
+                                        sr += op * harm(ks[c], kg[h][b]) * ag[h][b];
+                                    }
+                                }
+                            }
+                            (false, true) => {
+                                for g in 0..ng {
+                                    if ag[g][c] > 0.0 {
+                                        gr[g] += op * harm(ks[b], kg[g][c]) * ag[g][c];
+                                    }
+                                }
+                            }
+                            (false, false) => {
+                                for g in 0..ng {
+                                    if ag[g][c] <= 0.0 {
+                                        continue;
+                                    }
+                                    for h in 0..ng {
+                                        if ag[h][b] <= 0.0 {
+                                            continue;
+                                        }
+                                        let mut kf = harm(kg[g][c], kg[h][b]) * ag[g][c] * ag[h][b];
+                                        if gran[g] && gran[h] {
+                                            let (fa, fb) = ((ag[g][c] / gmx[g]).min(1.0), (ag[h][b] / gmx[h]).min(1.0));
+                                            kf += 2.0 * super::mp_granular::bed_rad_k(0.5 * (gd[g] + gd[h]), tgn[g][c], tgn[h][b], fa, fb);
+                                        }
+                                        gr[g] += op * kf;
+                                    }
                                 }
                             }
                         }
                     }
+                    // SAFETY : la cellule c n'est écrite que par sa tranche
+                    unsafe {
+                        if this.is_solid(c) {
+                            let r = if cs[c] > 0.0 { sr / (cs[c] * dx2) } else { 0.0 };
+                            *rsp.at(c) = r;
+                            rmax = rmax.max(r);
+                        } else {
+                            for g in 0..ng {
+                                let r = if ag[g][c] > 0.0 && cg[g][c] > 0.0 { gr[g] / (cg[g][c] * dx2) } else { 0.0 };
+                                *rgp[g].at(c) = r;
+                                rmax = rmax.max(r);
+                            }
+                        }
+                    }
                 }
-                amax
+                rmax
             })
             .into_iter()
             .fold(0.0f64, f64::max)
         };
-        if amax <= 0.0 {
+        if rmax <= 0.0 {
             return;
         }
-        let need = dt * amax / (0.2 * dx2);
+        let need = dt * rmax / 0.9;
         let nsub = (need.ceil() as usize).clamp(1, 2000);
         let ds = dt / nsub as f64;
-        // nœuds plus raides que ne le permet le sous-pas, au plafond : leurs liens sont ralentis au rapport k α / C qu'il permet (le
-        // lien de deux nœuds, au plus lent des deux : la chaleur échangée reste la même des deux côtés). Une maille presque couverte
-        // que le fluide n'a pas encore remplie (moteur à vilebrequin : 1.7e-12 de fluide pour 1.5e-4 de place, 48 000 sous-pas
-        // demandés) a une capacité quasi nulle derrière des faces ouvertes : explicite, elle divergeait et rendait des NaN dans tout le
-        // domaine ; ralentie, elle suit ses voisines sans osciller. Sous le plafond, rien ne change
+        // nœuds plus raides que ne le permet le sous-pas, au plafond : leurs liens sont ralentis au taux 0.9 / ds qu'il permet (le
+        // lien de deux nœuds, au plus lent des deux : la chaleur échangée reste la même des deux côtés, et chaque nœud garde ds Σ/C ≤
+        // 0.9). Une maille presque couverte que le fluide n'a pas encore remplie (moteur à vilebrequin : 1.7e-12 de fluide pour 1.5e-4
+        // de place, 48 000 sous-pas demandés) a une capacité quasi nulle derrière des faces ouvertes : explicite, elle divergeait et
+        // rendait des NaN dans tout le domaine ; ralentie, elle suit ses voisines sans osciller. Sous le plafond, rien ne change
         let slow: Option<(Vec<Vec<f64>>, Vec<f64>)> = (need > nsub as f64).then(|| {
-            let lim = 0.2 * dx2 / ds;
+            let lim = 0.9 / ds;
             let scale = |r: f64| if r > lim { lim / r } else { 1.0 };
-            let ss: Vec<f64> = (0..n).map(|c| if self.is_solid(c) && cs[c] > 0.0 { scale(ks[c] / cs[c]) } else { 1.0 }).collect();
-            let sg: Vec<Vec<f64>> = (0..ng)
-                .map(|g| {
-                    (0..n)
-                        .map(|c| {
-                            let (a, cap) = (ag[g][c], cg[g][c]);
-                            if self.is_solid(c) || !(cap > 0.0 && a > 0.0) {
-                                return 1.0;
-                            }
-                            let open = if bodies { self.cell_open_max(c) } else { 1.0 };
-                            let mut r = kg[g][c] * a / cap;
-                            if gran[g] {
-                                let tg = self.tg[g][c];
-                                r = r.max(2.0 * super::mp_granular::bed_rad_k(gd[g], tg, tg, (a / gmx[g]).min(1.0), 1.0) / cap);
-                            }
-                            scale(open * r)
-                        })
-                        .collect()
-                })
-                .collect();
-            (sg, ss)
+            (rg.iter().map(|v| v.iter().map(|&r| scale(r)).collect()).collect(), rs.iter().map(|&r| scale(r)).collect())
         });
         let iso: Vec<usize> = (0..n).filter(|&c| self.is_solid(c) && matches!(self.thermal[c], super::mp_cells::MpThermal::Isothermal(_))).collect();
         let mut des = vec![0.0; n];
@@ -943,10 +987,14 @@ impl MultiphaseSim {
         let tp = SyncPtr(self.temp.as_mut_ptr());
         let egp: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
         let tgp: Vec<SyncPtr<f64>> = self.tg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
+        // bornes actives par ligne : (mailles, énergie créée J/m³) — NumDiag::pw_clip*, AUDIT.md D5
+        let mut rows = vec![(0u64, 0.0f64); ny];
+        let rp = SyncPtr(rows.as_mut_ptr());
         let this = &*self;
         super::mp_par::for_rows(ny, nx, MIN_HEAVY, |j| {
             let mut egn = [0.0f64; MAX_PHASES];
             let mut tgn = [0.0f64; MAX_PHASES];
+            let (mut n_clip, mut e_clip) = (0u64, 0.0f64);
             for i in 0..nx {
                 let c = this.idx(i, j);
                 // (maille entièrement couverte par les corps : sa trace de fluide n'est pas résolue. Là où deux corps se recouvrent, la
@@ -1040,6 +1088,9 @@ impl MultiphaseSim {
                 for g in 0..ng {
                     egn[g] = this.eg[g][c];
                 }
+                // (énergie appliquée, comparée au travail exact — sans les bornes — là où une borne a agi)
+                let mut applied = 0.0;
+                let mut clipped = (dt * raw).abs() > 0.5;
                 for g in 0..ng {
                     if this.group_mass(g, c) <= 0.0 {
                         continue;
@@ -1047,7 +1098,18 @@ impl MultiphaseSim {
                     let t = tgs[g].max(1.0);
                     let cap = this.group_cap_at(g, c, t);
                     let de_min = (-0.5 * cap * t).max(cap * (T_PW_MIN - t)).min(0.0);
-                    egn[g] += de_g[g].clamp(de_min, cap * t);
+                    let de = de_g[g].clamp(de_min, cap * t);
+                    clipped |= de != de_g[g];
+                    applied += de;
+                    egn[g] += de;
+                }
+                if clipped {
+                    let exact = match p_before {
+                        Some(pb) if da != 0.0 && raw != 0.0 => -dt * pc * (raw - da) - dt * 0.5 * (pb[c].max(0.0) + pc) * da,
+                        _ => -dt * pc * raw,
+                    };
+                    n_clip += 1;
+                    e_clip += applied - exact;
                 }
                 let e: f64 = egn[..ng].iter().fold(0.0, |a, &b| a + b);
                 let (ec, tc) = this.sync_finish(c, &mut egn, &mut tgn, e);
@@ -1061,7 +1123,15 @@ impl MultiphaseSim {
                     }
                 }
             }
+            // SAFETY : la case j n'est écrite que par sa ligne
+            unsafe {
+                *rp.at(j) = (n_clip, e_clip);
+            }
         });
+        for (n_clip, e_clip) in rows {
+            self.diag.pw_clipped += n_clip;
+            self.diag.pw_clip_energy += e_clip * dx2;
+        }
     }
 
     /// Cavités sans liquide volatil : une cellule dont la pression est bloquée au plancher alors que son contenu n'occupe plus tout

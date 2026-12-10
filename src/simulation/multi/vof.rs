@@ -61,7 +61,10 @@ impl Plic {
         Plic { nx, ny, c: a + neg }
     }
 
-    /// Aire de la phase dans le rectangle [x0,x1]×[y0,y1] ⊂ [0,1]²
+    /// Aire de la phase dans le rectangle [x0,x1]×[y0,y1] ⊂ [0,1]² : intégrale de la hauteur de la droite le long de l'axe de la plus
+    /// petite composante de la normale (`band_area`, miroir de plic_area du GPU), exacte et stable à toute inclinaison (AUDIT.md A7).
+    /// L'inclusion-exclusion des triangles Σ ± s²/(2 m_x m_y), employée avant, perdait ~ε/m de précision absolue quand une
+    /// composante m de la normale est petite (5e-8 à m = 1e-9, sous le cas à part m < 1e-9, qui négligeait l'inclinaison).
     pub fn area(&self, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
         let (mut x0, mut x1, mut y0, mut y1) = (x0, x1, y0, y1);
         let neg = self.nx.min(0.0) + self.ny.min(0.0);
@@ -73,16 +76,25 @@ impl Plic {
         }
         let a = self.c - neg;
         let (mx, my) = (self.nx.abs(), self.ny.abs());
-        if mx < 1e-9 {
-            return (x1 - x0) * ((a / my).clamp(y0, y1) - y0);
+        if mx <= my {
+            band_area(a, mx, my, x0, x1, y0, y1)
+        } else {
+            band_area(a, my, mx, y0, y1, x0, x1)
         }
-        if my < 1e-9 {
-            return (y1 - y0) * ((a / mx).clamp(x0, x1) - x0);
-        }
-        let t = |s: f64| if s > 0.0 { s * s / (2.0 * mx * my) } else { 0.0 };
-        let f = |xx: f64, yy: f64| t(a) - t(a - mx * xx) - t(a - my * yy) + t(a - mx * xx - my * yy);
-        (f(x1, y1) - f(x0, y1) - f(x1, y0) + f(x0, y0)).max(0.0)
     }
+}
+
+/// Aire de {mu·u + mv·v ≤ a} ∩ [u0, u1] × [v0, v1], 0 ≤ mu ≤ mv : ∫ (clamp((a − mu u)/mv, v0, v1) − v0) du — hauteur pleine pour
+/// u < l, nulle pour u > r, linéaire entre. L'aire est stationnaire en l et r (la hauteur y vaut v1 et v0) : leurs erreurs
+/// d'arrondi, ~ε/mu, n'y entrent qu'au second ordre, ~ε²/mu ; le reste est sans annulation (mv ≥ ½ pour une normale unitaire en
+/// norme 1). mu = 0 : interface parallèle à l'axe u, hauteur constante.
+fn band_area(a: f64, mu: f64, mv: f64, u0: f64, u1: f64, v0: f64, v1: f64) -> f64 {
+    if mu == 0.0 {
+        return (u1 - u0) * ((a / mv).clamp(v0, v1) - v0);
+    }
+    let l = ((a - mv * v1) / mu).clamp(u0, u1);
+    let r = ((a - mv * v0) / mu).clamp(u0, u1);
+    ((l - u0) * (v1 - v0) + (r - l) * ((a - mu * 0.5 * (l + r)) / mv - v0)).max(0.0)
 }
 
 #[cfg(test)]
@@ -122,6 +134,70 @@ mod tests {
         let q = Plic::new(0.25, -1.0, 0.0);
         assert!((q.area(0.0, 0.1, 0.0, 1.0) - 0.1).abs() < 1e-14);
         assert!((q.area(0.2, 1.0, 0.0, 1.0) - 0.05).abs() < 1e-14);
+    }
+
+    /// double-double (Dekker 1971) : ~106 bits, pour la référence en précision étendue
+    #[derive(Clone, Copy)]
+    struct Dd(f64, f64);
+    fn two_sum(a: f64, b: f64) -> Dd {
+        let s = a + b;
+        let bb = s - a;
+        Dd(s, (a - (s - bb)) + (b - bb))
+    }
+    impl Dd {
+        fn add(self, o: Dd) -> Dd {
+            let s = two_sum(self.0, o.0);
+            two_sum(s.0, s.1 + self.1 + o.1)
+        }
+        fn neg(self) -> Dd {
+            Dd(-self.0, -self.1)
+        }
+        fn mul(self, o: Dd) -> Dd {
+            let p = self.0 * o.0;
+            let e = self.0.mul_add(o.0, -p) + (self.0 * o.1 + self.1 * o.0);
+            two_sum(p, e)
+        }
+        fn div(self, o: Dd) -> Dd {
+            let q1 = self.0 / o.0;
+            let r = self.add(o.mul(Dd(q1, 0.0)).neg());
+            two_sum(q1, r.0 / o.0)
+        }
+    }
+
+    /// aire exacte (à ~1e-30 près) de {mx x + my y ≤ a} ∩ [x0,x1]×[y0,y1] : inclusion-exclusion des triangles en double-double
+    fn area_ref(mx: f64, my: f64, a: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> f64 {
+        let d = |x: f64| Dd(x, 0.0);
+        let den = d(2.0).mul(d(mx)).mul(d(my));
+        let t = |xx: f64, yy: f64| -> Dd {
+            let s = d(a).add(d(mx).mul(d(xx)).neg()).add(d(my).mul(d(yy)).neg());
+            if s.0 > 0.0 { s.mul(s).div(den) } else { d(0.0) }
+        };
+        let f = |xx: f64, yy: f64| t(0.0, 0.0).add(t(xx, 0.0).neg()).add(t(0.0, yy).neg()).add(t(xx, yy));
+        let r = f(x1, y1).add(f(x0, y1).neg()).add(f(x1, y0).neg()).add(f(x0, y0));
+        r.0 + r.1
+    }
+
+    #[test]
+    fn area_is_exact_to_rounding_for_normals_near_the_axes() {
+        // AUDIT.md A7 : normales balayées de 1e-14 à 0.3 d'un axe, rectangles larges et bandes fines autour de l'interface, contre la
+        // référence en double-double. L'inclusion-exclusion directe en f64 s'en écartait de ~ε/m (5e-8 à m = 1e-9)
+        let rects = [(0.0, 1.0, 0.0, 1.0), (0.0, 0.3, 0.0, 1.0), (0.2, 0.9, 0.0, 0.4), (0.0, 1.0, 0.36, 0.38), (0.4, 0.6, 0.3, 0.45)];
+        let mut worst = 0.0f64;
+        for e in 0..=27 {
+            let m = 10f64.powf(-14.0 + 0.5 * e as f64);
+            for &c in &[0.1, 0.37, 0.37 + 0.5 * m, 0.5, 0.83, 0.999] {
+                for &(x0, x1, y0, y1) in &rects {
+                    for (nx, ny) in [(m, 1.0 - m), (1.0 - m, m)] {
+                        let p = Plic { nx, ny, c };
+                        let got = p.area(x0, x1, y0, y1);
+                        let want = area_ref(nx, ny, c, x0, x1, y0, y1);
+                        worst = worst.max((got - want).abs());
+                        assert!((got - want).abs() < 2e-15, "m = {m:e}, c = {c}, rect {:?} : {got} au lieu de {want}", (x0, x1, y0, y1));
+                    }
+                }
+            }
+        }
+        eprintln!("écart maximal à la référence : {worst:e}");
     }
 
     #[test]

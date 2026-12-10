@@ -1535,12 +1535,6 @@ impl super::multiphase::MultiphaseSim {
         self.body_vel_v.get(f).copied().unwrap_or(0.0)
     }
 
-    /// Plus grande ouverture des quatre faces de la maille c (≤ 1 − α_corps de c) : borne des échanges de la maille.
-    pub(crate) fn cell_open_max(&self, c: usize) -> f64 {
-        let (i, j) = (c % self.nx, c / self.nx);
-        self.u_open(i, j).max(self.u_open(i + 1, j)).max(self.v_open(i, j)).max(self.v_open(i, j + 1))
-    }
-
     /// un corps au moins bouge-t-il (mouvement imposé ou libre) ?
     pub fn has_moving_bodies(&self) -> bool {
         self.bodies.iter().any(|b| b.is_moving())

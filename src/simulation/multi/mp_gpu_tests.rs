@@ -174,7 +174,7 @@ pub(crate) fn one_step_agreement_vap(name: &str, mut cpu: MultiphaseSim, warm: u
 }
 
 /// copie d'une simulation (champs utiles ; MultiphaseSim n'est pas Clone)
-fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
+pub(crate) fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
     let mut c = MultiphaseSim::new(s.nx, s.ny, s.dx, s.reg.clone(), s.ambient_phase);
     c.gravity = s.gravity;
     c.bc = s.bc;
@@ -294,6 +294,26 @@ fn liquid_with_most_mass(s: &MultiphaseSim) -> usize {
 
 fn com_dist(a: &Metrics, b: &Metrics, k: usize) -> f64 {
     ((a.com[k].0 - b.com[k].0).powi(2) + (a.com[k].1 - b.com[k].1).powi(2)).sqrt()
+}
+
+#[test]
+fn gpu_sloshes_like_the_cpu_and_keeps_its_energy() {
+    // ballottement (mode 1, 1 cm) sur une période : même hauteur au bord gauche et même énergie que le CPU, énergie bornée, air
+    // calme — le GPU prend la pesanteur aux interfaces comme le CPU (k_grav_psi, k_force_grav ; AUDIT.md N3)
+    let (s0, air, eau, period) = super::mp_tests::sloshing_tank();
+    let e0 = super::mp_tests::free_surface_energy(&s0, air, eau).0;
+    let mk = || super::mp_tests::sloshing_tank().0;
+    let Some((cpu, gs, _)) = compare("ballottement", &mk, period) else { return };
+    let (ec, ac) = super::mp_tests::free_surface_energy(&cpu, air, eau);
+    let (eg, ag) = super::mp_tests::free_surface_energy(&gs, air, eau);
+    let h = |s: &MultiphaseSim| (0..s.ny).map(|j| s.alpha[eau][s.idx(0, j)]).sum::<f64>() * s.dx - 0.5;
+    eprintln!(
+        "ballottement après une période : bord gauche CPU {:+.5} GPU {:+.5} m ; E/E0 CPU {:.4} GPU {:.4} ; air CPU {ac:.3} GPU {ag:.3} m/s",
+        h(&cpu), h(&gs), ec / e0, eg / e0
+    );
+    assert!((h(&cpu) - h(&gs)).abs() < 5e-4, "hauteur au bord gauche : CPU {} GPU {}", h(&cpu), h(&gs));
+    assert!((eg - ec).abs() < 0.02 * e0, "énergie : CPU {} GPU {} (E0 {e0})", ec, eg);
+    assert!(eg < 1.05 * e0 && ag < 0.25, "GPU : E/E0 {} ; air à {ag} m/s", eg / e0);
 }
 
 #[test]
@@ -748,6 +768,20 @@ fn gpu_upload_download_roundtrip_and_render_match_cpu() {
         eprintln!(" rendu {:?} : écart max {worst}, {bad} composantes > 3", d);
         assert!(bad <= a.len() / 200, "rendu {:?} : {bad} composantes différentes", d);
     }
+    // la flamme plane n'a qu'une vorticité d'arrondi (affichée presque noire) : rendu de la vorticité d'un barrage qui se rompt
+    let mut s = build_scenario(MpScenario::DamBreak, 48, 32, 0.008, 9.81);
+    for _ in 0..40 {
+        s.step();
+    }
+    let Some(mut g) = gpu_or_skip(&s) else { return };
+    let o = RenderOpts { display: MpDisplay::Vorticity, t_scale: 500.0, p_scale: 0.0, show_effects: true, solids_white: false };
+    let (mut a, mut b) = (vec![], vec![]);
+    render_rgba(&s, o, &mut a);
+    g.render(&s, &o, &mut b);
+    let lit = a.chunks(4).filter(|px| px[0] > 30 || px[1] > 30).count();
+    let bad = a.iter().zip(&b).filter(|(x, y)| (**x as i32 - **y as i32).abs() > 3).count();
+    eprintln!(" vorticité du barrage : {lit} pixels colorés, {bad} composantes > 3");
+    assert!(lit >= 20 && bad <= a.len() / 200, "vorticité du barrage : {lit} pixels colorés, {bad} composantes différentes");
 }
 
 #[test]
@@ -1776,6 +1810,12 @@ fn gpu_closed_water_box_trace() {
     let eau = r.add_phase(Phase::water());
     let mut s = MultiphaseSim::new(6, 60, 1e-3, r, eau);
     s.surface_tension = false;
+    // MP_DTMAX : pas maximal (s). La forme diagonale f32 de la pression peut devenir indéfinie dans une région fermée toute liquide
+    // au-delà de c dt/dx ≈ 1000 (borne du pire cas, AUDIT.md N4 : ici dt ≤ 0.69 ms). Mesuré : le pas par défaut, 1.26 ms, diverge ;
+    // 1 ms et moins tiennent
+    if let Some(d) = std::env::var("MP_DTMAX").ok().and_then(|v| v.parse::<f64>().ok()) {
+        s.dt_max = d;
+    }
     s.paint_mixture(move |_, _| Some(vec![1.0]));
     s.finalize_init(|_, _| 293.15);
     let Some(mut g) = gpu_or_skip(&s) else { return };
@@ -2054,6 +2094,58 @@ fn gpu_drags_a_very_viscous_fluid_along_a_moving_wall_like_the_cpu() {
 }
 
 #[test]
+fn gpu_shears_two_viscous_layers_like_the_cpu() {
+    // Couette à deux couches en viscosité implicite : moyenne harmonique des nœuds partagée au nœud (flow.wgsl `k_visc_xy`,
+    // friction.wgsl `fr_node_mv_in`) ; le profil exact linéaire par morceaux, comme le CPU (AUDIT.md B3)
+    use super::mp_friction::tests::{layer_heat, two_layer_channel, two_layer_profile_error};
+    let mk = || two_layer_channel(true, 20.0);
+    let Some((mut cpu, mut gs, mut g)) = compare("deux couches cisaillées", &mk, 0.03) else { return };
+    let (ec, eg) = (two_layer_profile_error(&cpu, 20.0), two_layer_profile_error(&gs, 20.0));
+    eprintln!(" écart au profil exact : CPU {ec:.2e} ΔU, GPU {eg:.2e} ΔU ; pas CPU {} GPU {}", cpu.step_count, gs.step_count);
+    // (f32 : 4.8e-5 ΔU mesurés ; la moyenne arithmétique donnait 5e-2)
+    assert!(eg < 5e-4, "GPU : écart {eg} ΔU au profil exact");
+    // chaleur de la dissipation visqueuse dans chaque couche (flow.wgsl `k_visc_heat`, friction.wgsl `k_fv_heat`, AUDIT.md D4), en
+    // sommation compensée (`k_vheat_apply`) : sans elle, l'huile à 293 K ne gardait rien (8e-8 K par pas, sous le demi-ulp de ε_g).
+    // Sur 0.3 s, que la chaleur domine l'arrondi de l'état f32 (± ½ ulp de ε_g par maille, ≈ 1 J/m³ quand la maille en reçoit 77
+    // en 0.03 s)
+    cpu.run(0.3);
+    run_gpu(&mut g, &mut gs, 0.3, 50000);
+    let heat = |s: &MultiphaseSim| (layer_heat(s, 20, 60, 0, 4), layer_heat(s, 20, 60, 4, 8));
+    let ((cw, ch), (gw, gh)) = (heat(&cpu), heat(&gs));
+    eprintln!(" chaleur visqueuse : CPU eau {cw:.4e} huile {ch:.4e} J/m ; GPU eau {gw:.4e} huile {gh:.4e} J/m");
+    assert!((gw / cw - 1.0).abs() < 0.01 && (gh / ch - 1.0).abs() < 0.02, "GPU {gw} {gh} / CPU {cw} {ch}");
+}
+
+#[test]
+fn gpu_lets_a_couette_flow_leave_through_an_open_end_like_the_cpu() {
+    // nœuds des bords ouverts : cisaillement de l'écoulement lui-même, ∂u_t/∂n = 0 (flow.wgsl `k_visc_xy`, friction.wgsl `fr_txy`,
+    // `open_node`), en viscosité explicite puis implicite, bords gauche et droit puis bas et haut (miroir de
+    // a_couette_flow_leaves_through_an_open_end_without_spurious_shear)
+    use super::mp_friction::tests::{open_couette, open_couette_errors};
+    for (vertical, implicit, mu, t) in [(false, false, 0.5, 0.04), (false, true, 20.0, 0.03), (true, true, 20.0, 0.03)] {
+        let mk = move || open_couette(implicit, mu, vertical);
+        let Some((cpu, gs, _)) = compare("Couette à bouts ouverts", &mk, t) else { return };
+        let ((ce, cm, cn), (ge, gm, gn)) = (open_couette_errors(&cpu, vertical), open_couette_errors(&gs, vertical));
+        eprintln!(" vertical {vertical}, μ {mu} : sortie CPU {ce:.2e} GPU {ge:.2e} U, milieu CPU {cm:.2e} GPU {gm:.2e} U, vitesse normale CPU {cn:.2e} GPU {gn:.2e} U");
+        assert!(ge < 1.5 * gm + 2e-4 && gn < 1e-3, "GPU : sortie {ge} U (milieu {gm} U), vitesse normale {gn} U");
+    }
+}
+
+#[test]
+fn gpu_keeps_a_lone_air_cell_between_its_neighbours_temperatures_like_the_cpu() {
+    // conduction : borne de Gershgorin par nœud (thermo.wgsl `cond_rate`, AUDIT.md D1). Maille d'air à 350 K dans l'eau à 300 K, trois
+    // pas au pas qui ne demandait qu'un sous-pas à l'ancienne borne (ds Σ/C ≈ 1.5 : l'air tombait vers 275 K, puis oscillait)
+    use super::mp_tests::{lone_air_cell_in_water, node_temperature_range};
+    let (_, dt) = lone_air_cell_in_water();
+    let mk = || lone_air_cell_in_water().0;
+    let Some((cpu, gs, _)) = compare("maille d'air dans l'eau", &mk, 3.0 * dt) else { return };
+    let ((lc, hc), (lg, hg)) = (node_temperature_range(&cpu), node_temperature_range(&gs));
+    eprintln!(" températures : CPU {lc:.3} … {hc:.3} K, GPU {lg:.3} … {hg:.3} K ; pas CPU {} GPU {}", cpu.step_count, gs.step_count);
+    assert!(lc > 299.99 && hc < 350.01, "CPU : {lc} … {hc} K");
+    assert!(lg > 299.99 && hg < 350.01, "GPU : {lg} … {hg} K");
+}
+
+#[test]
 fn gpu_drags_a_very_viscous_fluid_along_a_sliding_solid_belt_like_the_cpu() {
     // surfaces adhérentes des solides en viscosité implicite (friction.wgsl, `wall_node`) : profil exact du canal à 1 % près
     use super::mp_friction::tests::{belt_profile_error, sliding_belt_channel};
@@ -2062,4 +2154,32 @@ fn gpu_drags_a_very_viscous_fluid_along_a_sliding_solid_belt_like_the_cpu() {
     let (ec, eg) = (belt_profile_error(&cpu, 0.05), belt_profile_error(&gs, 0.05));
     eprintln!(" écart au profil exact : CPU {ec:.4} U, GPU {eg:.4} U ; pas CPU {} GPU {}", cpu.step_count, gs.step_count);
     assert!(eg < 0.01, "GPU : écart {eg} U au profil exact");
+}
+
+#[test]
+fn gpu_pressure_reference_minimises_the_density_weighted_spread() {
+    use super::gpu_multiphase::{reference_pressure, weighted_center, weighted_spread};
+    // même poids : milieu des extrêmes
+    let (x, f) = weighted_center(&[(0.0, 1.0), (10.0, 1.0), (3.0, 1.0)]).unwrap();
+    assert!((x - 5.0).abs() < 1e-12 && (f - 5.0).abs() < 1e-12, "{x} {f}");
+    // points tirés au hasard (générateur congruentiel) : le centre fait au moins aussi bien qu'un balayage fin de l'intervalle
+    let mut seed = 12345u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for _ in 0..200 {
+        let n = 1 + (rnd() * 6.0) as usize;
+        let pts: Vec<(f64, f64)> = (0..n).map(|_| (1e5 + 1e3 * rnd(), 10f64.powf(-3.0 + 3.0 * rnd()))).collect();
+        let (x, f) = weighted_center(&pts).unwrap();
+        assert!((weighted_spread(&pts, x) - f).abs() <= 1e-9 * (1.0 + f), "écart au centre {} ≠ {f}", weighted_spread(&pts, x));
+        let best = (0..=20000).map(|k| weighted_spread(&pts, 1e5 + 0.05 * k as f64)).fold(f64::INFINITY, f64::min);
+        assert!(f <= best + 1e-9, "centre {f} > balayage {best}");
+    }
+    // 6 cm d'eau sablée sous de l'air : la référence reste à moins d'1 Pa de l'air (au milieu des extrêmes, 337 Pa)
+    let s = sand_suspension_under_air(6, 70, 1e-3, 0.1, 5e-4, 10);
+    let pa = (60..70).map(|j| s.p[s.idx(0, j)]).fold(f64::INFINITY, f64::min);
+    let pref = reference_pressure(&s);
+    eprintln!(" air {pa:.4} Pa, eau jusqu'à {:.4} Pa : p_ref {pref:.4}", s.p[s.idx(0, 0)]);
+    assert!((pref - pa).abs() < 1.0, "p_ref {pref} loin de l'air {pa}");
 }
