@@ -641,7 +641,8 @@ Les corrections ont suivi l'ordre du § 10. Chacune a été faite sur le CPU pui
 avant / après et par les essais de `cargo test --release` cités. Les réécritures de coût C2, P2, P3, P5 et P6 ne changent pas un
 bit du résultat : l'empreinte de l'état complet après quelques pas, sur 18 scénarios à deux tailles (`cpu_state_fingerprints`),
 est identique avant et après, et ne dépend pas du nombre de fils ; C1, C3 et P4 changent les itérés, sous la même tolérance.
-Suite complète : 314 essais passés, aucun échec, 46 ignorés, en 17,3 min (`--skip simulation::mono`, 2026-12-10).
+Suite complète : 314 essais passés, aucun échec, 46 ignorés, en 17,3 min (`--skip simulation::mono`, 2026-12-10) ; après N1, N2
+et N4 (§ 12.2) : 322 passés, aucun échec, 48 ignorés, en 20,2 min.
 
 Statuts :
 - **corrigé** : comme proposé, ou autrement (la colonne dit comment, et pourquoi) ;
@@ -687,8 +688,8 @@ Statuts :
 **P7, mesure.** Les V-cycles prennent 29 à 53 % de la résolution de pression (rupture de barrage et ébullition, de 80 × 60 à
 640 × 480). Leur coût par maille fine et par itération est de 30 à 35 ns sur 1 fil, que la grille tienne dans le cache L2
 (80 × 60) ou non (640 × 480), et de 13 à 14 ns sur 8 fils quelle que soit la taille : le V-cycle n'est pas limité par la bande
-passante mémoire, et un V-cycle en f32 gagnerait au plus 2 % d'un pas. La forme diagonale en f32 peut de plus rendre le
-préconditionneur indéfini (N4) : le f64 est gardé.
+passante mémoire, et un V-cycle en f32 gagnerait au plus 2 % d'un pas ; il lui faudrait de plus la forme différence de
+l'opérateur (N4) : le f64 est gardé.
 
 **Profil, avant → après.** `cpu_profile_benchmark` à 320 × 240 (3 pas de mise en route, 6 pas mesurés), ms par pas,
 médiane de 4 passes alternées entre le commit de l'audit (18bd70a) et l'état corrigé (les passes s'écartent de quelques %,
@@ -716,17 +717,70 @@ aucune boucle séquentielle n'y a été ajoutée.
 
 Faits pendant les corrections, avec la même méthode (mesure, cause, correction comparée).
 
-- **N1 — Corps libres : jacobienne de Newton incohérente** (numérique, moyenne ; **non corrigé**).
+- **N1 — Corps libres : jacobienne de Newton incohérente** (numérique, moyenne ; **corrigé**).
   - La force du fluide sur un corps est sommée sur les morceaux de son bord (J : 24 à 32 mailles), le volume qu'il déplace passe
-    par les faces (F : 57 à 101 mailles), et Σ|J − F| ≈ Σ|J|. Le système couplé prend F W Fᵀ pour F W Jᵀ : Newton ne converge
-    plus que linéairement (facteur 0,06 à 0,15 par itération).
-  - Clapet : 255 pas sur 303 au plafond NEWTON_MAX = 4 ; flotteurs : 300 sur 300. Résidu final des flotteurs : médiane 3,8e-7,
-    max 3,7e-5 (2e-12 sans corps) ; l'écart de fermeture restant est repris par f au pas suivant.
-  - Pistes : force tirée de F (l'adjointe, cohérente en énergie ; la poussée d'Archimède discrète serait à revalider), ou formule
-    de Woodbury (3 résolutions par corps).
-- **N2 — Poche de gaz écrasée par un piston** (numérique, faible ; documenté).
-  - Moteur : l'incrément de Newton brut croît (1,2e5 → 4e6 Pa) et bute sur le plafond 4× de `gas_newton_update` ; p monte
-    jusqu'à 5,5e7 Pa et dt tombe de 1e-3 à 2,4e-7 s. Le filet tient : seul le coût en souffre.
+    par les faces (F : 57 à 101 mailles), et Σ|J − F| ≈ Σ|J|. Le système couplé prenait F W Fᵀ pour F W Jᵀ : Newton ne
+    convergeait que linéairement (facteur 0,06 à 0,15 par itération), souvent au plafond NEWTON_MAX = 4 ; l'écart de fermeture
+    restant (résidu final des flotteurs jusqu'à 3,7e-5, 2e-12 sans corps) était repris par f au pas suivant.
+  - Correction : la jacobienne exacte, A + (dt/dx²) F W Jᵀ (`BodyLowRank` : F et J des mailles actives, W la mobilité du corps
+    dans ses mouvements permis), non symétrique, de rang 3 par corps en plus. GMRES redémarré la résout (60 directions,
+    Gram–Schmidt modifié, rotations de Givens ; Saad 2003, § 9.3.2), préconditionné À DROITE par le même V-cycle ou IC(0) : il
+    minimise le résidu du système même, celui que suit le gradient conjugué, et garde son critère d'arrêt. Un terme de rang k
+    coûte au plus k itérations de plus (polynôme minimal). Sans corps libre, le gradient conjugué reste.
+  - Mesures (`free_body_newton_diag`, 1 s), terme symétrique → jacobienne exacte :
+
+    | Scène | Newton par projection | Au plafond | Itérations internes par projection | ‖b‖ final / premier : médiane, max |
+    |---|---|---|---|---|
+    | Clapet flottant | 3,89 → 2,00 | 100 sur 109 → 0 | 37,0 → 13,7 | 4,1e-5, 1,1e-3 → 2,0e-9, 4,8e-9 |
+    | Flotteurs (plaque, disque) | 4,00 → 2,01 | 101 sur 101 → 0 | 44,1 → 15,9 | 2,0e-5, 1,1e-3 → 3,0e-9, 2,4e-8 |
+    | Disque lâché dans l'eau (40 pas) | 3,00 → 2,00 | — | 24,7 → 11,5 | — |
+
+    Temps de calcul, machine libre : clapet 0,60 → 0,43 s, flotteurs 1,53 → 1,05 s. Positions des corps à 1 s identiques à
+    6 chiffres ; masse ajoutée du disque, pas par pas, au chiffre (0,909 au premier pas, 0,980 au 40e).
+  - Méthodes comparées : (a) jacobienne exacte et GMRES, retenue ; (b) force tirée des faces (J = F, l'adjointe, système exactement
+    symétrique) : elle s'écarte de la force du bord, d'où un coup de 2,75 mm/s au premier pas d'un corps aussi dense que l'eau et
+    un tirant d'eau à −4,5 % (deux essais cassés) ; (c) formule de Woodbury autour du gradient conjugué : 3 résolutions de plus
+    par corps et par itération de Newton ; (d) Newton mené plus loin (40 itérations) : 4,50 et 5,13 itérations par projection,
+    la convergence reste linéaire.
+  - Essais : `newton_converges_in_two_iterations_with_free_bodies` (0,5 s de clapet et de flotteurs : moins de 2,5 itérations
+    par projection, aucune au plafond, ‖b‖ final sous 1e-6 du premier) ; diagnostic `free_body_newton_diag`.
+- **N2 — Poche de gaz pincée entre les pièces d'un mécanisme** (numérique, moyenne ; **corrigé**).
+  - Constat de l'audit, dans le moteur à air comprimé : l'incrément de Newton brut croît (1,2e5 → 4e6 Pa) et bute sur le plafond
+    4× de `gas_newton_update` ; p monte jusqu'à 5,5e7 Pa et dt tombe de 1e-3 à 2,4e-7 s.
+  - Cause : la place que la projection prévoit de voir prendre aux corps dans une maille, div((1 − A) V) − H/dx² (parts des
+    faces, `body_mixture_extra` ; source des recouvrements H, `body_overlap_source`), est linéaire en leurs vitesses et ignore la
+    place de la maille. Là où la manivelle, la bielle et le piston, dans des plans différents, se recouvrent dans une maille presque
+    couverte, chacun y prend ou rend jusqu'à 4,5e-4 de maille par pas quand leur union n'en change presque pas. Maille (15, 18) :
+    place 2,02e-6, prévu −4,47e-4 ; maille (14, 9) : place 2,38e-6, prévu −4,23e-5, source de recouvrement −3,41e-4. La
+    projection chassait ce volume, que la maille n'avait pas, par des faces ouvertes à 6e-6 et 7e-6 : 1,0e5 → 1,7e6 Pa en un
+    pas, 1,25e7 Pa dans l'autre maille ; jusqu'à 3,1e8 Pa en 1 s.
+  - Correction : la borne géométrique exacte. Pendant le pas, les corps ne peuvent prendre à une maille plus que sa place, et
+    elle garde sa trace τ = FLUID_TRACE = 1e-6 : taux ≥ −(1 − α_c − τ)/dt (`body_room_rate`). La même borne sert au second
+    membre de la projection, au travail de pression et à la place prévue des mailles (`body_planned_room`), qui restent ainsi
+    d'accord ; là où la prévision tient dans la maille, rien ne change.
+  - Mailles presque fermées (`carry_fluid`) : le volume en trop est celui du fluide à la plus basse des deux pressions, la maille
+    et sa receveuse, et la maille prend cette pression. Une poche déjà comprimée par la projection rend ainsi son fluide : évalué
+    à sa propre pression, son volume restait sous le double de sa place. Sur 3 s, avec la borne : pas refaits pour un état
+    invalide 8 → 1, dt minimal 3,9e-6 → 1,08e-5 s, incréments de Newton plafonnés 67 → 35. Une recherche en largeur de la maille
+    ouverte la plus proche, pour une poche au fond d'un recoin, a été essayée : jamais utilisée une fois la borne en place, elle
+    a été retirée.
+  - Mesures (`crushed_gas_pocket_diag`, moteur à air comprimé, 1 s ; le calcul est chaotique, d'où des grandeurs robustes) :
+
+    | | Sans la borne | Avec |
+    |---|---|---|
+    | Pas refaits : état invalide, Courant | 30, 4 | 0, 3 |
+    | dt minimal | 2,27e-7 s | 1,08e-5 s |
+    | p max | 3,09e8 Pa | 4,26e5 Pa |
+    | Incréments de Newton plafonnés | 94 | 16 |
+    | Pas dont la dernière itération de Newton bouge p de ≥ 1 Pa, dont ≥ 1 kPa | 131, 45 | 79, 6 |
+    | Temps de calcul | 26,8 s | 21,8 s |
+    | Vilebrequin à 1 s : angle, ω | 7 797,3°, 128,19 rad/s | 7 808,4°, 124,90 rad/s |
+
+    La vitesse moyenne du vilebrequin est la même à 0,14 % près. Les 3 pas refaits qui restent sont des refus de Courant vers
+    152°, au jet de l'ouverture de la lumière.
+  - Essais : `a_gas_pocket_pinched_between_engine_parts_keeps_a_sane_pressure` (0,15 s ; sans la borne, 3 pas refaits pour un
+    état invalide et 3,1e6 Pa ; avec, aucun et 4,3e5 Pa) ; diagnostic `crushed_gas_pocket_diag` (`MP_N2_T` la durée,
+    `MP_N2_NOBOUND` sans la borne, `MP_N2_QUIET` le bilan seul).
 - **N3 — Pesanteur aux interfaces liquide–gaz** (numérique, élevée pour les ondes de surface ; **corrigé**, CPU et GPU).
   - Dans la rangée d'une interface de pente s, la face horizontale entre deux mailles remplies à ā reçoit la différence de
     pression hydrostatique de leurs colonnes, ½ ρ_l g s dx, quel que soit ā, mais n'a que la masse ρ_l ā dx² : accélération
@@ -741,20 +795,38 @@ Faits pendant les corrections, avec la même méthode (mesure, cause, correction
     fermé sous une surface libre : 24,4 Pa de poussée parasite au repos → 0, |u| 1,6e-11 m/s.
   - Essais : `sloshing_frequency_matches_linear_wave_theory`, `a_flat_free_surface_inside_a_cell_row_stays_at_rest`,
     `a_closed_valve_under_a_free_surface_stays_closed_at_rest`, `gpu_sloshes_like_the_cpu_and_keeps_its_energy`.
-- **N4 — GPU : opérateur de pression en f32 sous forme diagonale** (numérique, faible ; documenté, mesuré).
-  - `apply_a` (`mg.wgsl`) calcule d x_c − Σ a x_nb, avec la diagonale d = s + Σ a stockée en f32 (s = κ/dt, a = dt/(ρ dx²)).
+- **N4 — GPU : opérateur de pression en f32 sous forme diagonale** (numérique, moyenne ; **corrigé**).
+  - `apply_a` (`mg.wgsl`) calculait d x_c − Σ a x_nb, avec la diagonale d = s + Σ a stockée en f32 (s = κ/dt, a = dt/(ρ dx²)).
     L'arrondi de d déplace la plus petite valeur propre, ≈ s dans une région fermée, de ≈ 16 a u (u = 6e-8) : 2 κ_A u en
     relatif, κ_A ≈ 8 c² dt²/dx² le conditionnement.
   - Eau, dx = 1 mm, dt = 1 ms : κ_A ≈ 1,8e7, 2 κ_A u ≈ 2 : l'opérateur peut devenir indéfini.
   - Seules les régions FERMÉES et toutes liquides sont exposées : le gaz (κ 1e4 fois plus grand) ou un bord ouvert relèvent la
     plus petite valeur propre. Borne du pire cas : 2 κ_A u ≤ 1, soit c dt/dx ≤ ≈ 1 000 (eau à dx = 1 mm : dt ≤ 0,69 ms).
-- Mesure (`gpu_closed_water_box_trace`, eau seule 6 × 60, fermée, pas maximal fixé par `MP_DTMAX`) : au pas par défaut,
-    1,26 ms (c dt/dx ≈ 1 870, 2 κ_A u ≈ 3,3), le GPU diverge en une dizaine de pas (Newton au plafond, p jusqu'à 4e12 Pa, masse
-    d'eau +28 % par les cavités comblées) ; à 1 ms (c dt/dx ≈ 1 480, 2 κ_A u ≈ 2,1), 0,5, 0,3, 0,2 et 0,1 ms, 2 s ou 3 000 pas
-    sans dérive (masse au chiffre, |u| ≤ 1,4e-6 m/s, p à 200 Pa près). C'est la divergence connue du GPU dans une boîte fermée
-    sans gaz (BUGFIXES.md) : son seuil, entre 2 κ_A u = 2,1 et 3,3, est au-dessus de la borne, comme attendu d'arrondis qui ne
+  - Mesure (`gpu_closed_water_box_trace`, eau seule 6 × 60, fermée, pas maximal fixé par `MP_DTMAX`) : au pas par défaut,
+    1,26 ms (c dt/dx ≈ 1 870, 2 κ_A u ≈ 3,3), le GPU divergeait en une dizaine de pas (Newton au plafond, p jusqu'à 4e12 Pa,
+    masse d'eau +28 % par les cavités comblées) ; à 1 ms (c dt/dx ≈ 1 480, 2 κ_A u ≈ 2,1), 0,5, 0,3, 0,2 et 0,1 ms, 2 s ou
+    3 000 pas sans dérive. Le seuil, entre 2 κ_A u = 2,1 et 3,3, est au-dessus de la borne, comme attendu d'arrondis qui ne
     s'ajoutent pas tous dans le même sens. Le CPU (u = 1,1e-16) n'en approche pas.
-  - Remède, s'il le faut : forme différence s x_c + Σ a (x_c − x_nb) partout, et gradient conjugué flexible (Notay 2000).
+  - Correction : forme différence partout, (A x)_c = s x_c + Σ a (x_c − x_nb). La case de la diagonale ne garde que s (κ/dt,
+    couplages de Dirichlet et des bords ouverts), à tous les niveaux du multigrille (`k_stencil`, `k_sk_stencil`, agrégation :
+    s grossier = Σ s fins), et d = s + Σ a n'est formée qu'à l'usage, dans le lisseur (`mg_diag`). L'erreur d'arrondi de A x
+    est alors relative à chacun de ses termes, ≈ u (s |x_c| + Σ a |x_c − x_nb|) : un mode presque constant, celui de la plus
+    petite valeur propre, ne perd plus s dans l'arrondi de d. Le V-cycle en f32 n'étant pas exactement symétrique, le gradient
+    conjugué est flexible, FCG(1) (Notay 2000) : α = p·r / p·Ap, β = −z·Ap_préc / p·Ap_préc au lieu de r·z / r·z_préc, avec
+    autant de réductions par itération.
+  - Méthodes comparées : (a) forme différence et FCG(1), retenue ; (b) pas borné à c dt/dx ≤ 1 000 dans les régions fermées
+    toutes liquides : il fallait les reconnaître, et le pas de l'eau tombait sous 0,7 ms à dx = 1 mm ; (c) diagonale en double
+    f32 (hi + lo) : l'arrondi de Σ a x_nb resterait ; (d) f64 : non portable en WGSL.
+  - Mesures (même boîte) :
+
+    | Pas | Forme diagonale | Forme différence et FCG(1) |
+    |---|---|---|
+    | Par défaut | 1,26 ms : diverge | 5,05 ms (c dt/dx ≈ 7 500) : 350 pas en 1,8 s, masse au chiffre (0,3593535), p max 102 007 → 101 962 Pa, \|u\| ≤ 4,2e-7 m/s ; 59 itérations de gradient conjugué par pas, 15 au plus par résolution |
+    | 1 ms | stable : 106 à 122 itérations par pas, 33 à 35 au plus ; 1 132 à 1 180 lancements | stable : 50 à 54, 14 à 15 ; 604 à 724 lancements |
+
+    4 itérations de Newton par pas, avant comme après.
+  - Essais : `gpu_keeps_a_closed_box_of_water_at_rest_at_large_steps` (100 pas, plus de 0,2 s : masse à 1e-5 près, p à 500 Pa,
+    |u| sous 1e-5 m/s) ; toute la suite GPU, aux mêmes tolérances.
 - **N5 — GPU : quantification de la pression f32** (numérique, moyenne dans les gaz ; **corrigé**).
   - p est stockée en f32 relativement à une référence p_ref ; le gradient d'une face donne un bruit de vitesse
     δu = dt · ulp(p − p_ref)/(ρ dx), grand dans un gaz loin de p_ref (sous une colonne d'eau, par exemple).
@@ -835,6 +907,7 @@ Faits pendant les corrections, avec la même méthode (mesure, cause, correction
   Phys. 199 (2004).
 - S. Popinet, *An accurate adaptive solver for surface-tension-driven interfacial flows*, J. Comput. Phys. 228 (2009).
 - S. Popinet et al., *Basilisk* (basilisk.fr) : `myc2d.h` (normales MYC), `reduced.h` (pesanteur réduite).
+- Y. Saad, *Iterative Methods for Sparse Linear Systems*, 2e éd., SIAM (2003).
 - R. Scardovelli, S. Zaleski, *Analytical relations connecting linear interfaces and volume fractions in rectangular grids*,
   J. Comput. Phys. 164 (2000).
 - P. H. Sterbenz, *Floating-Point Computation*, Prentice-Hall (1974).

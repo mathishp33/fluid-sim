@@ -4537,3 +4537,122 @@ simuler 0.04 s
     let p = value_at(&r, usize::MAX, "p moy (Pa)");
     assert!(p > 0.995 * 1.5e5 && p < 1.04 * 1.5e5, "GPU : p finale {p} Pa");
 }
+
+/// Poche de gaz pincée entre les pièces d'un mécanisme (AUDIT.md N2) : moteur à air comprimé (`moteur.exp`) sur 0.15 s, trois
+/// tours. Là où la manivelle, la bielle et le piston se recouvrent, la place que la projection prévoyait de voir prendre aux
+/// corps dépassait celle des mailles presque couvertes : sans la borne de `body_room_rate`, 3 pas refaits pour un état invalide
+/// et 3.1e6 Pa dans une maille ; avec, aucun, et 4.3e5 Pa au plus.
+#[test]
+fn a_gas_pocket_pinched_between_engine_parts_keeps_a_sane_pressure() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("experiences");
+    let text = std::fs::read_to_string(dir.join("moteur.exp")).unwrap().replace("simuler 1 s", "simuler 0.15 s");
+    let mut r = Runner::new(proto_in(&text, &dir), &dir, None, Some(false)).unwrap();
+    let (mut p_top, mut at) = (0.0f64, 0.0f64);
+    loop {
+        match r.advance(Duration::ZERO).clone() {
+            RunState::Running => {}
+            RunState::Paused(_) => r.resume(),
+            RunState::Finished => break,
+            RunState::Failed(e) => panic!("échec : {e}"),
+        }
+        let s = &r.sim;
+        let pm = (0..s.nx * s.ny).filter(|&c| !s.is_solid(c)).map(|c| s.p[c]).fold(0.0f64, f64::max);
+        if pm > p_top {
+            (p_top, at) = (pm, s.time);
+        }
+    }
+    let s = &r.sim;
+    assert!(s.time > 0.149, "arrêté à {} s", s.time);
+    assert_eq!(s.diag.rollback_state, 0, "pas refaits pour un état invalide ({} pour le Courant)", s.diag.rollback_courant);
+    assert!(p_top < 1e6, "p max {p_top:.3e} Pa à {at:.4} s");
+}
+
+/// Poche de gaz écrasée (AUDIT.md N2) : moteur à air comprimé (`moteur.exp`) pas à pas — pas refaits, pas minimal, pression
+/// maximale et sa maille, itérations de Newton, mises à jour polytropiques bornées. `MP_N2_T` : durée (défaut 1 s). Diagnostic :
+/// `cargo test --release crushed_gas_pocket -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn crushed_gas_pocket_diag() {
+    use super::mp_pressure::{GAS_CAP_HITS, NEWTON_TRACE};
+    use std::sync::atomic::Ordering;
+    let t_end: f64 = std::env::var("MP_N2_T").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    super::mp_bodies::ROOM_BOUND_OFF.store(std::env::var("MP_N2_NOBOUND").is_ok(), Ordering::Relaxed);
+    let quiet = std::env::var("MP_N2_QUIET").is_ok();
+    let (mut unconverged, mut far) = (0usize, 0usize);
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("experiences");
+    let text = std::fs::read_to_string(dir.join("moteur.exp")).unwrap().replace("simuler 1 s", &format!("simuler {t_end} s"));
+    let mut r = Runner::new(proto_in(&text, &dir), &dir, None, Some(false)).unwrap();
+    let clock = std::time::Instant::now();
+    let (mut steps, mut shown, mut dt_min, mut p_top, mut caps) = (0usize, 0usize, f64::MAX, 0.0f64, 0usize);
+    let mut rb0 = r.sim.rollbacks;
+    let mut newton_hist = [0usize; 8];
+    loop {
+        GAS_CAP_HITS.store(0, Ordering::Relaxed);
+        match r.advance(Duration::ZERO).clone() {
+            RunState::Running => {}
+            RunState::Paused(_) => r.resume(),
+            RunState::Finished => break,
+            RunState::Failed(e) => panic!("échec : {e}"),
+        }
+        let s = &r.sim;
+        if s.step_count == steps {
+            continue;
+        }
+        steps = s.step_count;
+        let cap = GAS_CAP_HITS.load(Ordering::Relaxed);
+        caps += cap;
+        let rb = s.rollbacks - rb0;
+        rb0 = s.rollbacks;
+        newton_hist[s.last_newton_iters.min(7)] += 1;
+        let last_move = NEWTON_TRACE.with(|t| t.borrow().last().map_or(0.0, |x| x[1]));
+        unconverged += (last_move >= 1.0) as usize;
+        far += (last_move >= 1e3) as usize;
+        let (nx, n) = (s.nx, s.nx * s.ny);
+        let (mut pm, mut cm) = (0.0f64, 0usize);
+        for c in 0..n {
+            if !s.is_solid(c) && s.p[c] > pm {
+                pm = s.p[c];
+                cm = c;
+            }
+        }
+        dt_min = dt_min.min(s.last_dt);
+        p_top = p_top.max(pm);
+        if !quiet && (rb > 0 || cap > 0 || pm > 1e6 || s.last_dt < 1e-5) && shown < 60 {
+            shown += 1;
+            let gas: f64 = (0..s.reg.phases.len()).filter(|&k| s.reg.phases[k].is_gas()).map(|k| s.alpha[k][cm]).sum();
+            let (i, j) = (cm % nx, cm / nx);
+            let tr = NEWTON_TRACE.with(|t| t.borrow().clone());
+            let trs: Vec<String> = tr.iter().map(|x| format!("({:.1e} {:.1e} {:.1e})", x[0], x[1], x[2])).collect();
+            let crank = s.mechanisms.first().map_or(f64::NAN, |k| k.theta.to_degrees().rem_euclid(360.0));
+            eprintln!(
+                "pas {steps} t {:.5} dt {:.2e} angle {crank:.1}° : {rb} refaits, {} Newton {} ; {cap} plafonds ; p max {pm:.3e} en ({i}, {j}) corps {:.4} gaz {:.3} ouvertures u {:.3} {:.3} v {:.3} {:.3}",
+                s.time,
+                s.last_dt,
+                s.last_newton_iters,
+                trs.join(" "),
+                s.body_frac.get(cm).copied().unwrap_or(0.0),
+                gas,
+                s.u_open(i, j),
+                s.u_open(i + 1, j),
+                s.v_open(i, j),
+                s.v_open(i, j + 1)
+            );
+            eprintln!("    maille {cm} : 1 − corps {:.3e}, trace {}", 1.0 - s.body_frac.get(cm).copied().unwrap_or(0.0), s.body_trace(cm));
+        }
+    }
+    let s = &r.sim;
+    eprintln!(
+        "moteur, {t_end} s : {steps} pas, {} refaits ({} état, {} Courant), dt min {dt_min:.2e}, p max {p_top:.3e} Pa, {caps} mises à jour plafonnées ; itérations de Newton (pas par nombre) {:?}, {unconverged} pas finis à |Δp| ≥ 1 Pa dont {far} à ≥ 1 kPa ; {:.1} s",
+        s.rollbacks,
+        s.diag.rollback_state,
+        s.diag.rollback_courant,
+        newton_hist,
+        clock.elapsed().as_secs_f64()
+    );
+    let m = s.mechanisms.first();
+    eprintln!(
+        "    vilebrequin : angle {:.1}°, ω {:.3} rad/s",
+        m.map_or(f64::NAN, |k| k.theta.to_degrees()),
+        m.map_or(f64::NAN, |k| k.omega)
+    );
+}

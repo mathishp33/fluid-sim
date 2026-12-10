@@ -345,7 +345,8 @@ fn k_sk_mark(@builtin(global_invocation_id) g: vec3<u32>) {
     }
     S[O_skel + c] = select(0.0, 1.0, now);
 }
-// matrice de la correction δσ' (niveau 0 : sd, sae, san, sact) : faces du mélange des cellules skel, Dirichlet vers les autres
+// matrice de la correction δσ' (niveau 0 : sd, sae, san, sact ; forme différence, mg.wgsl) : faces du mélange des cellules skel,
+// Dirichlet vers les autres (dans la part propre sd)
 @compute @workgroup_size(64)
 fn k_sk_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
@@ -357,28 +358,26 @@ fn k_sk_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
     let dx2 = P.dx * P.dx;
     let dt = dtv();
     let edge = 2.0 * dt / (S[O_rho_mix + c] * dx2);
-    var d = 0.0;
+    var s = 0.0;
     if (i + 1u < P.nx) {
         if (link(c, c + 1u, S[O_pfu_on + uidx(i + 1u, j)] > 0.5) > 0u) {
             let t = dt / (frho_x(i + 1u, j) * dx2);
-            d += t;
-            if (S[O_skel + c + 1u] > 0.5) { S[O_sae + c] = t; }
+            if (S[O_skel + c + 1u] > 0.5) { S[O_sae + c] = t; } else { s += t; }
         }
-    } else if (P.bc_r == 1u) { d += edge; }
+    } else if (P.bc_r == 1u) { s += edge; }
     if (i > 0u) {
-        if (link(c - 1u, c, S[O_pfu_on + uidx(i, j)] > 0.5) > 0u) { d += dt / (frho_x(i, j) * dx2); }
-    } else if (P.bc_l == 1u) { d += edge; }
+        if (link(c - 1u, c, S[O_pfu_on + uidx(i, j)] > 0.5) > 0u && S[O_skel + c - 1u] < 0.5) { s += dt / (frho_x(i, j) * dx2); }
+    } else if (P.bc_l == 1u) { s += edge; }
     if (j + 1u < P.ny) {
         if (link(c, c + P.nx, S[O_pfv_on + vidx(i, j + 1u)] > 0.5) > 0u) {
             let t = dt / (frho_y(i, j + 1u) * dx2);
-            d += t;
-            if (S[O_skel + c + P.nx] > 0.5) { S[O_san + c] = t; }
+            if (S[O_skel + c + P.nx] > 0.5) { S[O_san + c] = t; } else { s += t; }
         }
-    } else if (P.bc_t == 1u) { d += edge; }
+    } else if (P.bc_t == 1u) { s += edge; }
     if (j > 0u) {
-        if (link(c - P.nx, c, S[O_pfv_on + vidx(i, j)] > 0.5) > 0u) { d += dt / (frho_y(i, j) * dx2); }
-    } else if (P.bc_b == 1u) { d += edge; }
-    S[O_sd + c] = max(d, 1e-30);
+        if (link(c - P.nx, c, S[O_pfv_on + vidx(i, j)] > 0.5) > 0u && S[O_skel + c - P.nx] < 0.5) { s += dt / (frho_y(i, j) * dx2); }
+    } else if (P.bc_b == 1u) { s += edge; }
+    S[O_sd + c] = s;
 }
 // second membre : ∇·u = 0 dans le lit (u : k_face_tmp à la pression courante)
 @compute @workgroup_size(64)

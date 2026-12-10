@@ -161,7 +161,7 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Volumes finis conservatifs | flux échangés face par face | masse et énergie conservées à l'arrondi près |
 | Projection (Chorin), implicite en pression | vitesse prédite, puis corrigée par ∇p | incompressibilité approchée et compressibilité ensemble |
 | Méthode de Newton | 2 à 4 itérations sur la fermeture V(p) ≈ V(p_k) − κ_eff (p − p_k) ; inexact : les résolutions suivantes d'un pas visent le résidu absolu de la première | pression d'une maille dont les fluides ont des équations d'état non linéaires |
-| Gradient conjugué préconditionné par multigrille (MGPCG, McAdams et al. 2010) | V-cycle : agrégation 2×2, opérateur grossier rediscrétisé, Gauss–Seidel rouge-noir ; hiérarchie gardée d'une itération de Newton à l'autre (seule la diagonale change) ; ou Cholesky incomplet IC(0) | système de pression symétrique défini positif, en 10 à 30 itérations quelle que soit la grille |
+| Gradient conjugué préconditionné par multigrille (MGPCG, McAdams et al. 2010) | V-cycle : agrégation 2×2, opérateur grossier rediscrétisé, Gauss–Seidel rouge-noir ; hiérarchie gardée d'une itération de Newton à l'autre (seule la diagonale change) ; ou Cholesky incomplet IC(0). Avec des corps libres, GMRES préconditionné à droite par le même V-cycle (jacobienne exacte, non symétrique) ; sur le GPU, opérateur sous forme différence et gradient conjugué flexible | système de pression symétrique défini positif, en 10 à 30 itérations quelle que soit la grille |
 | VOF géométrique PLIC | normale MYC (Aulisa et al. 2007), d'ordre 2, formules analytiques de Scardovelli et Zaleski (2000), balayages directionnels, limiteur de sortie | interface nette entre fluides non miscibles, volumes exacts |
 | Quantité de mouvement conservative | ρ u transportée avec les mêmes flux de masse que le VOF ; valeur transportée u₀ + ½(1 − ξ) σ, pente MC, ξ le nombre de Courant de la frontière ; flux des bords décentrés (sortie : vitesse de la face ; entrée : vitesse tangentielle du dehors) | stabilité des grands rapports de densités (eau/air = 1000) |
 | Semi-lagrangien MacCormack limité | remontée des caractéristiques, correction d'erreur bornée | transport de la vitesse (option) |
@@ -202,7 +202,8 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
   Σ m_k/ρ_k(p, T_k) + α_corps = 1.
 - La projection de Helmholtz (§ 3) la résout implicitement :
   - itérations de Newton sur la fermeture, avec la compressibilité du mélange κ_eff ;
-  - gradient conjugué préconditionné par multigrille (MGPCG) pour le système linéaire (`mp_pressure.rs`, `mp_mg.rs`).
+  - gradient conjugué préconditionné par multigrille (MGPCG) pour le système linéaire (`mp_pressure.rs`, `mp_mg.rs`) ; GMRES,
+    préconditionné par le même V-cycle, quand des corps libres le rendent non symétrique (§ 11.7).
 - **Pourquoi.** Un même schéma tient les gaz (explosions, piston), les liquides raides (Tait : coup de bélier) et leurs mélanges, et
   l'acoustique implicite ne borne pas le pas par la vitesse du son. Un changement d'état devient une source de volume, absorbée par
   la même résolution.
@@ -330,13 +331,17 @@ Détails : SOLID.md § 6.
   (découpage exact de polygones convexes) : aucun champ « corps » n'est transporté, il n'y a pas de marches d'escalier.
   - Chaque face est ouverte au fluide à 1 − α.
   - Le fluide qu'un corps emporte passe les faces avec lui, à l'aire exacte du corps qui les traverse.
-- **Couplage monolithique.** Les vitesses des corps libres sont des inconnues de la projection : un terme de rang faible J W Jᵀ,
-  trois inconnues par corps, garde le système symétrique défini positif.
+- **Couplage monolithique.** Les vitesses des corps libres sont des inconnues de la projection : un terme de rang faible
+  (dt/dx²) F W Jᵀ, trois inconnues par corps.
   - La masse ajoutée est donc implicite : un liège quatre fois plus léger que l'eau reste stable, quand le couplage explicite
     essayé diverge.
-  - La force du fluide (sommée sur les morceaux du bord) et le volume que le corps déplace (passé par les faces) ne sont pas
-    discrétisés par le même opérateur : ce terme n'est pas la jacobienne exacte, et Newton ne converge plus que linéairement
-    (clapet, flotteurs : souvent au plafond de 4 itérations ; AUDIT.md N1).
+  - La force du fluide est sommée sur les morceaux du bord (J), le volume que le corps déplace passe par les faces (F) : le terme
+    est la jacobienne exacte du système couplé, non symétrique. GMRES, préconditionné à droite par le même V-cycle (Saad 2003),
+    la résout ; Newton converge en deux itérations, comme sans corps. Le terme symétrique F W Fᵀ, qui gardait le gradient
+    conjugué, faisait converger Newton linéairement, souvent au plafond de 4 itérations (AUDIT.md N1).
+  - La place que les corps prennent à une maille pendant le pas, telle que la projection la prévoit (linéaire en leurs vitesses),
+    est bornée par la place de la maille : là où des pièces d'un mécanisme se recouvrent, la prévision la dépassait jusqu'à
+    220 fois, et la projection chassait un volume que la maille n'avait pas (jusqu'à 3e8 Pa ; AUDIT.md N2).
 - **Contacts souples** (ressort-amortisseur par contact), explicites, avec la pesanteur ; amortisseur implicite.
 - **Mécanismes** (`mp_mechanism.rs`) : des corps menés, dont la pose découle de l'angle d'un arbre, et une équation de Lagrange à
   un degré de liberté.
@@ -363,6 +368,10 @@ Détails : SOLID.md § 6.
   - p_ref est donc recentrée à la fin de chaque pas accepté sur le centre pondéré qui minimise max |p − p_ref|/ρ, quand le gain
     dépasse un tiers. Le déplacement est borné à ±p_ref/2 pour que la soustraction reste exacte (lemme de Sterbenz), et les
     pressions des bords ouverts, absolues, passent en deux f32 (hi + lo) (AUDIT.md N5).
+  - L'opérateur de pression est appliqué sous forme différence, s x_c + Σ a (x_c − x_nb), s la part propre de la diagonale
+    (κ/dt, couplages de Dirichlet) : sous la forme d x_c − Σ a x_nb, l'arrondi f32 de d = s + Σ a perdait s, et l'opérateur
+    d'une région fermée toute liquide devenait indéfini au-delà de c dt/dx ≈ 1 000. Le V-cycle f32 n'étant pas exactement
+    symétrique, le gradient conjugué est flexible, FCG(1) (Notay 2000 ; AUDIT.md N4).
 - **Tout se décide sur le GPU** : le pas, les itérations de Newton et du gradient conjugué, les sous-pas de conduction, le filet de
   sécurité. Ces décisions passent par des réductions dans un ordre fixé (`wg_reduce`).
   - Environ 256 octets sont relus par pas.

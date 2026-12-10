@@ -1,6 +1,10 @@
 // ===== Gradient conjugué préconditionné par multigrille (miroir de mp_mg.rs / mp_pressure.rs::pcg_mg) =====
-// Niveaux : T[T_LEV + l·LEV_STRIDE] = nx, ny, diag, ae, an, act, x, b (décalages dans S). Niveau 0 = matrice de pression
-// (sd, sae, san, sact), x = z (cz), b = r (cr). V-cycle : pré-lissage 2 × (rouge, noir), restriction du résidu (somme sur l'agrégat 2×2),
+// Niveaux : T[T_LEV + l·LEV_STRIDE] = nx, ny, s, ae, an, act, x, b (décalages dans S). Niveau 0 = matrice de pression
+// (sd, sae, san, sact), x = z (cz), b = r (cr). Forme différence (AUDIT.md N4) : s est la part propre de la diagonale (κ/dt,
+// couplages de Dirichlet), la diagonale d = s + Σ a, et (A x)_c = s x_c + Σ a (x_c − x_nb) : en f32, la forme d x_c − Σ a x_nb
+// perdait s dans l'arrondi de d (s ≪ Σ a dans un liquide fermé : la plus petite valeur propre, ≈ s, déplacée de ≈ 16 a u), et
+// l'opérateur d'une boîte d'eau fermée pouvait devenir indéfini. Gradient conjugué flexible (Notay 2000, FCG(1)) : le V-cycle en
+// f32 n'est pas exactement symétrique. V-cycle : pré-lissage 2 × (rouge, noir), restriction du résidu (somme sur l'agrégat 2×2),
 // correction grossière, prolongation constante, post-lissage 2 × (noir, rouge) ; grille la plus grossière : 20 balayages symétriques.
 // Les niveaux l ≥ P.mg_tail (petites grilles) sont traités par UN groupe de travail (k_mg_tail) : un seul lancement au lieu de ~10 par niveau.
 // Tous les noyaux s'arrêtent si le gradient conjugué ou le Newton ont convergé (drapeaux dans D).
@@ -20,27 +24,51 @@ fn mg_off(l: u32, i: u32, j: u32, c: u32, xo: u32) -> f32 {
     if (j > 0u) { s += S[an + c - nx] * S[xo + c - nx]; }
     return s;
 }
+// diagonale d = s + Σ couplages de la cellule c (niveau l ; ligne identité : s = 1)
+fn mg_diag(l: u32, i: u32, j: u32, c: u32) -> f32 {
+    let s = S[lv(l, 2u) + c];
+    if (S[lv(l, 5u) + c] < 0.5) { return s; }
+    let nx = lnx(l); let ny = lny(l); let ae = lv(l, 3u); let an = lv(l, 4u);
+    var d = s;
+    if (i + 1u < nx) { d += S[ae + c]; }
+    if (i > 0u) { d += S[ae + c - 1u]; }
+    if (j + 1u < ny) { d += S[an + c]; }
+    if (j > 0u) { d += S[an + c - nx]; }
+    return max(d, 1e-30);
+}
+// (A x)_c sous forme différence : s x_c + Σ a (x_c − x_nb) — un mode constant n'y perd rien à l'arrondi
+fn mg_apply(l: u32, i: u32, j: u32, c: u32, xo: u32) -> f32 {
+    let nx = lnx(l); let ny = lny(l); let ae = lv(l, 3u); let an = lv(l, 4u);
+    let x = S[xo + c];
+    var s = S[lv(l, 2u) + c] * x;
+    if (i + 1u < nx) { s += S[ae + c] * (x - S[xo + c + 1u]); }
+    if (i > 0u) { s += S[ae + c - 1u] * (x - S[xo + c - 1u]); }
+    if (j + 1u < ny) { s += S[an + c] * (x - S[xo + c + nx]); }
+    if (j > 0u) { s += S[an + c - nx] * (x - S[xo + c - nx]); }
+    return s;
+}
 // mise à jour de Gauss–Seidel de la cellule c
 fn gs_cell(l: u32, c: u32) {
     let nx = lnx(l);
     let i = c % nx; let j = c / nx;
-    let d = lv(l, 2u); let xo = lv(l, 6u); let bo = lv(l, 7u);
-    if (S[lv(l, 5u) + c] > 0.5) { S[xo + c] = (S[bo + c] + mg_off(l, i, j, c, xo)) / S[d + c]; }
-    else { S[xo + c] = S[bo + c] / S[d + c]; }
+    let xo = lv(l, 6u); let bo = lv(l, 7u);
+    let d = mg_diag(l, i, j, c);
+    if (S[lv(l, 5u) + c] > 0.5) { S[xo + c] = (S[bo + c] + mg_off(l, i, j, c, xo)) / d; }
+    else { S[xo + c] = S[bo + c] / d; }
 }
 // premier demi-balayage depuis x = 0 : rouge = b/d, noir = 0
 fn first_cell(l: u32, c: u32) {
     let nx = lnx(l);
     let i = c % nx; let j = c / nx;
     let xo = lv(l, 6u);
-    if ((i + j) % 2u == 0u) { S[xo + c] = S[lv(l, 7u) + c] / S[lv(l, 2u) + c]; } else { S[xo + c] = 0.0; }
+    if ((i + j) % 2u == 0u) { S[xo + c] = S[lv(l, 7u) + c] / mg_diag(l, i, j, c); } else { S[xo + c] = 0.0; }
 }
 // résidu de la cellule fine k (niveau l)
 fn resid_cell(l: u32, c: u32) -> f32 {
     let nx = lnx(l);
     let i = c % nx; let j = c / nx;
     let xo = lv(l, 6u);
-    return S[lv(l, 7u) + c] - (S[lv(l, 2u) + c] * S[xo + c] - mg_off(l, i, j, c, xo));
+    return S[lv(l, 7u) + c] - mg_apply(l, i, j, c, xo);
 }
 // second membre grossier = Σ des résidus des cellules fines actives de l'agrégat
 fn restrict_cell(l: u32, gc: u32) {
@@ -68,7 +96,7 @@ fn post1_cell(l: u32, c: u32) {
     if (i > 0u) { let b = c - 1u; s += S[ae + b] * (S[xo + b] + S[ac + b] * S[xc + (j / 2u) * cnx + (i - 1u) / 2u]); }
     if (j + 1u < ny) { let b = c + nx; s += S[an + c] * (S[xo + b] + S[ac + b] * S[xc + ((j + 1u) / 2u) * cnx + i / 2u]); }
     if (j > 0u) { let b = c - nx; s += S[an + b] * (S[xo + b] + S[ac + b] * S[xc + ((j - 1u) / 2u) * cnx + i / 2u]); }
-    S[xo + c] = (S[bo + c] + s) / S[d + c];
+    S[xo + c] = (S[bo + c] + s) / mg_diag(l, i, j, c);
 }
 // index de la t-ième cellule de la couleur `color` (une demi-grille par lancement)
 fn color_cell(l: u32, t: u32, color: u32) -> i32 {
@@ -99,12 +127,7 @@ fn k_mg_coarsen_links(@builtin(global_invocation_id) g: vec3<u32>) {
         let c = j * fnx + i;
         if (S[fac + c] < 0.5) { continue; }
         act = 1.0;
-        var o = S[fd + c];
-        if (i + 1u < fnx) { o -= S[fae + c]; }
-        if (i > 0u) { o -= S[fae + c - 1u]; }
-        if (j + 1u < fny) { o -= S[fan + c]; }
-        if (j > 0u) { o -= S[fan + c - fnx]; }
-        own += o;
+        own += S[fd + c];
         if (di == 1u && i + 1u < fnx && S[fac + c + 1u] > 0.5) { ae += 0.5 * S[fae + c]; }
         if (dj == 1u && j + 1u < fny && S[fac + c + fnx] > 0.5) { an += 0.5 * S[fan + c]; }
     } }
@@ -120,15 +143,10 @@ fn k_mg_coarsen_diag(@builtin(global_invocation_id) g: vec3<u32>) {
     let nx = lnx(l); let ny = lny(l);
     let c = g.x;
     if (c >= nx * ny) { return; }
-    let d = lv(l, 2u); let ae = lv(l, 3u); let an = lv(l, 4u); let ac = lv(l, 5u);
+    let d = lv(l, 2u); let ac = lv(l, 5u);
+    // (forme différence : la diagonale s + Σ a est formée à l'usage, `mg_diag`)
     if (S[ac + c] < 0.5) { S[d + c] = 1.0; return; }
-    let i = c % nx; let j = c / nx;
-    var s = max(S[d + c], 0.0);
-    if (i + 1u < nx) { s += S[ae + c]; }
-    if (i > 0u) { s += S[ae + c - 1u]; }
-    if (j + 1u < ny) { s += S[an + c]; }
-    if (j > 0u) { s += S[an + c - nx]; }
-    S[d + c] = max(s, 1e-30);
+    S[d + c] = max(S[d + c], 0.0);
 }
 
 // ---------------------------------------------------------------- V-cycle, niveaux fins (un lancement par opération ; Q.a = 2·niveau + couleur)
@@ -217,16 +235,18 @@ fn k_mg_tail(@builtin(local_invocation_id) lid: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------- gradient conjugué (niveau 0)
-// D_RZ + (it mod 2) : r·z de l'itération it (double tampon : lu et écrit dans des lancements différents)
+// FCG(1) (Notay 2000) : α = p·r / p·Ap, β = −z·Ap_préc / p·Ap_préc (p·Ap gardé dans D_PAP) — le PCG de Fletcher–Reeves en
+// arithmétique exacte, robuste à un préconditionneur légèrement non symétrique
 fn apply_a(c: u32, xo: u32) -> f32 {
     let i = c % P.nx; let j = c / P.nx;
-    return S[O_sd + c] * S[xo + c] - mg_off(0u, i, j, c, xo);
+    return mg_apply(0u, i, j, c, xo);
 }
-// réduit dans CHAQUE groupe de travail les sommes partielles de la quantité 0 (64 fils) — résultat identique partout
+// réduit dans CHAQUE groupe de travail les sommes partielles de la quantité q (64 fils) — résultat identique partout
 var<workgroup> shg: array<f32, 64>;
-fn wg_total(lid: u32) -> f32 {
+fn wg_total(lid: u32) -> f32 { return wg_total_q(lid, 0u); }
+fn wg_total_q(lid: u32, q: u32) -> f32 {
     var acc = 0.0;
-    for (var w = lid; w < nwg_cells(); w += 64u) { acc += S[O_part + w]; }
+    for (var w = lid; w < nwg_cells(); w += 64u) { acc += S[O_part + q * NWG + w]; }
     shg[lid] = acc;
     workgroupBarrier();
     for (var s = 32u; s > 0u; s = s >> 1u) {
@@ -259,22 +279,20 @@ fn k_pcg_bb(@builtin(local_invocation_id) l: vec3<u32>) {
         if (bb <= 0.0) { D[D_PCG_DONE] = 1.0; } else { D[D_PCG_DONE] = 0.0; }
     }
 }
-// sommes partielles de r·z
+// sommes partielles de z·Ap (Ap de la direction précédente, pour β)
 @compute @workgroup_size(64)
 fn k_pcg_rz(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
     let c = g.x;
     var v: array<f32, 8>;
     v[0] = 0.0;
-    if (c < ncell() && !pcg_off()) { v[0] = S[O_cr + c] * S[O_cz + c]; }
+    if (c < ncell() && !pcg_off()) { v[0] = S[O_cz + c] * S[O_cap + c]; }
     wg_reduce(v, 1u, 0u, l.x, w.x, 0u);
 }
-// direction initiale p = z, r·z initial dans D_RZ + 1 (lu par l'itération 0)
+// direction initiale p = z
 @compute @workgroup_size(64)
-fn k_pcg_p0(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>) {
-    let rz = wg_total(l.x);
+fn k_pcg_p0(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (pcg_off()) { return; }
-    if (c == 0u) { D[D_RZ + 1u] = rz; }
     if (c < ncell()) { S[O_cp + c] = S[O_cz + c]; }
 }
 @compute @workgroup_size(64)
@@ -282,48 +300,51 @@ fn k_pcg_apply(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoc
     let c = g.x;
     var v: array<f32, 8>;
     v[0] = 0.0;
+    v[1] = 0.0;
     if (c < ncell() && !pcg_off()) {
         let a = apply_a(c, O_cp);
         S[O_cap + c] = a;
         v[0] = S[O_cp + c] * a;
+        v[1] = S[O_cp + c] * S[O_cr + c];
     }
-    wg_reduce(v, 1u, 0u, l.x, w.x, 0u);
+    wg_reduce(v, 2u, 0u, l.x, w.x, 0u);
 }
-// α = rz / pAp (réduit localement), x += α p, r −= α A p, sommes partielles de r·r (quantité 1)
+// α = p·r / p·Ap (réduits localement), x += α p, r −= α A p, sommes partielles de r·r (quantité 2 : les groupes lisent encore
+// celles de p·r, quantité 1) ; p·Ap gardé pour β
 @compute @workgroup_size(64)
 fn k_pcg_update(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
-    let pap = wg_total(l.x);
+    let pap = wg_total_q(l.x, 0u);
+    let pr = wg_total_q(l.x, 1u);
     let c = g.x;
     var v: array<f32, 8>;
     v[0] = 0.0;
     let off = pcg_off() || abs(pap) < 1e-30;
     if (c < ncell() && !off) {
-        let a = D[D_RZ + ((Q.a + 1u) & 1u)] / pap;
+        let a = pr / pap;
         S[O_cx + c] += a * S[O_cp + c];
         let r = S[O_cr + c] - a * S[O_cap + c];
         S[O_cr + c] = r;
         v[0] = r * r;
     }
+    if (c == 0u && !off) { D[D_PAP] = pap; }
     if (c == 0u && !pcg_off() && abs(pap) < 1e-30) { D[D_PCG_DONE] = 1.0; }
-    wg_reduce(v, 1u, 0u, l.x, w.x, 1u);
+    wg_reduce(v, 1u, 0u, l.x, w.x, 2u);
 }
 @compute @workgroup_size(256)
 fn k_pcg_rr(@builtin(local_invocation_id) l: vec3<u32>) {
-    let rr = final_reduce(1u, nwg_cells(), 0u, l.x);
+    let rr = final_reduce(2u, nwg_cells(), 0u, l.x);
     if (l.x == 0u && !pcg_off()) {
         D[D_RR] = rr;
         D[D_PCG_ITN] += 1.0;
         if (sqrt(rr) <= P.ptol * sqrt(D[D_BB])) { D[D_PCG_DONE] = 1.0; }
     }
 }
-// β = rz_nouveau / rz, p = z + β p ; écrit rz_nouveau dans D_RZ + (it mod 2)
+// β = −z·Ap / p·Ap (direction précédente : A-orthogonalisation, FCG(1)), p = z + β p
 @compute @workgroup_size(64)
 fn k_pcg_dir(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>) {
-    let rz2 = wg_total(l.x);
+    let zap = wg_total(l.x);
     let c = g.x;
     if (pcg_off()) { return; }
-    let rz = D[D_RZ + ((Q.a + 1u) & 1u)];
-    let be = rz2 / max(rz, 1e-30);
-    if (c == 0u) { D[D_RZ + (Q.a & 1u)] = rz2; }
+    let be = -zap / D[D_PAP];
     if (c < ncell()) { S[O_cp + c] = S[O_cz + c] + be * S[O_cp + c]; }
 }

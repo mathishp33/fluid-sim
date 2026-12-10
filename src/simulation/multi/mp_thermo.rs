@@ -1009,7 +1009,8 @@ impl MultiphaseSim {
                 let dq = if this.percolation { this.divergence_of(&this.q_u, &this.q_v, i, j) } else { 0.0 };
                 // (corps en mouvement : divergence du mélange, la compression du fluide une fois ôtée la place que les corps prennent ou
                 // rendent — le travail d'un piston sur le gaz qu'il comprime)
-                let mut da = extra.as_ref().map_or(0.0, |(eu, ev)| this.divergence_of(eu, ev, i, j)) - overlap.as_ref().map_or(0.0, |o| o[c] / dx2);
+                // (bornée par la place de la maille, comme dans la projection, `body_room_rate`)
+                let mut da = if extra.is_some() || overlap.is_some() { this.body_room_rate(c, dt, extra.as_ref(), overlap.as_deref()) } else { 0.0 };
                 // (et l'écart entre la place qu'ils ont rendue pendant ce pas et celle que la projection précédente avait prévue)
                 if let Some(r) = body_room {
                     if r[c] != 0.0 {

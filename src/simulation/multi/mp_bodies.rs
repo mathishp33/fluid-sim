@@ -41,6 +41,10 @@ pub const FLUID_TRACE: f64 = 1e-6;
 /// fermée passe à la voisine du côté du fluide (`carry_fluid`)
 const NEARLY_CLOSED: f64 = 1e-3;
 
+/// DIAGNOSTIC (AUDIT.md N2) : place prévue des corps sans la borne de `body_room_rate`
+pub(crate) static ROOM_BOUND_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+
 fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
@@ -949,33 +953,46 @@ impl BodyCoupling {
     }
 }
 
-/// Terme de rang faible que les corps libres ajoutent à la matrice de la projection : (dt/dx²) F W Fᵀ (symétrique, positif ; F :
-/// `BodyCoupling::faces`).
+/// Terme de rang faible que les corps libres ajoutent à la matrice de la projection : (dt/dx²) F W Jᵀ, la jacobienne exacte du
+/// système couplé — le volume que le corps apporte aux mailles dépend de sa vitesse de fin de pas par F (`BodyCoupling::faces`),
+/// sa vitesse de la pression par W Jᵀ (force des morceaux du bord, `BodyCoupling::cells`). Non symétrique (J ≠ F) : la projection
+/// le résout par GMRES. F des deux côtés (`symmetric`) : le Newton approché d'avant (AUDIT.md N1), gardé pour le diagnostic.
 pub(crate) struct BodyLowRank {
-    /// pour chaque corps : mailles actives et F_m, matrice (dt/dx²) W
-    pub blocks: Vec<(Vec<(usize, [f64; 3])>, [[f64; 3]; 3])>,
+    pub blocks: Vec<LowRankBlock>,
+}
+
+/// Bloc d'un corps libre : F_m (`left`) et J_m (`right`) des mailles actives, matrice (dt/dx²) W
+pub(crate) struct LowRankBlock {
+    pub left: Vec<(usize, [f64; 3])>,
+    pub right: Vec<(usize, [f64; 3])>,
+    pub s: [[f64; 3]; 3],
 }
 
 impl BodyLowRank {
-    /// y += (dt/dx²) F W Fᵀ x
+    /// y += (dt/dx²) F W Jᵀ x
     pub fn apply_add(&self, x: &[f64], y: &mut [f64]) {
-        for (cells, s) in &self.blocks {
+        for b in &self.blocks {
             let mut t = [0.0; 3];
-            for (m, j) in cells {
+            for (m, j) in &b.right {
                 for a in 0..3 {
                     t[a] += j[a] * x[*m];
                 }
             }
             let mut u = [0.0; 3];
             for a in 0..3 {
-                for b in 0..3 {
-                    u[a] += s[a][b] * t[b];
+                for q in 0..3 {
+                    u[a] += b.s[a][q] * t[q];
                 }
             }
-            for (m, j) in cells {
-                y[*m] += j[0] * u[0] + j[1] * u[1] + j[2] * u[2];
+            for (m, f) in &b.left {
+                y[*m] += f[0] * u[0] + f[1] * u[1] + f[2] * u[2];
             }
         }
+    }
+
+    /// mêmes vecteurs des deux côtés (W est symétrique) : terme symétrique, le gradient conjugué suffit
+    pub fn symmetric(&self) -> bool {
+        self.blocks.iter().all(|b| b.left == b.right)
     }
 }
 
@@ -1907,7 +1924,10 @@ impl super::multiphase::MultiphaseSim {
         // fermaient — passe à la voisine du côté du fluide, où la projection le corrige (resté dans la maille, hors de la résolution,
         // il manquait au reste du domaine : niveau de pression d'une cuve fermée d'eau qui partait à ±3.6 MPa, eau 2000 fois la trace
         // dans un disque tiré ; dans une maille presque fermée, l'air pincé entre deux blocs de groupes différents dont les faces se
-        // rejoignent d'un coup montait à 2.5 bar : couple de 3.6 N·m/m en un pas, bloc basculé de 16°)
+        // rejoignent d'un coup montait à 2.5 bar : couple de 3.6 N·m/m en un pas, bloc basculé de 16°).
+        // Le volume en trop est celui du fluide à la plus basse des deux pressions, et la maille prend cette pression : une poche
+        // déjà comprimée par la projection rend aussi son fluide (évalué à sa propre pression, son volume restait sous le double de
+        // sa place ; moteur à air comprimé, 3 s : pas refaits pour état invalide 8 → 1, AUDIT.md N2)
         covered.sort_unstable();
         covered.dedup();
         let open = 1.0 - NEARLY_CLOSED;
@@ -1917,10 +1937,6 @@ impl super::multiphase::MultiphaseSim {
             }
             // (place de fluide : la trace dans une maille entièrement couverte)
             let room = 1.0 - self.body_volume(c);
-            let vd = self.cell_volume(c, self.p[c]) - self.body_volume(c);
-            if !(vd > 2.0 * room) {
-                continue;
-            }
             let (i, j) = (c % nx, c / nx);
             let n = self.push_target(c).filter(|&m| self.body_frac[m] < open).or_else(|| {
                 [(i + 1, j), (i.wrapping_sub(1), j), (i, j + 1), (i, j.wrapping_sub(1))]
@@ -1931,6 +1947,11 @@ impl super::multiphase::MultiphaseSim {
                     .min_by(|&a, &b| self.body_frac[a].total_cmp(&self.body_frac[b]))
             });
             let Some(n) = n else { continue };
+            let pe = self.p[c].min(self.p[n]);
+            let vd = self.cell_volume(c, pe) - self.body_volume(c);
+            if !(vd > 2.0 * room) {
+                continue;
+            }
             let q = (vd - room) / vd;
             for kk in 0..np {
                 let m = self.mass[kk][c] * q;
@@ -1947,6 +1968,7 @@ impl super::multiphase::MultiphaseSim {
             let e = self.e[c] * q;
             self.e[c] -= e;
             self.e[n] += e;
+            self.p[c] = pe;
         }
         // maille dont le fluide n'occupe plus la moitié de sa place : un corps lui en a rendu sans qu'une face y porte de fluide (la
         // pièce d'un mécanisme qui découvre une maille qu'une autre couvrait, `unseen` < 0), ou ses donneuses n'avaient que leur trace.
@@ -2271,23 +2293,46 @@ impl super::multiphase::MultiphaseSim {
     }
 
     /// Place que les corps en mouvement rendent au fluide de chaque maille pendant un pas dt, à leur position et leur vitesse
-    /// actuelles (fraction de maille, négative quand ils en prennent) : dt (∇·(1 − A) V − H/dx²), celle que la projection prévoit
-    /// (`body_mixture_extra`, `body_overlap_source`) et dont `pressure_work` compte le travail — 0 dans les mailles solides,
-    /// épinglées ou entièrement couvertes, qu'il saute. None sans corps en mouvement.
+    /// actuelles (fraction de maille, négative quand ils en prennent) : dt × `body_room_rate`, celle que la projection prévoit et
+    /// dont `pressure_work` compte le travail — 0 dans les mailles solides, épinglées ou entièrement couvertes, qu'il saute. None
+    /// sans corps en mouvement.
     pub(crate) fn body_planned_room(&self, dt: f64) -> Option<Vec<f64>> {
-        let (eu, ev) = self.body_mixture_extra()?;
+        let extra = self.body_mixture_extra()?;
         let overlap = self.body_overlap_source();
-        let (nx, dx2) = (self.nx, self.dx * self.dx);
         Some(
-            (0..nx * self.ny)
+            (0..self.nx * self.ny)
                 .map(|c| {
                     if self.is_solid(c) || self.pinned(c) || self.body_trace(c) {
                         return 0.0;
                     }
-                    dt * (self.divergence_of(&eu, &ev, c % nx, c / nx) - overlap.as_ref().map_or(0.0, |o| o[c] / dx2))
+                    dt * self.body_room_rate(c, dt, Some(&extra), overlap.as_deref())
                 })
                 .collect(),
         )
+    }
+
+    /// Place que les corps en mouvement rendent au fluide de la maille c par unité de temps, à leur position et leur vitesse
+    /// actuelles (fraction de maille par seconde, négative quand ils en prennent) : ∇·(1 − A) V − H/dx² (`extra` :
+    /// `body_mixture_extra` ; `overlap` : `body_overlap_source`), celle que la projection prévoit pour le pas suivant, de durée
+    /// estimée dt, et que le travail de pression compte. Bornée en dessous par la place de la maille : l'union des corps ne peut
+    /// pas en prendre plus que la maille n'en a, la place de fin de pas reste au moins la trace FLUID_TRACE (1 − α + dt·taux ≥
+    /// FLUID_TRACE, borne exacte de la géométrie). La prévision est linéaire — parts des corps aux faces et source de
+    /// recouvrement — et, là où des pièces d'un mécanisme qui se recouvrent dans des plans différents se partagent une maille
+    /// presque couverte, chacune y vaut jusqu'à 4.5e-4 de maille par pas quand leur union n'en change presque pas : elle prévoyait
+    /// de prendre jusqu'à 220 fois la place de la maille (2e-6). La projection chassait ce volume, que la maille n'avait pas, par
+    /// des faces ouvertes à 6e-6 : jusqu'à 3e8 Pa, Newton au plafond, pas refaits, dt de 2.3e-7 s (moteur à air comprimé,
+    /// AUDIT.md N2).
+    pub(crate) fn body_room_rate(&self, c: usize, dt: f64, extra: Option<&(Vec<f64>, Vec<f64>)>, overlap: Option<&[f64]>) -> f64 {
+        let (i, j) = (c % self.nx, c / self.nx);
+        let mut rate = extra.map_or(0.0, |(eu, ev)| self.divergence_of(eu, ev, i, j));
+        if let Some(o) = overlap {
+            rate -= o[c] / (self.dx * self.dx);
+        }
+        let room = 1.0 - self.body_volume(c) - FLUID_TRACE;
+        if ROOM_BOUND_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+            return rate; // DIAGNOSTIC (AUDIT.md N2)
+        }
+        if dt > 0.0 { rate.max(-room.max(0.0) / dt) } else { rate }
     }
 
     /// vitesse maximale d'un point de la surface d'un corps (CFL)
@@ -2303,10 +2348,11 @@ impl super::multiphase::MultiphaseSim {
     /// * Corps libre : la projection résout pression et vitesse ENSEMBLE. Le volume qu'il apporte à chaque maille, l'opposé de la
     ///   divergence de la part du corps (1 − A) V de la vitesse du mélange (`faces`, `body_face_sensitivities`), dépend de sa vitesse
     ///   de fin de pas, elle-même de la force du bord : l'inertie du fluide qu'il pousse, sa « masse ajoutée », est implicite, sans
-    ///   quoi un corps plus léger que l'eau serait instable (Causin, Gerbeau & Nobile 2005). La matrice prend le terme symétrique
-    ///   (dt/dx²) F W Fᵀ des sensibilités F des faces ; les itérations de Newton rattrapent l'écart à la force du bord. (Une force
-    ///   par les faces seulement, système exactement symétrique, étalait le corps : le premier pas, qui rend la pression
-    ///   hydrostatique, poussait de 2.4 % de trop un corps aussi dense que l'eau.)
+    ///   quoi un corps plus léger que l'eau serait instable (Causin, Gerbeau & Nobile 2005). La matrice prend la jacobienne exacte
+    ///   du système couplé, le terme de rang faible (dt/dx²) F W Jᵀ (`BodyLowRank`, F : `faces`, J : `cells`), non symétrique :
+    ///   GMRES le résout (`mp_pressure.rs`). (Une force par les faces seulement, système symétrique, étalait le corps : le premier
+    ///   pas, qui rend la pression hydrostatique, poussait de 2.4 % de trop un corps aussi dense que l'eau. Le terme symétrique
+    ///   F W Fᵀ seul, Newton approché, ne convergeait que linéairement : AUDIT.md N1.)
     /// * Frottement : contraintes visqueuses, sur la vitesse du mélange fluide + corps, intégrées sur la part du corps des faces qu'il
     ///   porte ; leur dépendance en V est implicite. (Un premier essai faisait payer au corps la quantité de mouvement que la
     ///   projection donne au fluide qu'il entraîne : c'était compter deux fois l'inertie de ce fluide, déjà dans la masse ajoutée de la
@@ -3761,6 +3807,141 @@ mod tests {
         assert!(peak > 90.0, "le clapet ne se redresse pas ({peak}°)");
         assert!((mean3 - 90.0).abs() < 3.0, "le clapet n'oscille pas autour de la verticale : {mean3}°");
         assert!(swing3 < 0.7 * swing1, "l'oscillation du clapet ne décroît pas : {swing3}° la 3e seconde, {swing1}° avant");
+    }
+
+    /// Clapet flottant sur son pivot, à moitié dans l'eau (AUDIT.md N1)
+    const FLOATING_FLAP: &str = "départ scénario \"cuve vide\" grille 40 x 32 maille 1 cm\n\
+         remplir rect (0, 0) (0.4, 0.25) avec \"eau\" à 20 °C\n\
+         corps rect (0.1324, 0.0824) (0.2524, 0.1024) \"acier\" angle 45 libre pivot (0.15, 0.05) masse volumique 500 kg/m3\n";
+    /// Deux flotteurs lâchés sur l'eau, une plaque et un disque (AUDIT.md N1)
+    const TWO_FLOATS: &str = "départ scénario \"Cuve vide\" grille 80 x 40 maille 1 cm\n\
+         remplir rect (0, 0) (0.8, 0.2) avec \"eau\" à 20 °C\n\
+         corps rect (0.15, 0.19) (0.27, 0.23) \"verre\" libre masse volumique 600 kg/m3\n\
+         corps disque (0.6, 0.215) rayon 3 cm \"verre\" libre masse volumique 240 kg/m3\n";
+
+    /// Newton des corps libres (AUDIT.md N1) : avec la jacobienne exacte du système couplé, −(A + (dt/dx²) F W Jᵀ), résolue par
+    /// GMRES, Newton converge en deux itérations, comme sans corps. Avec le terme symétrique F W Fᵀ d'avant, il ne convergeait que
+    /// linéairement : clapet, 3.89 itérations par projection, 100 sur 109 au plafond NEWTON_MAX, ‖b‖ final jusqu'à 1.1e-3 du
+    /// premier ; flotteurs, 4.00 et 1.1e-3.
+    #[test]
+    fn newton_converges_in_two_iterations_with_free_bodies() {
+        use crate::simulation::multi::mp_pressure::{NEWTON_MAX, NEWTON_TRACE};
+        for (name, text) in [("clapet", FLOATING_FLAP), ("flotteurs", TWO_FLOATS)] {
+            let mut s = scene(text);
+            let (mut steps, mut its, mut at_cap, mut worst) = (0usize, 0usize, 0usize, 0.0f64);
+            while s.time < 0.5 && !s.diverged {
+                s.step();
+                let tr = NEWTON_TRACE.with(|t| t.borrow().clone());
+                if tr.is_empty() {
+                    continue;
+                }
+                steps += 1;
+                its += tr.len();
+                at_cap += (tr.len() >= NEWTON_MAX) as usize;
+                worst = worst.max(tr.last().unwrap()[0] / tr[0][0].max(1e-300));
+            }
+            assert!(!s.diverged && steps > 20, "{name} : {steps} projections, divergé : {}", s.diverged);
+            let mean = its as f64 / steps as f64;
+            assert!(mean < 2.5 && at_cap == 0, "{name} : {mean:.2} itérations de Newton par projection, {at_cap} sur {steps} au plafond");
+            assert!(worst < 1e-6, "{name} : ‖b‖ final jusqu'à {worst:.1e} du premier");
+        }
+    }
+
+    /// Newton des corps libres (AUDIT.md N1) : terme symétrique F W Fᵀ (Newton approché d'avant), plafonné à NEWTON_MAX ou mené à
+    /// 40 itérations (ce vers quoi il converge), et jacobienne exacte F W Jᵀ (GMRES). Clapet flottant, flotteurs, disque lâché
+    /// dans l'eau. Diagnostic : `cargo test --release free_body_newton -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn free_body_newton_diag() {
+        use crate::simulation::multi::mp_pressure::{BODY_NEWTON_SYMMETRIC, NEWTON_CAP, NEWTON_MAX, NEWTON_TRACE};
+        let (flap, floats) = (FLOATING_FLAP, TWO_FLOATS);
+        let quantile = |v: &mut Vec<f64>, q: f64| -> f64 {
+            v.sort_by(|a, b| a.total_cmp(b));
+            v.get(((v.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(f64::NAN)
+        };
+        let variants = [
+            ("F W Fᵀ, plafond 4", true, NEWTON_MAX),
+            ("F W Fᵀ, 40 itérations", true, 40),
+            ("F W Jᵀ, plafond 4", false, NEWTON_MAX),
+            ("F W Jᵀ, 40 itérations", false, 40),
+        ];
+        for (name, text, t_end) in [("clapet", flap, 1.0), ("flotteurs", floats, 1.0)] {
+            for (label, sym, cap) in variants {
+                BODY_NEWTON_SYMMETRIC.with(|c| c.set(sym));
+                NEWTON_CAP.with(|c| c.set(cap));
+                let mut s = scene(text);
+                let clock = std::time::Instant::now();
+                let (mut steps, mut at_cap, mut its, mut inner) = (0usize, 0usize, 0usize, 0usize);
+                let (mut red, mut last) = (vec![], vec![]);
+                while s.time < t_end && !s.diverged {
+                    s.step();
+                    let tr = NEWTON_TRACE.with(|t| t.borrow().clone());
+                    if tr.is_empty() {
+                        continue;
+                    }
+                    steps += 1;
+                    its += tr.len();
+                    inner += s.last_pressure_iters;
+                    at_cap += (tr.len() >= cap) as usize;
+                    red.push(tr.last().unwrap()[0] / tr[0][0].max(1e-300));
+                    last.push(tr.last().unwrap()[1]);
+                }
+                let poses: Vec<String> = s.bodies.iter().map(|b| format!("({:.6}, {:.6}, {:.4}°)", b.pos[0], b.pos[1], b.angle.to_degrees())).collect();
+                eprintln!(
+                    "{name}, {label} : {steps} projections, {:.2} itérations de Newton et {:.1} itérations internes par projection, {at_cap} au plafond ; ‖b‖ dernière / première : médiane {:.1e}, max {:.1e} ; dernier max|δp| : médiane {:.1e}, max {:.1e} Pa ; à {t_end} s : {} ; {:.2} s",
+                    its as f64 / steps.max(1) as f64,
+                    inner as f64 / steps.max(1) as f64,
+                    quantile(&mut red, 0.5),
+                    quantile(&mut red, 1.0),
+                    quantile(&mut last, 0.5),
+                    quantile(&mut last, 1.0),
+                    poses.join(" "),
+                    clock.elapsed().as_secs_f64()
+                );
+            }
+        }
+        // masse ajoutée apparente d'un disque lâché dans l'eau (comme `a_disc_dropped_in_water_keeps_its_added_mass_from_step_to_step`)
+        for (label, sym, cap) in variants {
+            BODY_NEWTON_SYMMETRIC.with(|c| c.set(sym));
+            NEWTON_CAP.with(|c| c.set(cap));
+            let cells = 10usize;
+            let dx = 0.02 / cells as f64;
+            let n = 15 * cells;
+            let mut s = scene(&format!(
+                "départ scénario \"cuve vide\" grille {n} x {n} maille {dx} m\n\
+                 remplir partout avec \"eau\" à 20 °C\n\
+                 bord haut mur\n"
+            ));
+            s.surface_tension = false;
+            s.dt_max = s.dt_max.min(2.5e-4);
+            for _ in 0..10 {
+                s.step();
+            }
+            let rho_w = s.rho_mix[5];
+            let mut b = RigidBody::new(Shape::Disc { r: 0.01 }, 0, [0.5 * n as f64 * dx + 0.3 * dx, 0.5 * n as f64 * dx + 0.2 * dx], 293.15);
+            b.rho = Some(2000.0);
+            s.add_body(b).unwrap();
+            let area = PI * 1e-4;
+            let (mut v0, mut ca, mut its, mut inner) = (0.0, vec![], 0usize, 0usize);
+            for _ in 0..40 {
+                let dt = s.step();
+                its += NEWTON_TRACE.with(|t| t.borrow().len());
+                inner += s.last_pressure_iters;
+                let v = s.bodies[0].vel[1];
+                let a = (v - v0) / dt;
+                v0 = v;
+                ca.push((s.body_force[0][1] - rho_w * 9.81 * area) / (-a) / (rho_w * area));
+            }
+            let shown: Vec<String> = [1, 2, 4, 8, 16, 40].iter().map(|&k| format!("{k} : {:.4}", ca[k - 1])).collect();
+            eprintln!(
+                "disque lâché, {label} : C_a au pas {} ; {:.2} itérations de Newton et {:.1} internes par pas",
+                shown.join(" ; "),
+                its as f64 / 40.0,
+                inner as f64 / 40.0
+            );
+        }
+        BODY_NEWTON_SYMMETRIC.with(|c| c.set(false));
+        NEWTON_CAP.with(|c| c.set(0));
     }
 
     /// Accélération au départ d'un disque lâché dans l'eau au repos : g (ρ_c − ρ_e) / (ρ_c + C_a ρ_e), masse ajoutée d'un cylindre

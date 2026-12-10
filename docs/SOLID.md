@@ -306,10 +306,14 @@ inconnue de la projection, comme chez Batty et al. (2007) et Gibou & Min (2012).
   exactement le long du bord : la poussée d'Archimède est exacte où que soit le corps dans ses mailles. (Une force comptée par les
   faces, J_bord = J, système exactement symétrique, s'écartait de 2.4 % de la force exacte du bord : un corps aussi dense que l'eau
   recevait un coup au premier pas.)
-- **Système résolu.** Matrice A + (dt/dx²) J W Jᵀ (W : mobilité du corps dans ses mouvements permis), symétrique définie positive,
-  de rang 3 par corps en plus ; le gradient conjugué la résout avec quelques itérations de plus, et les itérations de Newton
-  rattrapent l'écart entre J et J_bord. La masse ajoutée est implicite : un corps quatre fois plus léger que l'eau (liège) est
-  stable, alors que le couplage explicite, essayé en comparaison, diverge.
+- **Système résolu.** Matrice A + (dt/dx²) J W J_bordᵀ (W : mobilité du corps dans ses mouvements permis), la jacobienne exacte
+  du système couplé : le volume que le corps apporte aux mailles dépend de sa vitesse par J, sa vitesse de la pression par
+  W J_bordᵀ. De rang 3 par corps en plus, non symétrique (J ≠ J_bord) : GMRES, préconditionné à droite par le même V-cycle, la
+  résout (`gmres`, mp_pressure.rs) avec quelques itérations de plus, et Newton converge en deux itérations, comme sans corps.
+  Jusqu'au 2026-12-10, la matrice était A + (dt/dx²) J W Jᵀ, symétrique, résolue par le gradient conjugué : Newton ne rattrapait
+  l'écart entre J et J_bord que linéairement, souvent au plafond de ses 4 itérations (AUDIT.md N1). La masse ajoutée est
+  implicite : un corps quatre fois plus léger que l'eau (liège) est stable, alors que le couplage explicite, essayé en
+  comparaison, diverge.
 - **Frottement.** Les contraintes visqueuses sont calculées sur la vitesse du MÉLANGE fluide + corps des faces, u + (1 − A) V_corps
   (l'intérieur d'un corps qui bouge n'est pas un fluide au repos), et intégrées sur la part du corps des faces qu'il porte ; leur
   dépendance linéaire en V est implicite. Un premier essai faisait payer au corps la quantité de mouvement que la projection donne
@@ -651,11 +655,18 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   du double de sa place en fluide donne l'excès à sa voisine du côté du fluide, comme une maille entièrement couverte : c'est le
   fluide qui n'a pas pu sortir par des faces qui se fermaient. Sans cela, l'air pincé entre deux blocs de groupes différents dont
   les faces se rejoignent d'un coup sur toute leur largeur (côtés pile sur des lignes de la grille) montait à 2.5 bar dans une
-  maille : couple de 3.6 N·m/m en un pas, bloc basculé de 16°.
+  maille : couple de 3.6 N·m/m en un pas, bloc basculé de 16°. Ce fluide est compté à la plus basse des deux pressions, la
+  maille et sa voisine, et la maille prend cette pression : une poche que la projection a déjà comprimée rend aussi son fluide
+  (comptée à sa propre pression, elle restait sous le double de sa place ; AUDIT.md N2).
 - **Projection** (mp_pressure.rs). Elle tient la divergence du mélange à la position des corps après leur pas, à leur vitesse du
   début de la projection. Pour un corps libre, l'écart à sa vitesse de fin de pas passe par J, la sensibilité de cette divergence
-  à sa vitesse sur les faces qu'il porte (`body_face_sensitivities`), et par le terme de rang faible (dt/dx²) J W Jᵀ ; la force
-  reste celle des morceaux du bord (§ 6.2).
+  à sa vitesse sur les faces qu'il porte (`body_face_sensitivities`), et par le terme de rang faible (dt/dx²) J W J_bordᵀ ; la
+  force reste celle des morceaux du bord (§ 6.2). La place que les corps prennent à une maille pendant le pas, telle que la
+  projection la prévoit (parts des faces et source des recouvrements, linéaires en leurs vitesses), est bornée par la place de
+  la maille, qui en garde au moins la trace (`body_room_rate`) ; la même borne vaut dans le travail de pression et la place
+  prévue des mailles. Là où des pièces d'un mécanisme se recouvrent dans une maille presque couverte, la prévision linéaire
+  dépassait cette place jusqu'à 220 fois : la projection chassait un volume que la maille n'avait pas, jusqu'à 3e8 Pa (moteur
+  à air comprimé, AUDIT.md N2).
 - **Corps qui se recouvrent** (groupes de contact). Sur une face partagée, chaque corps prend sa part du mélange au prorata de la
   longueur de la face qu'il couvre seul, et la partie commune n'a pas de vitesse (`for_face_shares`). Avant, la face prenait la
   vitesse du seul corps qui couvrait le plus la plus couverte de ses deux mailles : là où deux pendules se croisaient, le mélange

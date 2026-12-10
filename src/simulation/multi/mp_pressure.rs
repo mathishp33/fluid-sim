@@ -7,13 +7,15 @@
 //! Équation : −∇·(dt/ρ_f ∇δp) + (κ_eff/dt) δp = (V−1)/dt − ∇·(Ũ − uⁿ),   Ũ = u* − dt/ρ_f ∇p_k,
 //! uⁿ⁺¹ = Ũ − dt/ρ_f ∇δp. Le terme acoustique κ/dt est implicite : le pas de temps n'est PAS limité par c ≈ 1480 m/s.
 //! Matrice SPD résolue par gradients conjugués préconditionnés par un V-cycle multigrille (`mp_mg`, défaut) ou par Cholesky incomplet
-//! IC(0) (`multigrid = false`, séquentiel, ~10× plus d'itérations).
+//! IC(0) (`multigrid = false`, séquentiel, ~10× plus d'itérations). Corps libres : la jacobienne exacte du système couplé ajoute le
+//! terme de rang faible non symétrique (dt/dx²) F W Jᵀ (`BodyLowRank`), résolu par GMRES préconditionné à droite par le même
+//! V-cycle ou IC(0) (`gmres`, AUDIT.md N1).
 //! Lits perméables (mp_percolation.rs) : p y est la pression du fluide des pores, le mélange est poussé par p + σ' ; la pression de
 //! contact σ' (squelette des grains incompressible) est résolue après la première itération de Newton (`solve_skeleton`), les
 //! itérations suivantes rétablissant le volume (blocs de Gauss–Seidel p / σ'), et une première fois avant le frottement, sur la vitesse
 //! prédite (`presolve_contact_stress`).
 
-use super::mp_bodies::{BodyCoupling, BodyLowRank};
+use super::mp_bodies::{BodyCoupling, BodyLowRank, LowRankBlock};
 use super::mp_par::{for_ranges, for_rows, map_ranges, MIN_HEAVY, MIN_LIGHT};
 use super::multiphase::{Bc, MultiphaseSim, SyncPtr};
 use super::phases::MAX_PHASES;
@@ -43,6 +45,129 @@ struct Stencil {
 
 /// itérations de Newton de la projection, au plus (CPU ; le GPU refait le pas avec ce budget quand le sien n'a pas suffi)
 pub(crate) const NEWTON_MAX: usize = 4;
+
+thread_local! {
+    /// DIAGNOSTIC : (‖b‖, max |p_{k+1} − p_k|, max |δp| de la résolution) de chaque itération de Newton de la dernière projection
+    /// sur ce fil (AUDIT.md N1, N2)
+    pub(crate) static NEWTON_TRACE: std::cell::RefCell<Vec<[f64; 3]>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// DIAGNOSTIC : plafond d'itérations de Newton (0 : NEWTON_MAX), pour mesurer un Newton mené à convergence
+    pub(crate) static NEWTON_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// DIAGNOSTIC (AUDIT.md N1) : corps libres couplés par le terme symétrique (dt/dx²) F W Fᵀ, le Newton approché d'avant la
+    /// jacobienne exacte
+    pub(crate) static BODY_NEWTON_SYMMETRIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// DIAGNOSTIC (AUDIT.md N2) : mises à jour polytropiques de `gas_newton_update` bornées par leur plafond (tous fils confondus)
+pub(crate) static GAS_CAP_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Opérateur et préconditionneur d'une résolution de Krylov (`gmres`)
+trait KrylovOp {
+    /// y = T x
+    fn apply(&mut self, x: &[f64], y: &mut [f64]);
+    /// z ≈ T⁻¹ r, linéaire en r
+    fn precondition(&mut self, r: &[f64], z: &mut [f64]);
+}
+
+/// directions de GMRES avant redémarrage (la projection en prend d'ordinaire 10 à 30)
+const GMRES_RESTART: usize = 60;
+
+/// y += a x (parallèle)
+fn axpy(y: &mut [f64], a: f64, x: &[f64]) {
+    let yp = SyncPtr(y.as_mut_ptr());
+    for_ranges(x.len(), MIN_LIGHT, |lo, hi| {
+        for c in lo..hi {
+            // SAFETY : chaque c dans une seule tranche
+            unsafe { *yp.at(c) += a * x[c] }
+        }
+    });
+}
+
+/// GMRES redémarré, préconditionné À DROITE (Saad 2003, § 9.3.2 ; Gram–Schmidt modifié, rotations de Givens) : T x = b pour un
+/// opérateur non symétrique, jusqu'à ‖b − T x‖ ≤ tol. Préconditionné à droite, il minimise le résidu du système même, celui que
+/// suit le gradient conjugué : même critère d'arrêt. Le préconditionneur étant linéaire, la correction d'un cycle est M⁻¹ (V y),
+/// une application de plus, plutôt que de garder les directions préconditionnées (moitié moins de mémoire). Un terme de rang k
+/// ajouté à un opérateur que le préconditionneur traite bien coûte au plus k itérations de plus (polynôme minimal), quand la
+/// formule de Woodbury coûterait k résolutions. Retourne le nombre d'itérations.
+fn gmres(op: &mut impl KrylovOp, b: &[f64], x: &mut [f64], tol: f64, max_iter: usize) -> usize {
+    use super::mp_par::{dot, fill};
+    let n = b.len();
+    let (mut w, mut z) = (vec![0.0; n], vec![0.0; n]);
+    let mut it = 0;
+    loop {
+        op.apply(x, &mut w);
+        let mut v0 = vec![0.0; n];
+        fill(&mut v0, MIN_LIGHT, |c| b[c] - w[c]);
+        let beta = dot(&v0, &v0).sqrt();
+        if beta <= tol || it >= max_iter || !beta.is_finite() {
+            return it;
+        }
+        let inv = 1.0 / beta;
+        v0.iter_mut().for_each(|v| *v *= inv);
+        let mut basis = vec![v0];
+        // colonnes de la matrice de Hessenberg, triangularisées au fur et à mesure ; second membre réduit g
+        let mut h: Vec<Vec<f64>> = Vec::with_capacity(GMRES_RESTART);
+        let (mut cs, mut sn): (Vec<f64>, Vec<f64>) = (Vec::with_capacity(GMRES_RESTART), Vec::with_capacity(GMRES_RESTART));
+        let mut g = vec![beta];
+        let mut converged = false;
+        for k in 0..GMRES_RESTART {
+            op.precondition(&basis[k], &mut z);
+            op.apply(&z, &mut w);
+            let wn = dot(&w, &w).sqrt();
+            let mut col = vec![0.0; k + 2];
+            for (i, v) in basis.iter().enumerate() {
+                let hik = dot(&w, v);
+                col[i] = hik;
+                axpy(&mut w, -hik, v);
+            }
+            let hn = dot(&w, &w).sqrt();
+            col[k + 1] = hn;
+            for i in 0..k {
+                let t = cs[i] * col[i] + sn[i] * col[i + 1];
+                col[i + 1] = -sn[i] * col[i] + cs[i] * col[i + 1];
+                col[i] = t;
+            }
+            let den = col[k].hypot(col[k + 1]);
+            let (c, s) = if den > 0.0 { (col[k] / den, col[k + 1] / den) } else { (1.0, 0.0) };
+            col[k] = den;
+            col[k + 1] = 0.0;
+            cs.push(c);
+            sn.push(s);
+            g.push(-s * g[k]);
+            g[k] *= c;
+            h.push(col);
+            it += 1;
+            let res = g[k + 1].abs();
+            converged = res <= tol;
+            // (fin de cycle aussi si l'espace de Krylov est invariant : la solution y est exacte, le résidu vrai le confirme)
+            if converged || it >= max_iter || !res.is_finite() || hn <= 1e-14 * wn {
+                break;
+            }
+            let mut v = vec![0.0; n];
+            let inv = 1.0 / hn;
+            fill(&mut v, MIN_LIGHT, |c| w[c] * inv);
+            basis.push(v);
+        }
+        // H y = g (triangulaire supérieure), puis x += M⁻¹ (V y)
+        let k = h.len();
+        let mut y = vec![0.0; k];
+        for i in (0..k).rev() {
+            let mut s = g[i];
+            for j in i + 1..k {
+                s -= h[j][i] * y[j];
+            }
+            y[i] = if h[i][i] != 0.0 { s / h[i][i] } else { 0.0 };
+        }
+        let mut u = vec![0.0; n];
+        for (j, v) in basis.iter().enumerate().take(k) {
+            axpy(&mut u, y[j], v);
+        }
+        op.precondition(&u, &mut z);
+        axpy(x, 1.0, &z);
+        if converged || it >= max_iter {
+            return it;
+        }
+    }
+}
 
 impl MultiphaseSim {
     /// Volume V et κ_eff d'une cellule à la pression p, le groupe g étant à la température t[g], avec le couplage thermique `chi`
@@ -144,6 +269,9 @@ impl MultiphaseSim {
         // au plus 4 fois la tangente à la compression : le reste du système (vitesses des faces voisines) est linéarisé autour de p_k
         let d = pk * ((vg / vgt).powf(n) - 1.0);
         if dp > 0.0 {
+            if d > 4.0 * dp {
+                GAS_CAP_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             d.min(4.0 * dp)
         } else {
             d
@@ -383,7 +511,8 @@ impl MultiphaseSim {
     /// Gradient conjugué préconditionné par multigrille (vecteurs et opérateur parallèles). `mask` : lignes actives (les autres sont
     /// des lignes identité) ; défaut : cellules ni solides, ni épinglées, ni couvertes par un corps (`body_trace`) sans couplage.
     /// `extra` : terme des corps libres ajouté à l'opérateur (le préconditionneur l'ignore : de rang 3 par corps, il coûte au plus
-    /// quelques itérations). `cache` : hiérarchie d'un appel précédent, gardée si seule la diagonale a changé (AUDIT.md C2 : la
+    /// quelques itérations) ; non symétrique, GMRES avec le même préconditionneur (`gmres`). `cache` : hiérarchie d'un appel
+    /// précédent, gardée si seule la diagonale a changé (AUDIT.md C2 : la
     /// construction, ~1 V-cycle, pesait ~15 % d'une résolution de ~5 itérations), reconstruite sinon.
     #[allow(clippy::too_many_arguments)]
     fn pcg_mg(
@@ -415,6 +544,23 @@ impl MultiphaseSim {
             *slot = Some(Multigrid::new(Level { nx: self.nx, ny: self.ny, diag: st.diag.clone(), ae: st.ae.clone(), an: st.an.clone(), active }));
         }
         let mg = slot.as_mut().unwrap();
+        if let Some(l) = extra.filter(|l| !l.symmetric()) {
+            struct Op<'a> {
+                mg: &'a mut Multigrid,
+                l: &'a BodyLowRank,
+            }
+            impl KrylovOp for Op<'_> {
+                fn apply(&mut self, x: &[f64], y: &mut [f64]) {
+                    self.mg.levels[0].apply(x, y);
+                    self.l.apply_add(x, y);
+                }
+                fn precondition(&mut self, r: &[f64], z: &mut [f64]) {
+                    self.mg.precondition(r, z);
+                }
+            }
+            let tol = (self.pressure_tol * dot(b, b).sqrt().max(1e-300)).max(abs_tol);
+            return gmres(&mut Op { mg, l }, b, x, tol, self.pressure_max_iter);
+        }
         let mut r = vec![0.0; n];
         let mut ax = vec![0.0; n];
         mg.levels[0].apply(x, &mut ax);
@@ -534,6 +680,24 @@ impl MultiphaseSim {
                 l.apply_add(x, out);
             }
         };
+        if extra.is_some_and(|l| !l.symmetric()) {
+            struct Op<A, P> {
+                a: A,
+                p: P,
+            }
+            impl<A: FnMut(&[f64], &mut [f64]), P: FnMut(&[f64], &mut [f64])> KrylovOp for Op<A, P> {
+                fn apply(&mut self, x: &[f64], y: &mut [f64]) {
+                    (self.a)(x, y)
+                }
+                fn precondition(&mut self, r: &[f64], z: &mut [f64]) {
+                    (self.p)(r, z)
+                }
+            }
+            let mut scratch = vec![0.0; n];
+            let tol = (self.pressure_tol * b.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-300)).max(abs_tol);
+            let mut op = Op { a: |x: &[f64], y: &mut [f64]| apply(x, y), p: |r: &[f64], z: &mut [f64]| precond(r, z, &mut scratch) };
+            return gmres(&mut op, b, x, tol, self.pressure_max_iter);
+        }
         let mut r = vec![0.0; n];
         let mut ax = vec![0.0; n];
         apply(x, &mut ax);
@@ -760,7 +924,8 @@ impl MultiphaseSim {
         let mut skel_pending = skel.iter().any(|&s| s);
         let total = |pk: &[f64], sig: &[f64]| -> Vec<f64> { pk.iter().zip(sig).map(|(a, b)| a + b).collect() };
         // corps rigides (mp_bodies.rs) : force du fluide sur chacun ; corps libres résolus avec la pression (terme de rang faible
-        // (dt/dx²) F W Fᵀ dans la matrice, volume qu'ils apportent aux mailles à leur vitesse de fin de pas dans le second membre)
+        // (dt/dx²) F W Jᵀ dans la matrice, la jacobienne exacte ; volume qu'ils apportent aux mailles à leur vitesse de fin de pas
+        // dans le second membre)
         if self.has_bodies() && self.body_owner.len() != n {
             self.update_body_fractions();
         }
@@ -780,15 +945,20 @@ impl MultiphaseSim {
         }).collect();
         let dx2 = self.dx * self.dx;
         let act: Vec<bool> = (0..n).map(|m| !self.is_solid(m) && !self.pinned(m) && !self.body_trace(m)).collect();
+        // jacobienne du volume que chaque corps libre apporte, F (V(p) − V_ref)/dx², V(p) = v0 − dt W Jᵀ p : (dt/dx²) F W Jᵀ, sur
+        // les mailles actives (δp = 0 ailleurs). Le terme symétrique F W Fᵀ, pris avant pour elle, laissait Newton linéaire
+        // (facteur 0.06 à 0.15 par itération), au plafond de ses itérations (AUDIT.md N1)
+        let symmetric = BODY_NEWTON_SYMMETRIC.with(|c| c.get());
         let lowrank = if couplings.iter().any(|c| c.free) {
             Some(BodyLowRank {
                 blocks: couplings
                     .iter()
                     .filter(|c| c.free)
                     .map(|c| {
-                        let cells: Vec<(usize, [f64; 3])> = c.faces.iter().filter(|(m, _)| act[*m]).cloned().collect();
+                        let left: Vec<(usize, [f64; 3])> = c.faces.iter().filter(|(m, _)| act[*m]).cloned().collect();
+                        let right = if symmetric { left.clone() } else { c.cells.iter().filter(|(m, _)| act[*m]).cloned().collect() };
                         let s: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|q| dt / dx2 * c.w[r][q]));
-                        (cells, s)
+                        LowRankBlock { left, right, s }
                     })
                     .collect(),
             })
@@ -798,7 +968,12 @@ impl MultiphaseSim {
         // ‖b‖ de la première résolution (Newton inexact, ci-dessous) ; hiérarchie multigrille gardée d'une itération à l'autre
         let mut first_bn: Option<f64> = None;
         let mut mg_cache = None;
-        for _newton in 0..NEWTON_MAX {
+        NEWTON_TRACE.with(|t| t.borrow_mut().clear());
+        let cap = match NEWTON_CAP.with(|c| c.get()) {
+            0 => NEWTON_MAX,
+            k => k,
+        };
+        for _newton in 0..cap {
             newton += 1;
             let mut vol = vec![1.0; n];
             {
@@ -843,11 +1018,9 @@ impl MultiphaseSim {
                         continue;
                     }
                     let mut d_new = self.divergence_of(&ut, &vt, i, j);
-                    if let Some((eu, ev)) = &extra {
-                        d_new += self.divergence_of(eu, ev, i, j);
-                    }
-                    if let Some(o) = &overlap {
-                        d_new -= o[c] / dx2;
+                    // (place que les corps rendront au fluide, bornée par celle de la maille, `body_room_rate`)
+                    if extra.is_some() || overlap.is_some() {
+                        d_new += self.body_room_rate(c, dt, extra.as_ref(), overlap.as_deref());
                     }
                     let mut d_old = self.divergence_of(un, vn, i, j);
                     if let Some((qu, qv)) = &qt {
@@ -892,13 +1065,13 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
             let abs_tol = first_bn.map_or(0.0, |b1| self.pressure_tol * b1);
             first_bn.get_or_insert(bn);
             total_it += self.pcg(&st, &b, &mut dp, lowrank.as_ref(), abs_tol, &mut mg_cache);
-            let dmax = {
+            let (dmax, raw) = {
                 let (pkp, clp) = (SyncPtr(pk.as_mut_ptr()), SyncPtr(clamped.as_mut_ptr()));
                 let (tkv, kap, dpr, fl, ps) = (&tkv, &kappa, &dp, &floor, &p_start);
                 let this = &*self;
                 map_ranges(n, MIN_HEAVY, |lo, hi| {
                     let mut tc = [0.0f64; MAX_PHASES];
-                    let mut dmax = 0.0f64;
+                    let (mut dmax, mut raw) = (0.0f64, 0.0f64);
                     for c in lo..hi {
                         if !this.is_solid(c) && !this.pinned(c) && !this.body_trace(c) {
                             // très grands écarts (> 50 % de p) dans une cellule contenant du gaz : mise à jour polytropique (voir
@@ -923,13 +1096,14 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
                                 }
                                 *pkp.at(c) = pn;
                                 dmax = dmax.max((pn - p_old).abs());
+                                raw = raw.max(dpr[c].abs());
                             }
                         }
                     }
-                    dmax
+                    (dmax, raw)
                 })
                 .into_iter()
-                .fold(0.0f64, f64::max)
+                .fold((0.0f64, 0.0f64), |(a, b), (c, d)| (a.max(c), b.max(d)))
             };
             // squelette des lits perméables (une fois par pas, après la première itération) : σ' rend ∇·u nul dans le lit, relâchée à
             // 0 où elle deviendrait négative (le lit se décolle) ; les itérations suivantes rétablissent le volume des cellules
@@ -947,6 +1121,7 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
                     }
                 }
             }
+            NEWTON_TRACE.with(|t| t.borrow_mut().push([bn, dmax, raw]));
             if dmax < 1e-3 && !sig_moved {
                 break;
             }

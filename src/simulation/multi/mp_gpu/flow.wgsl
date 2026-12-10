@@ -1541,6 +1541,9 @@ fn link(a: u32, b: u32, fixed: bool) -> u32 {
     if (pinned(a) || pinned(b)) { return 2u; }
     return 1u;
 }
+// matrice de la correction de pression sous forme différence (mg.wgsl, AUDIT.md N4) : sd = part propre s de la diagonale (κ/dt,
+// couplages de Dirichlet : voisine épinglée ou solide d'une face poreuse, bord ouvert), sae / san = couplages vers les voisines
+// actives (écrits par la maille de l'ouest et du sud de chaque face) ; diagonale d = s + Σ a
 @compute @workgroup_size(64)
 fn k_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
@@ -1552,30 +1555,35 @@ fn k_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = c % P.nx; let j = c / P.nx;
     let dx2 = P.dx * P.dx;
     let dt = dtv();
-    var d = S[O_kappa + c] / dt;
+    var s = S[O_kappa + c] / dt;
     // percolation : conductance de Darcy C/dx² ajoutée au couplage (y compris des faces fermées au mélange : grilles)
     let pc = perc_on();
     if (i + 1u < P.nx) {
         let k = link(c, c + 1u, S[O_pfu_on + uidx(i + 1u, j)] > 0.5);
         let td = select(0.0, S[O_dcu + uidx(i + 1u, j)] / dx2, pc);
-        if (k > 0u) { let t = dt / (frho_x(i + 1u, j) * dx2) + td; if (k == 1u) { S[O_sae + c] = t; } d += t; }
-        else if (td > 0.0) { S[O_sae + c] = td; d += td; }
-    } else if (P.bc_r == 1u) { d += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+        let t = dt / (frho_x(i + 1u, j) * dx2) + td;
+        if (k == 1u) { S[O_sae + c] = t; } else if (k == 2u) { s += t; } else if (td > 0.0) { S[O_sae + c] = td; }
+    } else if (P.bc_r == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+    // (ouest et sud : le couplage est écrit par la voisine, sauf si elle est épinglée ou solide)
     if (i > 0u) {
-        if (link(c - 1u, c, S[O_pfu_on + uidx(i, j)] > 0.5) > 0u) { d += dt / (frho_x(i, j) * dx2); }
-        d += select(0.0, S[O_dcu + uidx(i, j)] / dx2, pc);
-    } else if (P.bc_l == 1u) { d += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+        let k = link(c - 1u, c, S[O_pfu_on + uidx(i, j)] > 0.5);
+        let td = select(0.0, S[O_dcu + uidx(i, j)] / dx2, pc);
+        if (k == 2u) { s += dt / (frho_x(i, j) * dx2) + td; }
+        else if (k == 0u && (is_solid(c - 1u) || pinned(c - 1u))) { s += td; }
+    } else if (P.bc_l == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
     if (j + 1u < P.ny) {
         let k = link(c, c + P.nx, S[O_pfv_on + vidx(i, j + 1u)] > 0.5);
         let td = select(0.0, S[O_dcv + vidx(i, j + 1u)] / dx2, pc);
-        if (k > 0u) { let t = dt / (frho_y(i, j + 1u) * dx2) + td; if (k == 1u) { S[O_san + c] = t; } d += t; }
-        else if (td > 0.0) { S[O_san + c] = td; d += td; }
-    } else if (P.bc_t == 1u) { d += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+        let t = dt / (frho_y(i, j + 1u) * dx2) + td;
+        if (k == 1u) { S[O_san + c] = t; } else if (k == 2u) { s += t; } else if (td > 0.0) { S[O_san + c] = td; }
+    } else if (P.bc_t == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
     if (j > 0u) {
-        if (link(c - P.nx, c, S[O_pfv_on + vidx(i, j)] > 0.5) > 0u) { d += dt / (frho_y(i, j) * dx2); }
-        d += select(0.0, S[O_dcv + vidx(i, j)] / dx2, pc);
-    } else if (P.bc_b == 1u) { d += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
-    S[O_sd + c] = d;
+        let k = link(c - P.nx, c, S[O_pfv_on + vidx(i, j)] > 0.5);
+        let td = select(0.0, S[O_dcv + vidx(i, j)] / dx2, pc);
+        if (k == 2u) { s += dt / (frho_y(i, j) * dx2) + td; }
+        else if (k == 0u && (is_solid(c - P.nx) || pinned(c - P.nx))) { s += td; }
+    } else if (P.bc_b == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+    S[O_sd + c] = s;
 }
 // mise à jour de Newton d'une cellule contenant du gaz quand |δp| > 50 % de p : loi polytropique tangente au même κ
 // (miroir de MultiphaseSim::gas_newton_update ; pr = pression relative)

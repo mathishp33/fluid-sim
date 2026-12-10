@@ -1810,9 +1810,9 @@ fn gpu_closed_water_box_trace() {
     let eau = r.add_phase(Phase::water());
     let mut s = MultiphaseSim::new(6, 60, 1e-3, r, eau);
     s.surface_tension = false;
-    // MP_DTMAX : pas maximal (s). La forme diagonale f32 de la pression peut devenir indéfinie dans une région fermée toute liquide
-    // au-delà de c dt/dx ≈ 1000 (borne du pire cas, AUDIT.md N4 : ici dt ≤ 0.69 ms). Mesuré : le pas par défaut, 1.26 ms, diverge ;
-    // 1 ms et moins tiennent
+    // MP_DTMAX : pas maximal (s). Sous forme diagonale, l'opérateur de pression f32 pouvait devenir indéfini dans une région fermée
+    // toute liquide au-delà de c dt/dx ≈ 1000 (AUDIT.md N4) : le pas par défaut, 1.26 ms, divergeait. Sous forme différence, il
+    // tient et monte à 5 ms
     if let Some(d) = std::env::var("MP_DTMAX").ok().and_then(|v| v.parse::<f64>().ok()) {
         s.dt_max = d;
     }
@@ -1829,6 +1829,34 @@ fn gpu_closed_water_box_trace() {
             eprintln!("pas {k} t {:.4} dt {:.2e} essais {} m {:.6e} pmax {:.0} umax {:.2e} {:?}", s.time, g.last.dt, g.last.retries, s.total_mass(0), pmax, s.max_speed(), g.last);
         }
     }
+}
+
+/// Boîte fermée pleine d'eau, sans gaz, au pas par défaut (AUDIT.md N4). Sous forme diagonale, d x_c − Σ a x_nb, l'opérateur de
+/// pression en f32 perdait la part κ/dt de sa diagonale dans l'arrondi et devenait indéfini au-delà de c dt/dx ≈ 1000 : en une
+/// dizaine de pas de 1.26 ms, p à 3e7 Pa et masse +1.4 %. Sous forme différence, s x_c + Σ a (x_c − x_nb), l'eau reste au repos
+/// à des pas de 5 ms (c dt/dx ≈ 7500).
+#[test]
+fn gpu_keeps_a_closed_box_of_water_at_rest_at_large_steps() {
+    use super::phases::{Phase, Registry};
+    let mut r = Registry::new();
+    let eau = r.add_phase(Phase::water());
+    let mut s = MultiphaseSim::new(6, 60, 1e-3, r, eau);
+    s.surface_tension = false;
+    s.paint_mixture(move |_, _| Some(vec![1.0]));
+    s.finalize_init(|_, _| 293.15);
+    let (m0, p0) = (s.total_mass(0), s.p.iter().fold(0f64, |a, &b| a.max(b)));
+    let Some(mut g) = gpu_or_skip(&s) else { return };
+    for _ in 0..100 {
+        g.step(&mut s);
+    }
+    g.download(&mut s);
+    let pmax = s.p.iter().fold(0f64, |a, &b| a.max(b));
+    assert!(!s.diverged);
+    // (des pas bien au-delà de l'ancienne limite d'environ 1 ms)
+    assert!(s.time > 0.2, "{} s en 100 pas", s.time);
+    assert!((s.total_mass(0) / m0 - 1.0).abs() < 1e-5, "masse {} → {}", m0, s.total_mass(0));
+    assert!((pmax - p0).abs() < 500.0, "p max {p0} → {pmax}");
+    assert!(s.max_speed() < 1e-5, "|u| max {}", s.max_speed());
 }
 
 /// diagnostic : braséro sur le GPU, pas par pas jusqu'à la divergence (retours arrière, T, p, cellules invalides)

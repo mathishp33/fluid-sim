@@ -57,11 +57,6 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Formes convexes seulement** ; un corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
 
 ### GPU (f32)
-- **Boîte FERMÉE entièrement remplie de liquide, sans gaz** : diverge en ~10 pas au pas par défaut (Newton au plafond, p jusqu'à
-  4e12 Pa, masse d'eau +28 %), tient à dt ≤ 1 ms (eau, dx = 1 mm). Cause : l'opérateur de pression en f32, sous forme diagonale,
-  peut devenir indéfini dans une région fermée toute liquide au-delà de c dt/dx ≈ 1 000 (borne du pire cas ; divergence mesurée
-  entre 1 480 et 1 870, AUDIT.md N4). Le CPU f64 tient, la moindre poche de gaz suffit (`gpu_closed_water_box_trace`, pas
-  maximal `MP_DTMAX`). Remède s'il le faut : forme différence de l'opérateur et gradient conjugué flexible.
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.
 - **Corps rigides** : pas encore sur le GPU (les scènes avec corps se calculent sur le CPU).
 - **Garde-fous numériques** (planchers, écrêtages, chimie tronquée, pas refaits par cause) : comptés sur le CPU seulement ; le
@@ -70,22 +65,36 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 ### Numérique
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
   l'air.
-- **Corps libres : Newton linéaire** (AUDIT.md N1) : la force du fluide sur un corps (morceaux de son bord) et le volume qu'il
-  déplace (faces) ne sont pas discrétisés par le même opérateur ; la jacobienne du système couplé est fausse, et Newton atteint
-  souvent son plafond de 4 itérations (clapet : 255 pas sur 303 ; flotteurs : tous). Résidu final jusqu'à 3.7e-5 (2e-12 sans
-  corps), repris au pas suivant par la correction de fermeture.
-- **Poche de gaz écrasée par un piston** (AUDIT.md N2) : l'incrément de Newton bute sur son plafond (4×), la pression monte
-  jusqu'à 5.5e7 Pa et le pas tombe à 2.4e-7 s ; le filet tient, le calcul ralentit.
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
   dans un Poiseuille qui sort).
 - **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma de transport ;
   à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
   canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
 - **Angle de contact** : 90° seulement, aux parois de la courbure ; pas de tension liquide–liquide.
-- **Suite de tests** : environ 17 min en release sur la machine de développement libre (`--skip simulation::mono` ; 314 essais
+- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 322 essais
   le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Audit : constats N1, N2 et N4 (2026-12-10)
+- **Corps libres : Newton linéaire**, souvent au plafond de 4 itérations (clapet flottant : 100 projections sur 109 ;
+  flotteurs : toutes), résidu final jusqu'à 1e-3 du premier → la force du fluide sur un corps (morceaux de son bord, J) et le
+  volume qu'il déplace (faces, F) ne sont pas discrétisés par le même opérateur : le système couplé prenait F W Fᵀ pour la
+  jacobienne F W Jᵀ → jacobienne exacte, non symétrique, résolue par GMRES préconditionné à droite par le même V-cycle :
+  2 itérations de Newton par projection, 2.1 à 2.8 fois moins d'itérations internes, résidu final au plus 5e-9 (clapet) et
+  2.4e-8 (flotteurs) du premier (AUDIT.md N1).
+- **Poche de gaz pincée entre les pièces d'un mécanisme** (moteur à air comprimé : p jusqu'à 3e8 Pa, 30 pas refaits pour un état
+  invalide en 1 s, dt de 2.3e-7 s) → la place que la projection prévoyait de voir prendre aux corps, linéaire en leurs vitesses,
+  dépassait celle des mailles presque couvertes où des pièces se recouvrent dans des plans différents (jusqu'à 220 fois) → bornée
+  par la place de la maille (`body_room_rate`) dans la projection, le travail de pression et la place prévue ; le fluide en trop
+  d'une maille presque fermée est pris à la plus basse des deux pressions : aucun pas refait pour un état invalide, p max
+  4.3e5 Pa, dt min 1.1e-5 s (AUDIT.md N2).
+- **GPU : une boîte fermée pleine de liquide, sans gaz, divergeait** au pas par défaut (p jusqu'à 4e12 Pa, masse d'eau +28 %) →
+  opérateur de pression f32 sous forme diagonale, d x_c − Σ a x_nb : l'arrondi de d = s + Σ a perdait s = κ/dt, et l'opérateur
+  devenait indéfini au-delà de c dt/dx ≈ 1 000 → forme différence s x_c + Σ a (x_c − x_nb) et gradient conjugué flexible
+  (Notay 2000) : la même boîte tient à 5 ms, avec moitié moins d'itérations à 1 ms (AUDIT.md N4).
+- Essais : `newton_converges_in_two_iterations_with_free_bodies`,
+  `a_gas_pocket_pinched_between_engine_parts_keeps_a_sane_pressure`, `gpu_keeps_a_closed_box_of_water_at_rest_at_large_steps`.
 
 ### Émetteurs : des sources qui ajoutent du fluide (2026-12-10)
 - **Un émetteur sans vitesse remplaçait le fluide au lieu d'en ajouter** : maille épinglée à faces libres, réservoir à deux sens à
