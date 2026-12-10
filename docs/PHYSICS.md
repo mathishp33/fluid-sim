@@ -307,6 +307,10 @@ Toutes les cellules spéciales (`mp_cells.rs`, § 9) reposent sur l'un de deux m
     des masses égales, pas des volumes égaux. L'hydrogène qui sortait d'une réserve emportait 14.5 fois plus de moles que l'air
     qui y entrait, et cet air était détruit à la remise à zéro : une boîte fermée montait au-dessus de la pression de sa réserve.
     Une source n'alimente que par l'écoulement ; un évent, à faces libres, diffuse.
+  - Les faces d'une réserve sont advectées, celles d'un évent non (comme un bord ouvert). Le fluide de la réserve entre au repos,
+    à sa température : une boîte rigide emplie reçoit l'enthalpie d'arrêt de la réserve à 0.1 % près. Sans advection, il sortait
+    avec ½ w² en plus (GPU jusqu'au 2026-12-10 : +8.6 % d'énergie) ; à la température statique, l'énergie cinétique que l'advection
+    dissipe sans la rendre en chaleur manquait (−3.5 % à 3 bar).
 - **Forces de volume** (accélérateurs, éponges, ventilateurs) et **sources de chaleur** (solides chauffants, chauffe-fluides).
 - **Pourquoi.** Un nouvel élément réutilise un mécanisme que la projection, le transport, les bilans et le GPU connaissent déjà ; il
   ne reste qu'à décrire ce qu'il impose.

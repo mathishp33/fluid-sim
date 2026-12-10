@@ -4507,6 +4507,55 @@ fn a_gas_reserve_does_not_leak_by_diffusion_into_a_closed_box() {
     }
 }
 
+/// Boîte fermée de 40 × 40 cm, sans pesanteur, d'air à 1 atm et 20 °C, emplie par une réserve d'air à 20 °C et `p_res` posée en
+/// son centre : relevés (t, masse d'air, énergie interne, énergie cinétique) toutes les 0.5 ms, et h₀ = h(20 °C) de l'air.
+fn box_filled_by_a_reserve(p_res: &str, t_end: f64, gpu: bool) -> (Vec<(f64, f64, f64, f64)>, f64) {
+    let text = format!(
+        "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 0
+bord haut mur
+émetteur rect (0.195, 0.195) (0.205, 0.205) \"air\" à 20 °C à {p_res}
+mesurer toutes les 0.5 ms : stats, masse \"air\" comme \"m air\"
+simuler {t_end} s
+"
+    );
+    let mut r = Runner::new(proto(&text), Path::new("."), None, Some(gpu)).unwrap();
+    assert_eq!(r.gpu.is_some(), gpu, "{}", r.log.join("\n"));
+    run_to_end(&mut r);
+    let air = r.sim.reg.phases.iter().position(|p| p.name == "air").unwrap();
+    let h0 = r.sim.reg.phases[air].h_mass(293.15);
+    let (cm, cu, ck) = (column(&r, "m air (kg/m)"), column(&r, "énergie interne (J/m)"), column(&r, "énergie cinétique (J/m)"));
+    (r.rows.iter().map(|row| (row[0], row[cm], row[cu], row[ck])).collect(), h0)
+}
+
+#[test]
+fn a_reserve_gives_a_closed_box_its_total_enthalpy() {
+    // Une boîte rigide et adiabatique emplie depuis une réserve (p0, T0) reçoit l'enthalpie d'arrêt h₀(T0) par kilogramme entré :
+    // U_f + K_f = U_i + h₀ Δm. Le fluide de la réserve y est au repos (ses faces sont advectées : il entre dans le domaine sans
+    // quantité de mouvement), à T0, et l'énergie cinétique du jet naît dans le domaine du travail de la pression. Le GPU
+    // n'advectait pas ces faces (comme celles d'un évent) : le fluide sortait avec ½ w² en plus de h₀, +25.6 kJ/kg à 1.5 bar
+    // (8.6 % de l'énergie apportée, boîte 7 K trop chaude). Essayé le 2026-12-10 et écarté (BUGFIXES.md) : faces non advectées et
+    // température statique T0 − w²/(2 cp) — juste en principe, mais l'advection dissipe une partie de l'énergie cinétique du jet sans
+    // la rendre en chaleur : −1.2 kJ/kg à 1.5 bar, −10.4 kJ/kg à 3 bar.
+    let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+    let gpu = super::mp_gpu_tests::gpu_or_skip(&probe).is_some();
+    let mut bad = vec![];
+    for (p_res, on_gpu) in [("1.5 bar", false), ("3 bar", false), ("1.5 bar", true), ("3 bar", true)] {
+        if on_gpu && !gpu {
+            continue;
+        }
+        let (rows, h0) = box_filled_by_a_reserve(p_res, 0.03, on_gpu);
+        let (m0, u0, k0) = (rows[0].1, rows[0].2, rows[0].3);
+        let &(_, m, u, k) = rows.last().unwrap();
+        let dm = m - m0;
+        let gap = ((u + k) - (u0 + k0)) / dm - h0;
+        eprintln!("{p_res} (GPU : {on_gpu}) : Δm {dm:.4e} kg/m, ΔE/Δm − h₀ = {gap:.1} J/kg (h₀ = {h0:.0}), K/Δm {:.1}", k / dm);
+        if !(dm > 0.05 && gap.abs() < 2e-3 * h0) {
+            bad.push(format!("{p_res} (GPU : {on_gpu}) : Δm {dm} kg/m, h₀ {gap:+.1} J/kg"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 #[test]
 fn a_fluid_filled_at_a_pressure_has_it_at_the_top_of_the_zone_and_its_weight_below() {
     let text = "départ scénario \"cuve vide\" grille 10 x 20 maille 1 cm

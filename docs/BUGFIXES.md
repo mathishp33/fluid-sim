@@ -63,6 +63,12 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
+- **Énergie cinétique dissipée par l'advection** : la dissipation numérique de l'advection de la quantité de mouvement (décentrée)
+  n'est pas rendue à l'énergie interne (seule la dissipation visqueuse l'est, AUDIT.md D4). Visible dans les jets rapides : un
+  évent qui emplit une boîte de 0.6 bar à 1 atm la laisse ~3 K sous l'état adiabatique ; c'est ce qui empêche d'injecter le
+  fluide d'une réserve à sa température statique (§ 2, « Réserves : énergie du fluide sorti »).
+- **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
+  s'emplit 10 % moins vite, sans changer l'état final.
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
   l'air.
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
@@ -71,10 +77,23 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
   canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
 - **Angle de contact** : 90° seulement, aux parois de la courbure ; pas de tension liquide–liquide.
-- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 323 essais
+- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 324 essais
   le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Réserves : énergie du fluide sorti sur le GPU (2026-12-10)
+- **GPU : une réserve apportait 8.6 % d'énergie de trop** (boîte rigide de 40 × 40 cm emplie d'air par une réserve à 1.5 bar :
+  +25.6 kJ/kg au-delà de l'enthalpie d'arrêt h₀, boîte 7 K trop chaude, jet à 296 m/s) → le GPU traitait les faces d'une réserve
+  comme celles d'un évent, sans advection de la quantité de mouvement : son fluide, à T0, sortait avec ½ w² en plus de h₀ → faces
+  advectées comme sur le CPU (k_mom, `is_vent`) : le fluide de la réserve entre au repos, le jet naît du travail de la pression ;
+  +374 J/kg (0.13 %) à 1.5 bar, +215 J/kg à 3 bar, comme le CPU (+194 et −122).
+- Écartés, mesurés sur le CPU : faces non advectées et fluide sorti à sa température statique T0 − w²/(2 cp) (juste en principe,
+  e(T_s) + p_s/ρ_s + ½ w² = h₀) : −1.2 kJ/kg à 1.5 bar, mais −10.4 kJ/kg à 3 bar (et +7 % de pression au-delà de la réserve), et
+  un évent qui emplit une boîte de 0.6 bar à 1 atm la laisse 11 K trop froide au lieu de 3 K : l'advection dissipe une partie de
+  l'énergie cinétique des jets rapides sans la rendre en chaleur (défaut connu, § 1) ; faces advectées et réserve à sa pression
+  d'arrêt p0 : jet supersonique (479 m/s à 3 bar), boîte à 1.62 bar pour une réserve à 1.5.
+- Essai : `a_reserve_gives_a_closed_box_its_total_enthalpy` (CPU et GPU, à 1.5 et 3 bar).
 
 ### Réserves : fuite par diffusion (2026-12-10)
 - **Une réserve de gaz faisait monter une boîte fermée au-dessus de sa pression** (collecteur fermé de

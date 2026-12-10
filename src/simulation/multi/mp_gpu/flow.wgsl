@@ -1294,8 +1294,10 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
         var out = S[O_U + f];
         if (i >= 1u && i < P.nx) {
             let a = cidx(i - 1u, j); let b = cidx(i, j);
-            // (face entre un évent et une maille qui n'en est pas un : pas d'advection, comme au bord ouvert ; miroir de keep_vent_faces)
-            if (!is_solid(a) && !is_solid(b) && abs(S[O_vent_on + a] - S[O_vent_on + b]) < 0.5) {
+            // (face entre un évent et une maille qui n'en est pas un : pas d'advection, comme au bord ouvert ; miroir de keep_vent_faces.
+            // Une réserve d'émetteur, vent_on = 2, est advectée comme sur le CPU : sans advection, son fluide sortait avec ½ w² en plus
+            // de l'enthalpie d'arrêt, et une boîte emplie à 1.5 bar recevait 8.6 % d'énergie de trop)
+            if (!is_solid(a) && !is_solid(b) && is_vent(a) == is_vent(b)) {
                 let ii = i32(i); let jj = i32(j);
                 let rho_old = 0.5 * (S[O_mtot_old + a] + S[O_mtot_old + b]);
                 let rho_new = 0.5 * (mnew(a) + mnew(b));
@@ -1324,7 +1326,7 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
         var out = S[O_V + f];
         if (j >= 1u && j < P.ny) {
             let a = cidx(i, j - 1u); let b = cidx(i, j);
-            if (!is_solid(a) && !is_solid(b) && abs(S[O_vent_on + a] - S[O_vent_on + b]) < 0.5) {
+            if (!is_solid(a) && !is_solid(b) && is_vent(a) == is_vent(b)) {
                 let ii = i32(i); let jj = i32(j);
                 let rho_old = 0.5 * (S[O_mtot_old + a] + S[O_mtot_old + b]);
                 let rho_new = 0.5 * (mnew(a) + mnew(b));
