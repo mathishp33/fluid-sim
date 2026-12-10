@@ -83,11 +83,26 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma de transport ;
   à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
   canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
+- **Bords périodiques** : absents. Les bords sont écrits en dur dans une quinzaine de modules du CPU (advection PLIC, MUSCL et
+  quantité de mouvement, projection, multigrille, frottement, forces, espèces, thermique, cellules, percolation, grains) et dans
+  les noyaux du GPU, sans couche fantôme : un bord périodique demande une fonction de voisinage partagée par tous.
 - **Angle de contact** : 90° seulement, aux parois de la courbure ; pas de tension liquide–liquide.
 - **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 324 essais
   le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Bords ouverts : sortie convective essayée et écartée (2026-12-10)
+- **Essai** : sortie convective sur la pression, ∂δp/∂t + w (δp − δp_c)/(dx/2) = −δp/τ (Orlanski 1976, rappel vers l'ambiant comme
+  Rudy et Strikwerda 1980), implicite, τ = temps de passage ; la pression du bord reste imposée, le bilan de masse aussi.
+- **Mesure** : tourbillon écranté (v_θ = 117 r e^(−r²/a²), a = 1 cm, 0.5 m/s au plus) porté à 1 m/s vers un bord droit ouvert,
+  domaine de 240 × 120 mm, maille de 2 mm. Bord ouvert actuel : après sa sortie, |vy| < 3.5e-6 m/s à 0.3 s et vx de sortie à 1 ±
+  1e-4. Sortie convective : |vy| 0.013 m/s et vx de sortie à 0.978 à 0.3 s — la dépression emportée par le tourbillon reste au
+  bord pendant τ (0.24 s) et freine la sortie. Une impulsion acoustique de 675 Pa sur un bord ouvert ne laisse pas d'écho
+  mesurable (l'implicite l'amortit).
+- **Écartée** : le bord ouvert actuel (Bernoulli à l'entrée et à la sortie, hydrostatique de l'ambiant, do-nothing tangentiel)
+  laisse déjà sortir les tourbillons sans réflexion visible ; une vitesse convectée d'Orlanski aurait en plus besoin d'une
+  correction de flux (bilan de masse d'un domaine liquide).
 
 ### Réserves : énergie du fluide sorti sur le GPU (2026-12-10)
 - **GPU : une réserve apportait 8.6 % d'énergie de trop** (boîte rigide de 40 × 40 cm emplie d'air par une réserve à 1.5 bar :
