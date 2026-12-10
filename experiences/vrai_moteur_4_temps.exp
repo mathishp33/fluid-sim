@@ -6,8 +6,8 @@ paramètre Y = 0.05
 paramètre ANGLE = 180 # départ au point mort bas, chambre pleine
 paramètre ROTATION = 600 tr/min
 paramètre INERTIE = 0.5
-paramètre REGIME = 3600 # (°/s) le frein ne freine qu'au-dessus
-paramètre FREIN = 0.5 # (N par °/s au-dessus du régime)
+paramètre REGIME = 7200 # (°/s) le frein ne freine qu'au-dessus ici 1200 tr/min
+paramètre FREIN = 1 # (N par °/s au-dessus du régime)
 paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
 paramètre BIELLE = 6 cm # entre les axes de la bielle
 paramètre ALESAGE = 4 cm
@@ -34,10 +34,10 @@ vanne zone "$NOM.échappement" fermée
 
 remplir partout avec "air sec (O2 + N2)" à 20 °C
 bord droite ouvert
-émetteur rect (0.01, 0.16) (0.03, 0.175) "oxygène" (0, 0) m/s à 300 K
-émetteur rect (0.01, 0.175) (0.03, 0.195) "hydrogène" (0, 0) m/s à 300 K
+émetteur rect (0.01, 0.16) (0.03, 0.18) "oxygène" (0, 0) m/s à 300 K à 1.2 bar
+émetteur rect (0.01, 0.185) (0.03, 0.195) "hydrogène" (0, 0) m/s à 300 K à 1.2 bar
 
-soit temps_moteur = 5
+soit temps_moteur = 4
 # 0 = début allumage & fin compression
 # 1 = fin allumage
 # 2 = début échappement
@@ -46,7 +46,7 @@ soit temps_moteur = 5
  
 
 # début allumage & fin compression
-quand vilebrequin $NOM angle > 358 et temps_moteur > 4 et temps_moteur < 6
+quand vilebrequin $NOM angle < 5 et temps_moteur > 3 et temps_moteur < 5
 	allumer disque zone "$NOM.culasse" rayon 4 mm
 	soit temps_moteur = 0
 fin
@@ -57,7 +57,7 @@ quand vilebrequin $NOM angle < 90 et temps_moteur > -1 et temps_moteur < 1
 fin
 
 # début échappement
-quand vilebrequin $NOM angle > 180 et temps_moteur > 0 et temps_moteur < 2
+quand vilebrequin $NOM angle > 185 et temps_moteur > 0 et temps_moteur < 2
 	vanne zone "$NOM.échappement" ouverte
 	soit temps_moteur = 2
 fin
@@ -72,7 +72,7 @@ fin
 # fin admission & début compression
 quand vilebrequin $NOM angle > 180 et temps_moteur > 2 et temps_moteur < 4
 	vanne zone "$NOM.admission" fermée
-	soit temps_moteur = 0
+	soit temps_moteur = 4
 fin
 
 mesurer : vilebrequin $NOM rotation comme "$NOM rotation", vilebrequin $NOM tours comme "$NOM tours", vilebrequin $NOM puissance comme "$NOM puissance", p en zone "$NOM.culasse" comme "$NOM chambre", max T dans zone "$NOM.chambre" comme "$NOM T chambre", vilebrequin $NOM angle comme "$NOM angle"
@@ -89,4 +89,10 @@ solide rect (0.01, 0.195) (0.045, 0.2) "acier" à 300 K
 solide rect (0.045, 0.17) (0.05, 0.195) "acier" à 300 K
 solide rect (0.05, 0.17) (0.075, 0.175) "acier" à 300 K
 solide rect (0.07, 0.155) (0.075, 0.17) "acier" à 300 K
-simuler 5 s
+
+vidéo "T" 1 ms température
+vidéo "P" 1 ms pression
+vidéo "flamme" 1 ms flamme
+
+simuler 10 s
+
