@@ -35,6 +35,8 @@ première section.
   H(T) p_g, flux k_L (c_s − c) vers le liquide (diffusion et renouvellement de la surface), puis diffusion ; dégazage d'un liquide
   sursaturé par sa surface. Absorption par l'eau calme à 3 % de la théorie de la pénétration (maille de 0.05 mm) ;
   `experiences/bulle_co2.exp`. CPU seulement.
+- Radicaux OH, H, O en option (matériaux `combustion_radicaux`) : dissociations réversibles à l'équilibre dans les gaz brûlés ;
+  explosion H2–air fermée à l'équilibre à 0.1 K près (2891 K au lieu de 3070 K), flamme de méthane à 2219 K (référence 2226 K).
 - Cinétique chimique : Arrhenius, ordres partiels, réactions réversibles vers l'équilibre (dissociation de CO2 / H2O) ;
   thermochimie (enthalpies de formation, entropies, cp(T) calé sur JANAF).
 - Flammes et explosions : flamme épaissie (vitesse juste quelle que soit la maille), rayonnement des gaz chauds, outil « Allumer »,

@@ -72,7 +72,7 @@ valeurs : voir « Composants » (§ 3).
 |---|---|
 | `départ scénario "nom" [grille NX x NY] [maille DX] [gravité G]` | un scénario préréglé ; par défaut grille 80 x 60, maille 1 cm, gravité 9.81 m/s² |
 | `départ état "fichier.mps"` | un état complet enregistré : fenêtre multiphasique (« Sauver l'état complet »), ou `sauver état` d'une expérience |
-| `matériaux "fichier.json"` | une bibliothèque de matériaux exportée par l'éditeur (sinon les matériaux par défaut) ; celles des scénarios et des essais sont dans `experiences/matériaux` (`matériaux "matériaux/poudre_noire.json"`) ; `gaz_dissous` : le CO2, qui se dissout dans l'eau (loi de Henry, exemple `experiences/bulle_co2.exp`), `huile_et_eau` : la tension entre l'huile et l'eau (exemple `experiences/huile_sur_eau.exp`), ces deux-là sur le CPU seulement, réécrites par `cargo test --release export_material_presets -- --ignored` |
+| `matériaux "fichier.json"` | une bibliothèque de matériaux exportée par l'éditeur (sinon les matériaux par défaut) ; celles des scénarios et des essais sont dans `experiences/matériaux` (`matériaux "matériaux/poudre_noire.json"`) ; `combustion_radicaux` : la combustion avec les radicaux OH, H et O (flammes plus justes de 15 à 40 K, explosions fermées de près de 200 K) ; `gaz_dissous` : le CO2, qui se dissout dans l'eau (loi de Henry, exemple `experiences/bulle_co2.exp`), `huile_et_eau` : la tension entre l'huile et l'eau (exemple `experiences/huile_sur_eau.exp`), ces deux-là sur le CPU seulement, réécrites par `cargo test --release export_material_presets -- --ignored` |
 | `calcul gpu` ou `calcul cpu` | le calcul demandé (la fenêtre et `--gpu` / `--cpu` peuvent l'imposer) |
 
 Les fichiers sont lus par rapport au dossier du protocole.

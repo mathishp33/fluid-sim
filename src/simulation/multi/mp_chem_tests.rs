@@ -109,10 +109,9 @@ fn flame_position(s: &MultiphaseSim, t_iso: f64) -> f64 {
     x
 }
 
-#[test]
-fn methane_air_laminar_flame_speed_and_adiabatic_temperature() {
-    // tube de 40 cm (maille 2.5 mm, flamme épaissie F ≈ 43), fermé à gauche, allumé contre le fond : la flamme avance à σ·S_L
-    let lib = MaterialLibrary::default().with_combustion();
+/// Flamme de prémélange méthane–air dans un tube de 40 cm (maille 2.5 mm, flamme épaissie F ≈ 43), fermé à gauche, allumé
+/// contre le fond : la flamme avance à σ·S_L. Retourne (T des gaz brûlés, S_L)
+fn methane_flame(lib: &MaterialLibrary) -> (f64, f64) {
     let mut s = build_scenario_with(&lib, MpScenario::PremixedFlame, 160, 4, 2.5e-3, 0.0).unwrap();
     s.radiation = false;
     let lx = s.nx as f64 * s.dx;
@@ -140,6 +139,12 @@ fn methane_air_laminar_flame_speed_and_adiabatic_temperature() {
     let sigma = tb_max / 293.15;
     let s_l = u_lab / sigma;
     println!("CH4–air : U_lab = {u_lab:.3} m/s, T_b = {tb_max:.0} K, σ = {sigma:.2}, S_L = {s_l:.3} m/s");
+    (tb_max, s_l)
+}
+
+#[test]
+fn methane_air_laminar_flame_speed_and_adiabatic_temperature() {
+    let (tb_max, s_l) = methane_flame(&MaterialLibrary::default().with_combustion());
     // références : T_ad (équilibre complet, 1 atm, 298 K) = 2226 K — le modèle (dissociation CO2/H2O, sans radicaux OH, H, O) donne
     // 2230–2320 K ; S_L = 0.36–0.40 m/s mesurée (stœchiométrique, 1 atm), cible du calage du mécanisme global 0.38. Le modèle donne
     // 0.390 m/s (2234 K ; 0.384 m/s et 2231 K avant la diffusion des espèces en moyenne harmonique, AUDIT.md D2). Il donnait
@@ -2176,4 +2181,52 @@ fn still_water_absorbs_carbon_dioxide_as_the_penetration_theory_says() {
 fn penetration_convergence_diag() {
     let (a, b) = (penetration_gap(1e-4), penetration_gap(5e-5));
     println!("ordre apparent {:.2}", (a / b).abs().log2());
+}
+
+/// Hydrogène–air stœchiométrique à 1000 K dans une boîte fermée (4 × 4 mailles, sans rayonnement) : il s'enflamme d'un bloc ;
+/// température moyenne et fraction molaire de OH (0 sans radicaux) après 20 ms
+fn hot_hydrogen_air_box(lib: &MaterialLibrary) -> (f64, f64) {
+    let mut s = build_scenario_with(lib, MpScenario::ConfinedExplosion, 4, 4, 5e-3, 0.0).unwrap();
+    s.radiation = false;
+    let fresh = s.mixtures.iter().find(|m| m.0 == MIX_H2_AIR).unwrap().1.clone();
+    for c in 0..s.nx * s.ny {
+        s.fill_mixture(c, &fresh, 1000.0);
+    }
+    let m0 = s.total_mass_all();
+    while s.time < 0.02 {
+        s.step();
+        assert!(!s.diverged, "divergence à t = {}", s.time);
+    }
+    assert!((s.total_mass_all() - m0).abs() < 1e-9 * m0);
+    let n = s.nx * s.ny;
+    let t = s.temp.iter().sum::<f64>() / n as f64;
+    let np = s.reg.phases.len();
+    let moles = |k: usize| (0..n).map(|c| s.mass[k][c] / s.reg.phases[k].molar_mass).sum::<f64>();
+    let total: f64 = (0..np).filter(|&k| s.reg.phases[k].is_gas()).map(moles).sum();
+    let x_oh = s.reg.phases.iter().position(|p| p.name == super::mp_materials::OH).map_or(0.0, |k| moles(k) / total);
+    (t, x_oh)
+}
+
+#[test]
+fn radicals_bring_a_closed_hydrogen_explosion_to_its_equilibrium_temperature() {
+    // équilibre adiabatique à volume constant depuis 1000 K, 1 atm, calculé avec la thermochimie du modèle (mêmes h(T), s°(T)) :
+    // sans radicaux 3070 K (2.73 bar), avec OH, H, O 2891 K (2.60 bar, OH 2.76 %, H 1.41 %, O 0.56 %). Les radicaux ne prennent
+    // que l'énergie qui leur revient : 179 K de moins
+    let (t0, _) = hot_hydrogen_air_box(&MaterialLibrary::default().with_combustion());
+    let (t1, x_oh) = hot_hydrogen_air_box(&MaterialLibrary::default().with_radicals());
+    println!("sans radicaux {t0:.1} K (équilibre 3070) ; avec {t1:.1} K (équilibre 2891), OH {:.2} % (2.76)", 100.0 * x_oh);
+    assert!((t0 - 3070.0).abs() < 20.0, "sans radicaux : {t0} K");
+    assert!((t1 - 2891.0).abs() < 20.0, "avec radicaux : {t1} K");
+    assert!((x_oh - 0.0276).abs() < 0.003, "OH : {x_oh}");
+}
+
+#[test]
+fn a_methane_flame_with_radicals_burns_a_little_cooler() {
+    // avec OH, H, O à l'équilibre : gaz brûlés plus froids, 2219 K au lieu de 2234 K (équilibre adiabatique 2224 K au lieu de
+    // 2238 K ; référence 2226 K) ; S_L 0.397 m/s au lieu de 0.390 (mécanisme global non recalé), flamme stable
+    let lib = MaterialLibrary::default().with_radicals();
+    let (tb, s_l) = methane_flame(&lib);
+    println!("avec radicaux : T_b = {tb:.0} K, S_L = {s_l:.3} m/s");
+    assert!(tb > 2150.0 && tb < 2300.0, "T_b = {tb}");
+    assert!(s_l > 0.30 && s_l < 0.43, "S_L = {s_l}");
 }

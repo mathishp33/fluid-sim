@@ -585,6 +585,9 @@ pub const MIX_H2_AIR: &str = "hydrogène–air stœchiométrique";
 pub const RX_CH4: &str = "combustion du méthane (Westbrook–Dryer)";
 pub const RX_H2: &str = "combustion de l'hydrogène ⇌ dissociation de H2O";
 pub const RX_CO: &str = "oxydation de CO ⇌ dissociation de CO2";
+pub const OH: &str = "hydroxyle (OH)";
+pub const H_ATOM: &str = "hydrogène atomique (H)";
+pub const O_ATOM: &str = "oxygène atomique (O)";
 pub const COAL: &str = "charbon";
 pub const RX_COAL: &str = "combustion du charbon (C + O2 → CO2, surface des grains)";
 pub const RX_COAL_CO: &str = "gazéification du charbon (C + ½O2 → CO, surface des grains)";
@@ -653,6 +656,42 @@ pub fn combustion_fluids() -> Vec<Phase> {
         gas(CO2, 0.044009, 951.4, 0.3168, 1.47e-5, 240.0, 0.0162, 1.6e-5, -393.52e3, 213.79, [0.45, 0.45, 0.45], Radiator::CarbonDioxide),
     ]
 }
+
+/// Radicaux des gaz brûlés (préréglage `combustion_radicaux`), Δh_f° et s° à 298.15 K (NIST-JANAF, ATcT pour OH) ; cp(T) linéaire
+/// ajusté sur h(2000 K) − h(298 K) (OH : 51.9 kJ/mol ; H : gaz monoatomique, 5/2 R ; O : 21.0 J/(mol·K), à 1 % près de 298 à
+/// 3000 K). Propriétés de transport de l'ordre de celles de O2 (OH, O) et de H2 (H)
+pub fn radical_fluids() -> Vec<Phase> {
+    vec![
+        gas(OH, 0.017007, 29.9 / 0.017007, 6.73e-4 / 0.017007, 2.0e-5, 127.0, 0.030, 3.0e-5, 37.30e3, 183.74, [0.95, 0.30, 0.85], Radiator::None),
+        gas(H_ATOM, 0.001008, 20.786 / 0.001008, 0.0, 9.0e-6, 72.0, 0.18, 1.2e-4, 217.998e3, 114.717, [1.0, 0.85, 0.95], Radiator::None),
+        gas(O_ATOM, 0.015999, 21.0 / 0.015999, 0.0, 2.0e-5, 127.0, 0.030, 3.5e-5, 249.18e3, 161.06, [0.60, 0.85, 1.0], Radiator::None),
+    ]
+}
+
+/// Dissociations des gaz brûlés vers les radicaux, réversibles (l'équilibre vient de l'enthalpie libre des espèces) :
+/// H2O ⇌ ½ H2 + OH, H2 ⇌ 2 H, O2 ⇌ 2 O. Ce ne sont pas des cinétiques mesurées (les vraies passent par des chocs à trois corps
+/// et par les chaînes H + O2 ⇌ OH + O…) : seul compte que les radicaux soient à l'équilibre dans les gaz brûlés et absents des gaz
+/// frais. Ea = Δh de la dissociation, k_f(2400 K) = 1e4 /s : équilibre en quelques µs vers 2400 K, gelé sous ~1500 K (k_f < 1e-3 /s
+/// pour O2 ⇌ 2 O, ~5 /s pour H2O). La recombinaison, sans barrière, suit le refroidissement des gaz.
+pub fn radical_reactions() -> Vec<ReactionDef> {
+    let rx = |name: &str, re: (&str, f64), pr: Vec<(&str, f64)>, dh: f64| ReactionDef {
+        name: name.into(),
+        reactants: vec![(re.0.into(), re.1)],
+        products: pr.into_iter().map(|(n, v)| (n.into(), v)).collect(),
+        pre_exp: 1.0e4 * (dh / (R_GAS * 2400.0)).exp(),
+        activation_energy: dh,
+        reversible: true,
+        ..Default::default()
+    };
+    vec![
+        rx(RX_OH, (H2O_G, 1.0), vec![(H2, 0.5), (OH, 1.0)], 279.13e3),
+        rx(RX_H, (H2, 1.0), vec![(H_ATOM, 2.0)], 436.0e3),
+        rx(RX_O, (O2, 1.0), vec![(O_ATOM, 2.0)], 498.36e3),
+    ]
+}
+pub const RX_OH: &str = "dissociation de H2O en OH";
+pub const RX_H: &str = "dissociation de H2";
+pub const RX_O: &str = "dissociation de O2";
 
 /// Mécanismes globaux (unités SI, mol/m³) :
 ///  * CH4 + 2 O2 → CO2 + 2 H2O : forme de Westbrook & Dryer (1981), Ea = 48.4 kcal/mol, ordres [CH4]^−0.3 [O2]^1.3 ; A RECALÉ (1.5e10 s⁻¹
@@ -901,6 +940,32 @@ impl MaterialLibrary {
         l
     }
 
+    /// Préréglage combustion + radicaux OH, H, O à l'équilibre dans les gaz brûlés (`radical_fluids`, `radical_reactions`) : la
+    /// température des flammes baisse de 39 K (H2–air) et de 15 K (CH4–air) à l'équilibre adiabatique (2379 et 2224 K, références
+    /// 2390 et 2226 K). Le mécanisme global n'est pas recalé : S_L baisse un peu (la vitesse suit la température des gaz brûlés)
+    pub fn with_radicals(&self) -> MaterialLibrary {
+        let mut l = self.with_combustion();
+        for f in radical_fluids() {
+            if l.fluid_index(&f.name).is_none() {
+                l.fluids.push(f);
+            }
+        }
+        for r in radical_reactions() {
+            if !l.reactions.iter().any(|q| q.name == r.name) {
+                l.reactions.push(r);
+            }
+        }
+        let gases: Vec<String> = l.fluids.iter().filter(|p| p.is_gas()).map(|p| p.name.clone()).collect();
+        for (i, a) in gases.iter().enumerate() {
+            for b in &gases[i + 1..] {
+                if !l.is_miscible(a, b) {
+                    l.set_miscible(a, b, true);
+                }
+            }
+        }
+        l
+    }
+
     /// Préréglage combustion + bois et charbon de bois (phases granulaires), pyrolyse du bois et combustion du charbon de bois (scénario
     /// « feu de bois »)
     pub fn with_wood(&self) -> MaterialLibrary {
@@ -1080,6 +1145,7 @@ impl MaterialLibrary {
             ("sable", d.with_granular()),
             ("sable_grossier", d.with_coarse_sand()),
             ("combustion", d.with_combustion()),
+            ("combustion_radicaux", d.with_radicals()),
             ("feu_de_bois", d.with_wood()),
             ("feu_de_charbon", d.with_coal()),
             ("poudre_noire", d.with_gunpowder()),
