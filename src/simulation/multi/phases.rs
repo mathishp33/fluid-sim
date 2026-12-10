@@ -339,6 +339,22 @@ impl Phase {
             friction_angle: 0.0,
         }
     }
+    /// Dioxyde de carbone DISSOUS dans l'eau (eau gazeuse) : un liquide miscible avec l'eau, de volume molaire partiel 34 cm³/mol
+    /// (Duan et Sun 2003 : 1294 kg/m³, l'eau chargée de CO2 est un peu plus dense), diffusivité 1.9e-9 m²/s à 25 °C (Tamimi et al.
+    /// 1994 ; 1.66e-9 à 20 °C par Stokes–Einstein, T/μ), propriétés thermiques et viscosité de l'eau (il n'en est jamais qu'une trace). Enthalpie de formation de CO2(aq),
+    /// −413.26 kJ/mol ; la dissolution (`Dissolution`) fixe sa référence d'énergie depuis celle du gaz.
+    pub fn dissolved_co2() -> Phase {
+        Phase {
+            name: "CO2 dissous".into(),
+            eos: Eos::Tait { p0: 101325.0, b: 3.07e8, n: 7.15, thermal: Thermal::Beta { rho0: 1294.0, t0: 298.15, beta: 2.1e-4 } },
+            color: [0.55, 0.80, 0.95],
+            molar_mass: 0.044009,
+            diffusivity: 1.66e-9,
+            h_formation: -413.26e3,
+            s_standard: 117.6,
+            ..Phase::water()
+        }
+    }
     /// Vapeur d'eau (gaz parfait, R = 461.5 J/(kg·K))
     pub fn steam() -> Phase {
         Phase {
@@ -683,6 +699,28 @@ impl Solid {
     }
 }
 
+/// Dissolution d'un gaz dans un liquide (loi de Henry) : à l'interface, la concentration du gaz dissous dans le liquide est à
+/// l'équilibre avec la pression partielle du gaz, c = H(T) p_g (mol/m³ de liquide), H(T) = H_ref exp(c_vh (1/T − 1/T_ref)) ; le gaz
+/// dissous est un fluide liquide miscible avec le liquide, qui s'y répand par diffusion (loi de Fick, `mp_species`). Opérateur
+/// `MultiphaseSim::dissolution_step`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dissolution {
+    pub gas: usize,
+    pub dissolved: usize,
+    /// constante de Henry H_cp à t_ref (mol/(m³·Pa)) : CO2 dans l'eau à 25 °C, 3.3e-4 (1.45 g/L sous 1 atm de CO2 pur)
+    pub henry: f64,
+    pub t_ref: f64,
+    /// d ln H / d(1/T) (K), soit −ΔH_sol / R : CO2 dans l'eau, 2400 K (moins soluble à chaud)
+    pub van_t_hoff: f64,
+}
+
+impl Dissolution {
+    /// constante de Henry à la température t (mol/(m³·Pa))
+    pub fn henry_at(&self, t: f64) -> f64 {
+        self.henry * (self.van_t_hoff * (1.0 / t.max(150.0) - 1.0 / self.t_ref)).exp()
+    }
+}
+
 /// Paire liquide ↔ phase granulaire (gel / fusion : eau ↔ glace) : température de fusion et chaleur latente. L'énergie de référence du
 /// solide est fixée pour que e_l(T_f) − e_s(T_f) = L_f (`Registry::add_fusion`) ; opérateur `MultiphaseSim::fusion_step`.
 /// Surfusion (`supercooling` > 0) : sans germe de glace, le liquide ne gèle qu'au-dessous de T_f − ΔT_n (germination spontanée) ; un
@@ -955,6 +993,12 @@ pub struct Registry {
     /// paires de fusion liquide ↔ solide granulaire (gel de l'eau en glace : `MultiphaseSim::fusion_step`)
     #[serde(default)]
     pub fusions: Vec<Fusion>,
+    /// gaz qui se dissolvent dans un liquide (loi de Henry : `MultiphaseSim::dissolution_step`)
+    #[serde(default)]
+    pub dissolutions: Vec<Dissolution>,
+    /// tensions INTERFACIALES entre deux liquides non miscibles (a, b, σ_ab en N/m) : `MultiphaseSim::capillary_force`
+    #[serde(default)]
+    pub interfacial: Vec<(usize, usize, f64)>,
 }
 
 impl Registry {
@@ -1006,6 +1050,19 @@ impl Registry {
         s.e0 = el - l_fusion - s.e_int(t_melt);
         self.fusions.push(Fusion { liquid, solid, t_melt, l_fusion, supercooling: 0.0, growth_a: ICE_GROWTH_A, growth_b: ICE_GROWTH_B });
         self.fusions.last_mut().unwrap()
+    }
+    /// Déclare que le gaz `gas` se dissout dans un liquide sous la forme du fluide `dissolved` (miscible avec ce liquide), selon la
+    /// loi de Henry (`Dissolution`). Fixe e0 du fluide dissous pour que h_d(T_ref) − h_g(T_ref) = ΔH_sol / M = −R c / M (c : la
+    /// constante de van 't Hoff) : la chaleur de dissolution est celle que donne la variation de H avec T (thermodynamique
+    /// cohérente : d ln H / d(1/T) = −ΔH_sol / R). À appeler après les réactions et les changements de phase (e0 du gaz fixé).
+    pub fn add_dissolution(&mut self, gas: usize, dissolved: usize, henry: f64, t_ref: f64, van_t_hoff: f64) -> &mut Dissolution {
+        let hg = self.phases[gas].h_mass(t_ref);
+        let m = self.phases[dissolved].molar_mass.max(1e-9);
+        let d = &mut self.phases[dissolved];
+        d.e0 = 0.0;
+        d.e0 = hg - R_GAS * van_t_hoff / m - d.h_mass(t_ref);
+        self.dissolutions.push(Dissolution { gas, dissolved, henry, t_ref, van_t_hoff });
+        self.dissolutions.last_mut().unwrap()
     }
     /// Références d'énergie chimique : e0 = Δh_f°/M − cp·298.15  ⇒  h(298.15 K) = Δh_f°/M pour chaque fluide (gaz : h = e + rT ;
     /// liquide : h ≈ e). Appelé quand des réactions sont définies, AVANT les changements de phase.

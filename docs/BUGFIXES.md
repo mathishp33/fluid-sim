@@ -24,7 +24,9 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 ### Combustion
 - **Dérive d'énergie pendant une explosion** : jusqu'à ~5 % de la chaleur dégagée (schéma en énergie interne, travail de pression
   discret).
-- **Flammes ~50–90 K trop chaudes** : pas de radicaux (OH, H, O) ; **pas de suie** (flammes de diffusion sans couleur ni
+- **Flammes un peu trop chaudes** : pas de radicaux (OH, H, O). Équilibre adiabatique stœchiométrique à 1 atm calculé avec la
+  thermochimie du modèle (2026-12-10) : H2–air 2418 K sans radicaux, 2379 K avec (référence 2390 K) ; CH4–air 2238 K, 2224 K
+  avec (référence 2226 K) : +28 K et +12 K (et non 50–90 K) ; **pas de suie** (flammes de diffusion sans couleur ni
   rayonnement).
 - **Flamme épaissie au dt par défaut** : ~7 % d'écart en temps (découpage de Lie diffusion ↔ réaction, couplage avec l'écoulement).
 - **Poches de combustible et d'air qui s'enflamment d'un coup** dans une maille (braséro, feu de bois : pointes de 3000–3600 K).
@@ -86,8 +88,9 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Bords périodiques** : absents. Les bords sont écrits en dur dans une quinzaine de modules du CPU (advection PLIC, MUSCL et
   quantité de mouvement, projection, multigrille, frottement, forces, espèces, thermique, cellules, percolation, grains) et dans
   les noyaux du GPU, sans couche fantôme : un bord périodique demande une fonction de voisinage partagée par tous.
-- **Angle de contact** : 90° seulement, aux parois de la courbure ; pas de tension liquide–liquide.
-- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 324 essais
+- **Angle de contact** : 90° seulement, aux parois de la courbure. Tension liquide–liquide (matériaux `huile_et_eau`) et
+  dissolution des gaz : CPU seulement (le GPU refuse ces scènes).
+- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 332 essais
   le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés

@@ -13,6 +13,9 @@ première section.
   diagnostics. (les deux solveurs)
 - Multiphasique : interface PLIC conservative, pression implicite (Newton + PCG multigrille), tension de surface, advection MUSCL de
   la composition et de la température, quantité de mouvement conservative.
+- Tension entre deux liquides (matériaux `huile_et_eau` : huile–eau 0.025 N/m) : décomposition des tensions de paire par milieu,
+  ligne triple selon le triangle de Neumann ; saut de Laplace d'une goutte d'huile dans l'eau à 0.6 % ;
+  `experiences/huile_sur_eau.exp`. CPU seulement.
 - Filet de sécurité : pas refait à dt/4 (NaN, T aberrante, vitesses), pause au lieu de NaN ; chauffage au pinceau progressif.
 - Fermeture : l'erreur de remplissage n'est plus corrigée deux fois (barrage réaliste, flammes justes).
 - CPU parallèle (`mp_par.rs`) : résultat identique au bit près quel que soit le nombre de fils, réglage automatique du nombre de
@@ -28,6 +31,10 @@ première section.
 ## Changements d'état et chimie
 
 - Ébullition, condensation, cavitation ; évaporation à la pression partielle (Dalton), diffusion propre à chaque espèce.
+- Dissolution des gaz dans les liquides (loi de Henry, matériaux `gaz_dissous` : CO2 dans l'eau) : interface à l'équilibre c =
+  H(T) p_g, flux k_L (c_s − c) vers le liquide (diffusion et renouvellement de la surface), puis diffusion ; dégazage d'un liquide
+  sursaturé par sa surface. Absorption par l'eau calme à 3 % de la théorie de la pénétration (maille de 0.05 mm) ;
+  `experiences/bulle_co2.exp`. CPU seulement.
 - Cinétique chimique : Arrhenius, ordres partiels, réactions réversibles vers l'équilibre (dissociation de CO2 / H2O) ;
   thermochimie (enthalpies de formation, entropies, cp(T) calé sur JANAF).
 - Flammes et explosions : flamme épaissie (vitesse juste quelle que soit la maille), rayonnement des gaz chauds, outil « Allumer »,

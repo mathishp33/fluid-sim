@@ -234,6 +234,54 @@ fn laplace_pressure_of_a_cylindrical_droplet() {
     assert!(vmax < 0.02, "courants parasites {vmax}");
 }
 
+/// Δp de Laplace d'un cylindre d'huile de 2 cm de rayon dans `outer` (eau, ou eau puis air au-dessus), sans gravité, après 120 pas
+fn oil_cylinder_laplace_jump(sigma_ow: Option<f64>) -> (f64, f64) {
+    let (n, dx) = (64usize, 0.0015625);
+    let mut r = Registry::new();
+    let eau = r.add_phase(Phase::water());
+    let huile = r.add_phase(Phase::oil());
+    if let Some(s) = sigma_ow {
+        r.interfacial.push((huile, eau, s));
+    }
+    let mut s = MultiphaseSim::new(n, n, dx, r, eau);
+    s.gravity = [0.0, 0.0];
+    let (cx, cy, rad) = (0.05, 0.05, 0.02);
+    s.paint_phase(move |x, y| if ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < rad { Some(huile) } else { Some(eau) });
+    s.finalize_init(|_, _| 293.15);
+    for _ in 0..120 {
+        s.step();
+        assert!(!s.diverged);
+    }
+    let (mut pin, mut nin, mut pout, mut nout) = (0.0, 0.0, 0.0, 0.0);
+    for j in 0..n {
+        for i in 0..n {
+            let (x, y) = s.center(i, j);
+            let rr = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            if rr < rad - 3.0 * dx {
+                pin += s.p[s.idx(i, j)];
+                nin += 1.0;
+            } else if rr > rad + 3.0 * dx {
+                pout += s.p[s.idx(i, j)];
+                nout += 1.0;
+            }
+        }
+    }
+    (pin / nin - pout / nout, s.max_speed())
+}
+
+#[test]
+fn an_oil_cylinder_in_water_has_the_laplace_pressure_of_their_interfacial_tension() {
+    // tension huile–eau 0.025 N/m, R = 2 cm : Δp = σ/R = 1.25 Pa ; sans tension donnée entre les deux liquides, pas de saut
+    // (comportement d'avant : seule l'interface liquide–gaz avait une tension)
+    let (dp, vmax) = oil_cylinder_laplace_jump(Some(0.025));
+    let expect = 0.025 / 0.02;
+    eprintln!("huile dans l'eau : Δp = {dp:.4} Pa (théorie {expect:.4}), courants parasites {vmax:.2e} m/s");
+    assert!((dp / expect - 1.0).abs() < 0.08, "Δp {dp} vs {expect}");
+    assert!(vmax < 0.01, "courants parasites {vmax}");
+    let (dp0, _) = oil_cylinder_laplace_jump(None);
+    assert!(dp0.abs() < 0.02 * expect, "saut sans tension : {dp0}");
+}
+
 #[test]
 fn dam_break_front_speed_and_mass() {
     // colonne a = 0.1 m, H = 0.2 m dans une cuve 0.5 × 0.4 m, parois glissantes.

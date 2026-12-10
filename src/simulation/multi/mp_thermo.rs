@@ -922,6 +922,155 @@ impl MultiphaseSim {
         }
     }
 
+    /// Dissolution des gaz dans les liquides (loi de Henry, `Registry::dissolutions`). Là où le gaz G touche le liquide qui porte
+    /// son fluide dissous D — dans une maille mixte, ou d'une maille de gaz à sa voisine de liquide par une interface alignée sur la
+    /// grille —, l'interface est à l'équilibre avec la pression partielle du gaz, c_s = H(T_L) x_G p (x_G = n_G / n_gaz, Dalton,
+    /// gaz du groupe de G ; T_L température du liquide), et le liquide de la maille s'en approche au flux k_L (c_s − c) par unité
+    /// de surface (film liquide : c'est le liquide, D ≈ 2e-9 m²/s, qui règle le débit). Surface par unité de volume 1/dx, d'où
+    /// la relaxation dm = dm_eq (1 − exp(−λ dt)), λ = k_L / (V_L dx), dm_eq le transfert qui mettrait le liquide de la maille à
+    /// l'équilibre ((m_D + dm)/(M_D V_L) = H x_G p, gaz de la maille appauvri d'autant ; V_L volume du liquide par m³ de maille) :
+    /// jamais au-delà de l'équilibre, quel que soit dt. k_L = 2 D / (V_L dx) + √(D S) :
+    /// - diffusion depuis l'interface jusqu'au centre du liquide de la maille (Fick, condition de Dirichlet à l'interface : la
+    ///   discrétisation en volumes finis de la diffusion, exacte quand la maille résout la couche de diffusion — absorption par
+    ///   l'eau calme, théorie de la pénétration à quelques % près) ;
+    /// - renouvellement de la surface par l'écoulement, sous la maille : modèle de divergence de surface (Banerjee, Lakehal et
+    ///   Fulgosi 2004 ; Lamont et Scott 1970), S le taux de déformation de la maille de liquide (1/s). Autour d'une bulle qui monte à
+    ///   U, S ≈ U/d donne k_L ≈ √(D U/d), la pénétration de Higbie 1.13 √(D U/d) à 12 % près ; la couche de diffusion (√(D d/U) ≈
+    ///   10 µm) est cent fois plus mince que la maille, l'équilibre de toute la maille dissolvait une bulle de 8 mm en 0.1 s.
+    /// dm > 0 dissout, dm < 0 dégaze. Comme l'évaporation : au plus `phase_volume_limit` du volume de la maille de gaz échangé par
+    /// pas. Énergie : le gaz qui se dissout
+    /// emporte e_G(T_G) au liquide, celui qui dégaze naît à la température du liquide, qui lui cède e_G(T_L) ; l'écart e_G − e_D
+    /// (pression de la place libérée et chaleur de dissolution, `Registry::add_dissolution`) chauffe ou refroidit le liquide. Masse
+    /// et énergie exactement conservées ; pas de germination de bulles dans le liquide sursaturé (il ne dégaze que par sa surface).
+    pub(crate) fn dissolution_step(&mut self, dt: f64) {
+        let nd = self.reg.dissolutions.len();
+        if self.dissolved.len() != nd {
+            self.dissolved = vec![0.0; nd];
+        }
+        if nd == 0 {
+            return;
+        }
+        let (nx, ny) = (self.nx, self.ny);
+        let np = self.reg.phases.len();
+        for di in 0..nd {
+            let d = self.reg.dissolutions[di].clone();
+            let (g, s) = (d.gas, d.dissolved);
+            let (gg, gl) = (self.group_of[g], self.group_of[s]);
+            if gg == gl {
+                continue; // (gaz et dissous miscibles : pas d'interface entre eux)
+            }
+            let gas_k: Vec<usize> = (0..np).filter(|&k| self.group_of[k] == gg).collect();
+            let liq_k: Vec<usize> = (0..np).filter(|&k| self.group_of[k] == gl).collect();
+            let solvent_k: Vec<usize> = liq_k.iter().copied().filter(|&k| k != s).collect();
+            let all_gas: Vec<usize> = (0..np).filter(|&k| self.reg.phases[k].is_gas()).collect();
+            let (mg_m, md_m) = (self.reg.phases[g].molar_mass, self.reg.phases[s].molar_mass);
+            for c in 0..nx * ny {
+                if self.is_solid(c) || self.pinned(c) {
+                    continue;
+                }
+                // gaz du groupe de G dans c (sans lui, rien à équilibrer)
+                let n_gas: f64 = gas_k.iter().map(|&k| self.mass[k][c].max(0.0) / self.reg.phases[k].molar_mass).sum();
+                if n_gas <= 1e-12 {
+                    continue;
+                }
+                let liq_c: f64 = solvent_k.iter().map(|&k| self.alpha[k][c]).sum();
+                // liquide de l'interface : celui de c (maille mixte), puis, si c est surtout du gaz, une voisine de liquide pur (sans
+                // gaz : interface alignée sur la grille). Les deux : les traces de liquide qu'y laisse l'advection ne doivent pas
+                // couper l'échange avec la nappe voisine (elle restait à 60 % de l'équilibre)
+                let (i, j) = (c % nx, c / nx);
+                let nb = [(i > 0).then(|| c - 1), (i + 1 < nx).then(|| c + 1), (j > 0).then(|| c - nx), (j + 1 < ny).then(|| c + nx)];
+                let pool = (liq_c < 0.5)
+                    .then(|| {
+                        nb.into_iter().flatten().find(|&b| {
+                            !self.is_solid(b)
+                                && !self.pinned(b)
+                                && solvent_k.iter().map(|&k| self.alpha[k][b]).sum::<f64>() > 0.5
+                                && all_gas.iter().map(|&k| self.alpha[k][b]).sum::<f64>() < 1e-3
+                        })
+                    })
+                    .flatten();
+                for l in [(liq_c > 1e-6).then_some(c), pool].into_iter().flatten() {
+                    let n_gas: f64 = gas_k.iter().map(|&k| self.mass[k][c].max(0.0) / self.reg.phases[k].molar_mass).sum();
+                    let (p, pl) = (self.p[c], self.p[l]);
+                    let (tgas, tliq) = (self.tg[gg][c], self.tg[gl][l]);
+                    let (mg, md) = (self.mass[g][c].max(0.0), self.mass[s][l].max(0.0));
+                    if mg <= 0.0 && md <= 0.0 {
+                        continue;
+                    }
+                    let v_solvent: f64 = solvent_k.iter().map(|&k| self.mass[k][l].max(0.0) / self.reg.phases[k].rho(pl, tliq)).sum();
+                    if v_solvent <= 1e-9 {
+                        continue;
+                    }
+                    let rho_d = self.reg.phases[s].rho(pl, tliq);
+                    let h = d.henry_at(tliq);
+                    let v_l = (v_solvent + md / rho_d).min(1.0);
+                    let dif = self.reg.phases[s].diffusivity_at(tliq, pl);
+                    let k_l = 2.0 * dif / (v_l * self.dx) + (dif * self.strain_rate(l)).sqrt();
+                    let relax = 1.0 - (-k_l * dt / (v_l * self.dx)).exp();
+                    let f = |dm: f64| {
+                        let c_d = (md + dm) / md_m / (v_solvent + (md + dm) / rho_d);
+                        let x_g = ((mg - dm) / mg_m).max(0.0) / (n_gas - dm / mg_m).max(1e-300);
+                        c_d - h * x_g * p
+                    };
+                    let f0 = f(0.0);
+                    if f0.abs() <= 1e-6 * h * p {
+                        continue;
+                    }
+                    // volume de gaz échangé borné à phase_volume_limit de la maille
+                    let rho_g = self.reg.phases[g].rho(p, if f0 < 0.0 { tgas } else { tliq }).max(1e-9);
+                    let cap = self.phase_volume_limit * rho_g;
+                    let (lo, hi) = if f0 < 0.0 { (0.0, mg.min(cap)) } else { (-md.min(cap), 0.0) };
+                    let dm = if f(lo) >= 0.0 {
+                        lo
+                    } else if f(hi) <= 0.0 {
+                        hi
+                    } else {
+                        let (mut a, mut b) = (lo, hi);
+                        for _ in 0..60 {
+                            let m = 0.5 * (a + b);
+                            if f(m) < 0.0 {
+                                a = m;
+                            } else {
+                                b = m;
+                            }
+                        }
+                        0.5 * (a + b)
+                    };
+                    let dm = dm * relax;
+                    if dm == 0.0 {
+                        continue;
+                    }
+                    let e = self.reg.phases[g].e_int(if dm > 0.0 { tgas } else { tliq });
+                    self.mass[g][c] -= dm;
+                    self.mass[s][l] += dm;
+                    self.eg[gg][c] -= e * dm;
+                    self.eg[gl][l] += e * dm;
+                    self.dissolved[di] += dm * self.dx * self.dx;
+                    self.cell_sync(c);
+                    if l != c {
+                        self.cell_sync(l);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Taux de déformation de la maille c, S = √(2 (∂u/∂x)² + 2 (∂v/∂y)² + (∂u/∂y + ∂v/∂x)²) (1/s) : vitesses des faces ; dérivées
+    /// croisées centrées sur les vitesses moyennes des voisines (décentrées au bord)
+    pub(crate) fn strain_rate(&self, c: usize) -> f64 {
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let (i, j) = (c % nx, c / nx);
+        let uc = |i: usize, j: usize| 0.5 * (self.u[self.uidx(i, j)] + self.u[self.uidx(i + 1, j)]);
+        let vc = |i: usize, j: usize| 0.5 * (self.v[self.vidx(i, j)] + self.v[self.vidx(i, j + 1)]);
+        let dudx = (self.u[self.uidx(i + 1, j)] - self.u[self.uidx(i, j)]) / dx;
+        let dvdy = (self.v[self.vidx(i, j + 1)] - self.v[self.vidx(i, j)]) / dx;
+        let (j0, j1) = (j.saturating_sub(1), (j + 1).min(ny - 1));
+        let (i0, i1) = (i.saturating_sub(1), (i + 1).min(nx - 1));
+        let dudy = if j1 > j0 { (uc(i, j1) - uc(i, j0)) / ((j1 - j0) as f64 * dx) } else { 0.0 };
+        let dvdx = if i1 > i0 { (vc(i1, j) - vc(i0, j)) / ((i1 - i0) as f64 * dx) } else { 0.0 };
+        (2.0 * dudx * dudx + 2.0 * dvdy * dvdy + (dudy + dvdx).powi(2)).sqrt()
+    }
+
     /// Équilibre liquide ↔ vapeur dans un gaz mélangé (Dalton) : cherche dm (kg/m³, > 0 = évaporation) tel que la pression partielle de
     /// vapeur x_v·p égale p_sat(T') après le refroidissement / réchauffement latent (énergie interne conservée : c·ΔT = −dm·(e_v − e_l)).
     /// Évaporation : seulement s'il y a du liquide ; condensation : sur du liquide, ou en brouillard au-delà de 5 % de sursaturation.

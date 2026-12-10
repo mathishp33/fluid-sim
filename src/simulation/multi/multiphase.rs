@@ -190,6 +190,9 @@ pub struct MultiphaseSim {
     /// masse gelée (liquide → solide, négative à la fusion) cumulée par paire de fusion (kg/m), pour les bilans
     #[serde(default)]
     pub frozen: Vec<f64>,
+    /// masse de gaz dissoute (négative au dégazage) cumulée par dissolution (kg/m), pour les bilans
+    #[serde(default)]
+    pub dissolved: Vec<f64>,
     /// surfusion : avancée du front de dendrites dans chaque cellule, par paire de fusion (en mailles : la cellule germe à 1 ; les
     /// cellules germées gardent l'excédent, repris par leurs voisines)
     #[serde(default)]
@@ -419,6 +422,7 @@ impl MultiphaseSim {
         let np = reg.phases.len();
         let nch = reg.changes.len();
         let nfu = reg.fusions.len();
+        let reg_dissolutions = reg.dissolutions.len();
         let nre = reg.reactions.len();
         let groups = reg.miscible_groups();
         let mut group_of = vec![0; np];
@@ -504,6 +508,7 @@ impl MultiphaseSim {
             boundary_flux: vec![0.0; np],
             transferred: vec![0.0; nch],
             frozen: vec![0.0; nfu],
+            dissolved: vec![0.0; reg_dissolutions],
             fusion_front: vec![vec![0.0; n]; nfu],
             step_count: 0,
             mfx: vec![0.0; (nx + 1) * ny],

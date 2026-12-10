@@ -1,0 +1,15 @@
+# Bulle de CO2 qui se dissout en montant dans l'eau (loi de Henry) : une bulle de dioxyde de carbone de 8 mm, lâchée au fond d'une
+# colonne d'eau à 20 °C, monte et se dissout dans l'eau qu'elle traverse : sa surface est à l'équilibre, c_s = H(T) p (1.69 g/L
+# sous 1 atm), et l'eau qui la borde s'en charge au flux k_L (c_s − c), la couche de diffusion renouvelée par l'écoulement.
+# 17 % du CO2 dissous en 0.6 s, k_L ≈ 6.5e-4 m/s (pénétration de Higbie pour d = 8 mm à 0.2 m/s : 2.3e-4 m/s ; mettre toute la
+# maille d'interface à l'équilibre la dissolvait en 0.1 s).
+#   fluid-sim experience experiences/bulle_co2.exp
+
+matériaux "matériaux/gaz_dissous.json"
+départ scénario "Cuve vide" grille 40 x 100 maille 1 mm
+bord haut mur
+remplir rect (0, 0) (0.04, 0.09) avec "eau" à 20 °C
+remplir disque (0.02, 0.012) rayon 4 mm avec "dioxyde de carbone" à 20 °C
+
+mesurer toutes les 20 ms : masse "dioxyde de carbone" dans partout comme "CO2 gazeux", masse "CO2 dissous" dans partout comme "CO2 dissous"
+simuler 0.6 s

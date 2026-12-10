@@ -1112,6 +1112,8 @@
       "growth_b": 1.9
     }
   ],
+  "dissolutions": [],
+  "interfacial": [],
   "reactions": [
     {
       "name": "combustion du méthane (Westbrook–Dryer)",

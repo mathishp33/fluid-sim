@@ -95,6 +95,7 @@ pub(crate) struct Snapshot {
     body_contact: Vec<[f64; 3]>,
     body_applied: Vec<[f64; 3]>,
     diag: super::multiphase::NumDiag,
+    dissolved: Vec<f64>,
 }
 
 impl MultiphaseSim {
@@ -184,6 +185,12 @@ impl MultiphaseSim {
                 sig = ph.sigma;
             }
         }
+        // tensions entre deux liquides présents
+        for &(a, b, s) in &self.reg.interfacial {
+            if s > sig && self.mass[a].iter().any(|&m| m > 1e-9) && self.mass[b].iter().any(|&m| m > 1e-9) {
+                sig = s;
+            }
+        }
         if self.surface_tension && sig > 0.0 {
             dt = dt.min(self.cap_safety * ((rmin + rmax) * dx.powi(3) / (4.0 * std::f64::consts::PI * sig)).sqrt());
         }
@@ -257,6 +264,7 @@ impl MultiphaseSim {
             mechanisms: self.mechanisms.clone(),
             body_force: self.body_force.clone(), body_force_visc: self.body_force_visc.clone(),
             body_contact: self.body_contact.clone(), body_applied: self.body_applied.clone(),
+            dissolved: self.dissolved.clone(),
         }
     }
 
@@ -268,7 +276,7 @@ impl MultiphaseSim {
             fusion_front, energy_input, tp_mix, flame_factor, heat_release, chem_heat, radiated, reacted, dt_chem, mfx, mfy, m_tot_old,
             flux_acc, time, last_dt, last_pressure_iters, step_count, dt_phase, pressure_clamped, last_newton_iters, last_friction_iters,
             friction_heat, viscous_heat, pc_dvol, bodies, contact_springs, mechanisms, body_force, body_force_visc, body_contact,
-            body_applied, diag,
+            body_applied, diag, dissolved,
         } = s;
         mass.clone_from(&self.mass); alpha.clone_from(&self.alpha); e.clone_from(&self.e); temp.clone_from(&self.temp); p.clone_from(&self.p);
         u.clone_from(&self.u); v.clone_from(&self.v); q_u.clone_from(&self.q_u); q_v.clone_from(&self.q_v); sigma.clone_from(&self.sigma);
@@ -289,6 +297,7 @@ impl MultiphaseSim {
         mechanisms.clone_from(&self.mechanisms);
         body_force.clone_from(&self.body_force); body_force_visc.clone_from(&self.body_force_visc);
         body_contact.clone_from(&self.body_contact); body_applied.clone_from(&self.body_applied);
+        dissolved.clone_from(&self.dissolved);
     }
 
     fn restore(&mut self, s: &Snapshot) {
@@ -307,6 +316,7 @@ impl MultiphaseSim {
         self.last_newton_iters = s.last_newton_iters; self.last_friction_iters = s.last_friction_iters; self.friction_heat = s.friction_heat;
         self.viscous_heat = s.viscous_heat;
         self.pc_dvol.clone_from(&s.pc_dvol);
+        self.dissolved.clone_from(&s.dissolved);
         // compteurs des garde-fous : ceux du pas annulé sont oubliés avec lui, pas les retours arrière (comptés après `restore`)
         let (rs, rc) = (self.diag.rollback_state, self.diag.rollback_courant);
         self.diag = s.diag;
@@ -585,6 +595,7 @@ impl MultiphaseSim {
         self.probe("rayonnement");
         lap(&mut prof, P_CHEM);
         self.phase_change_step(dt);
+        self.dissolution_step(dt);
         self.probe("changement de phase");
         // échange entre groupes d'une cellule mixte : en dernier, juste avant la projection, qui voit ainsi l'état qu'il produit
         // (son couplage χ entre dans la fermeture et la répartition du travail de pression)

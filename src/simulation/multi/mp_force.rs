@@ -47,16 +47,122 @@ impl MultiphaseSim {
     ///   uⁿ⁺¹ = uⁿ + dt F(xⁿ), qui amplifie chaque onde capillaire de √(1 + ω² dt²) par pas : les courants parasites d'une goutte au
     ///   repos croissaient sans fin (×4.5 en 0.2 s à R = 8 mailles). Tirée de xⁿ⁺¹, c'est un Euler symplectique, neutre tant que
     ///   ω dt < 2 — la borne capillaire du pas (Brackbill et al. 1992).
+    ///
+    /// Tensions entre liquides (`Registry::interfacial`), dès que deux groupes de liquides dont la paire a une tension sont
+    /// présents : décomposition de chaque tension de paire en coefficients par milieu, σ_GH = s_G + s_H (G, H : groupes de liquides
+    /// ou le gaz g), et force Σ_M s_M κ_M ∇α_M, chaque terme une CSF équilibrée sur le marqueur α_M de son milieu, sa courbure par
+    /// fonctions de hauteur (Smith, Solis et Chopp 2002 ; Kim 2005). Le terme du gaz est porté par le marqueur liquide ℓ = 1 − α_g
+    /// (κ et ∇ changent de signe tous deux). À une interface G | H ne restent que s_G + s_H = σ_GH ; exacte pour trois milieux
+    /// (gaz et deux liquides : la ligne triple suit le triangle de Neumann), moindres carrés au-delà. Un seul liquide : la force
+    /// ci-dessus, inchangée (s_g + s_G = σ_G). Un coefficient peut être négatif (huile qui s'étale sur l'eau) : seules les sommes
+    /// par paire sont des tensions.
     pub(crate) fn capillary_force(&self) -> (Vec<f64>, Vec<f64>) {
         use super::mp_par::{collect, MIN_LIGHT};
-        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let (nx, ny) = (self.nx, self.ny);
         let l = self.liquid_marker();
         let kap = self.curvature_field(&l);
         let liq = self.liquid_phases();
-        let sigma_c: Vec<f64> = collect(nx * ny, MIN_LIGHT, |c| {
-            let ell: f64 = liq.iter().map(|&k| self.alpha[k][c]).sum();
-            if ell < 1e-12 { 0.0 } else { liq.iter().map(|&k| self.alpha[k][c] * self.reg.phases[k].sigma).sum::<f64>() / ell }
-        });
+        let Some((s_g, media)) = self.interfacial_split() else {
+            let sigma_c: Vec<f64> = collect(nx * ny, MIN_LIGHT, |c| {
+                let ell: f64 = liq.iter().map(|&k| self.alpha[k][c]).sum();
+                if ell < 1e-12 { 0.0 } else { liq.iter().map(|&k| self.alpha[k][c] * self.reg.phases[k].sigma).sum::<f64>() / ell }
+            });
+            return self.csf_faces(&l, &kap, &|c| sigma_c[c]);
+        };
+        let (mut fx, mut fy) = self.csf_faces(&l, &kap, &|_| s_g);
+        for (members, s) in media {
+            if s == 0.0 {
+                continue;
+            }
+            let m: Vec<f64> = collect(nx * ny, MIN_LIGHT, |c| {
+                if self.is_solid(c) { 0.0 } else { members.iter().map(|&k| self.alpha[k][c]).sum::<f64>().clamp(0.0, 1.0) }
+            });
+            let km = self.curvature_field(&m);
+            let (gx, gy) = self.csf_faces(&m, &km, &|_| s);
+            fx.iter_mut().zip(&gx).for_each(|(a, b)| *a += b);
+            fy.iter_mut().zip(&gy).for_each(|(a, b)| *a += b);
+        }
+        (fx, fy)
+    }
+
+    /// Décomposition des tensions de paire (voir `capillary_force`) : (s_g, [(liquides du groupe G, s_G)]) pour les groupes de
+    /// liquides présents ; None sans tension entre deux liquides présents (la force n'a alors que le terme liquide–gaz). σ_Gg :
+    /// moyenne des tensions superficielles des liquides du groupe, pondérée par leurs masses ; σ_GH : la tension donnée pour une paire
+    /// de leurs liquides, sinon 0 (pas de tension entre eux, comme sans cette décomposition).
+    fn interfacial_split(&self) -> Option<(f64, Vec<(Vec<usize>, f64)>)> {
+        if self.reg.interfacial.is_empty() {
+            return None;
+        }
+        let present = |k: usize| self.mass[k].iter().any(|&m| m > 1e-9);
+        let mut media: Vec<(Vec<usize>, f64)> = vec![]; // (liquides du groupe, σ_Gg)
+        for g in &self.groups {
+            let members: Vec<usize> = g.iter().copied().filter(|&k| self.reg.phases[k].kind == super::phases::PhaseKind::Liquid).collect();
+            if members.is_empty() || !members.iter().any(|&k| present(k)) {
+                continue;
+            }
+            let mass: Vec<f64> = members.iter().map(|&k| self.mass[k].iter().map(|m| m.max(0.0)).sum::<f64>()).collect();
+            let mt: f64 = mass.iter().sum::<f64>().max(1e-300);
+            let sg = members.iter().zip(&mass).map(|(&k, m)| self.reg.phases[k].sigma * m).sum::<f64>() / mt;
+            media.push((members, sg));
+        }
+        let n = media.len();
+        let pair = |a: &[usize], b: &[usize]| -> Option<f64> {
+            self.reg.interfacial.iter().find(|&&(x, y, _)| (a.contains(&x) && b.contains(&y)) || (a.contains(&y) && b.contains(&x))).map(|q| q.2)
+        };
+        let mut rows: Vec<(Vec<f64>, f64)> = vec![];
+        let mut any = false;
+        for i in 0..n {
+            let mut r = vec![0.0; n + 1];
+            r[0] = 1.0;
+            r[i + 1] = 1.0;
+            rows.push((r, media[i].1));
+            for j in i + 1..n {
+                let s = pair(&media[i].0, &media[j].0);
+                any |= s.is_some();
+                let mut r = vec![0.0; n + 1];
+                r[i + 1] = 1.0;
+                r[j + 1] = 1.0;
+                rows.push((r, s.unwrap_or(0.0)));
+            }
+        }
+        if !any {
+            return None;
+        }
+        // moindres carrés : équations normales (n + 1 inconnues, quelques-unes), élimination de Gauss avec pivot partiel
+        let m = n + 1;
+        let mut a = vec![vec![0.0; m + 1]; m];
+        for (r, b) in &rows {
+            for p in 0..m {
+                for q in 0..m {
+                    a[p][q] += r[p] * r[q];
+                }
+                a[p][m] += r[p] * b;
+            }
+        }
+        for col in 0..m {
+            let piv = (col..m).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs())).unwrap();
+            a.swap(col, piv);
+            let d = a[col][col];
+            if d.abs() < 1e-300 {
+                return None;
+            }
+            for row in 0..m {
+                if row != col {
+                    let f = a[row][col] / d;
+                    for q in col..=m {
+                        a[row][q] -= f * a[col][q];
+                    }
+                }
+            }
+        }
+        let s: Vec<f64> = (0..m).map(|p| a[p][m] / a[p][p]).collect();
+        Some((s[0], media.into_iter().enumerate().map(|(i, (mem, _))| (mem, s[i + 1])).collect()))
+    }
+
+    /// Force capillaire CSF équilibrée σ κ ∇m aux faces u et v d'un marqueur m (N/m³), κ sa courbure, σ(c) par maille
+    fn csf_faces(&self, l: &[f64], kap: &[f64], sigma: &(dyn Fn(usize) -> f64 + Sync)) -> (Vec<f64>, Vec<f64>) {
+        use super::mp_par::{collect, MIN_LIGHT};
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         let face = |a: usize, b: usize| -> f64 {
             let (wa, wb) = (l[a] * (1.0 - l[a]), l[b] * (1.0 - l[b]));
             let (ka, kb) = (if kap[a].is_nan() { 0.0 } else { kap[a] }, if kap[b].is_nan() { 0.0 } else { kap[b] });
@@ -65,7 +171,7 @@ impl MultiphaseSim {
                 return 0.0;
             }
             let kf = (ka * wa + kb * wb) / w;
-            let sg = (sigma_c[a] * wa + sigma_c[b] * wb) / w;
+            let sg = (sigma(a) * wa + sigma(b) * wb) / w;
             sg * kf * (l[b] - l[a]) / dx
         };
         let fx = collect((nx + 1) * ny, MIN_LIGHT, |f| {

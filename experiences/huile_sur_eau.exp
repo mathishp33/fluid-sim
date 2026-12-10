@@ -1,0 +1,13 @@
+# Goutte d'huile posée sur l'eau, avec la tension huile–eau (0.025 N/m, matériaux « huile_et_eau ») : à la ligne où se rencontrent
+# l'air, l'huile et l'eau, les trois tensions tirent chacune de son côté. Ici σ_eau−air = 0.073 N/m l'emporte sur
+# σ_huile−air + σ_huile−eau = 0.057 N/m : la goutte s'étale en lentille de plus en plus mince sur l'eau (sans la tension huile–eau,
+# elle y flotte sans s'étaler).
+#   fluid-sim experience experiences/huile_sur_eau.exp
+
+matériaux "matériaux/huile_et_eau.json"
+départ scénario "Cuve vide" grille 80 x 40 maille 1 mm
+remplir rect (0, 0) (0.08, 0.02) avec "eau" à 20 °C
+remplir disque (0.04, 0.0215) rayon 5 mm avec "huile" à 20 °C
+
+mesurer toutes les 20 ms : masse "huile" dans rect (0, 0) (0.03, 0.04) comme "huile à gauche", masse "huile" dans rect (0.05, 0) (0.08, 0.04) comme "huile à droite", max vitesse dans partout
+simuler 1 s

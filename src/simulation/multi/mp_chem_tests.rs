@@ -2041,3 +2041,139 @@ fn methane_jet_anchor_diag() {
         eprintln!("carte j {j:2} {row}");
     }
 }
+
+/// Boîte fermée de 0.4 × 0.6 mm : une rangée d'eau, au-dessus de l'air et du CO2 (préréglage `gaz_dissous`) ; mailles de 0.1 mm,
+/// pour que l'eau s'équilibre vite (dx²/(2D) = 3 s)
+fn water_under_carbon_dioxide(co2_part: f64, aq_part: f64) -> MultiphaseSim {
+    let lib = MaterialLibrary::default().with_dissolved_co2();
+    let b = lib.build().unwrap();
+    assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+    let mut s = MultiphaseSim::new(4, 6, 1e-4, b.registry, b.ambient);
+    s.radiation = false;
+    s.surface_tension = false;
+    let (eau, air, co2, aq) = (idx(&s.reg, "eau"), idx(&s.reg, "air"), idx(&s.reg, CO2), idx(&s.reg, "CO2 dissous"));
+    s.paint_phase(move |_, y| if y < 1e-4 { Some(eau) } else { None });
+    let np = s.reg.phases.len();
+    for c in 0..s.nx * s.ny {
+        let water = s.alpha[eau][c] > 0.5;
+        for k in 0..np {
+            s.alpha[k][c] = 0.0;
+        }
+        if water {
+            s.alpha[aq][c] = aq_part;
+            s.alpha[eau][c] = 1.0 - aq_part;
+        } else {
+            s.alpha[co2][c] = co2_part;
+            s.alpha[air][c] = 1.0 - co2_part;
+        }
+    }
+    s.finalize_init(|_, _| 293.15);
+    s
+}
+
+#[test]
+fn carbon_dioxide_dissolves_in_water_up_to_henrys_law() {
+    let mut s = water_under_carbon_dioxide(0.5, 0.0);
+    let (eau, co2, aq) = (idx(&s.reg, "eau"), idx(&s.reg, CO2), idx(&s.reg, "CO2 dissous"));
+    let d = s.reg.dissolutions[0].clone();
+    // solubilité sous 1 atm de CO2 pur à 25 °C : 1.45 g/L (Sander 2015) ; deux tiers à 40 °C (van 't Hoff, 2400 K)
+    let sol = d.henry_at(298.15) * 101325.0 * 0.044009;
+    assert!((sol - 1.47).abs() < 0.03, "solubilité {sol} kg/m³");
+    assert!((d.henry_at(313.15) / d.henry_at(298.15) - 0.680).abs() < 0.01);
+    let m0 = s.total_mass(co2) + s.total_mass(aq);
+    let e0 = s.total_internal_energy() + s.kinetic_energy();
+    // l'eau s'approche de l'équilibre en dx²/(2D) = 3 s
+    while s.time < 40.0 {
+        s.step();
+        assert!(!s.diverged, "divergence à t = {}", s.time);
+    }
+    let m1 = s.total_mass(co2) + s.total_mass(aq);
+    assert!((m1 - m0).abs() < 1e-9 * m0, "CO2 non conservé : {m0} → {m1}");
+    let e1 = s.total_internal_energy() + s.kinetic_energy();
+    assert!((e1 - e0).abs() < 1e-6 * e0.abs(), "énergie {e0} → {e1}");
+    let gone = s.total_mass(aq) / m0;
+    assert!(gone > 0.05, "presque rien de dissous : {gone}");
+    // chaque colonne : l'eau en équilibre de Henry avec le gaz juste au-dessus, c = H(T) x p
+    let np = s.reg.phases.len();
+    for i in 0..s.nx {
+        let (l, g) = (s.idx(i, 0), s.idx(i, 1));
+        let t = s.phase_temp(eau, l);
+        let v_w = s.mass[eau][l] / s.reg.phases[eau].rho(s.p[l], t) + s.mass[aq][l] / s.reg.phases[aq].rho(s.p[l], t);
+        let c_d = s.mass[aq][l] / 0.044009 / v_w;
+        let n: f64 = (0..np).filter(|&k| s.reg.phases[k].is_gas()).map(|k| s.mass[k][g] / s.reg.phases[k].molar_mass).sum();
+        let p_co2 = s.mass[co2][g] / 0.044009 / n * s.p[g];
+        let c_eq = d.henry_at(t) * p_co2;
+        println!("colonne {i} : c = {c_d:.3} mol/m³, H p_CO2 = {c_eq:.3} mol/m³ (p_CO2 = {p_co2:.0} Pa, T = {t:.2} K)");
+        assert!((c_d - c_eq).abs() < 0.02 * c_eq, "colonne {i} : c = {c_d}, équilibre {c_eq}");
+    }
+    println!("dissous : {:.1} % du CO2, {:.3e} kg/m", 100.0 * gone, s.dissolved[0]);
+    assert!((s.dissolved[0] - s.total_mass(aq)).abs() < 1e-9 * m0);
+}
+
+#[test]
+fn supersaturated_water_degasses_through_its_surface_and_cools() {
+    // eau chargée de 3 g/L de CO2 (deux fois la saturation sous 1 atm de CO2 pur) sous de l'air sans CO2 : elle dégaze par sa
+    // surface ; la chaleur de dissolution (20 kJ/mol) est rendue au gaz qui sort : l'eau se refroidit, l'énergie est conservée
+    let mut s = water_under_carbon_dioxide(0.0, 3.0 / 1294.0);
+    let (eau, co2, aq) = (idx(&s.reg, "eau"), idx(&s.reg, CO2), idx(&s.reg, "CO2 dissous"));
+    let m0 = s.total_mass(co2) + s.total_mass(aq);
+    let e0 = s.total_internal_energy();
+    let (l, g) = (s.idx(1, 0), s.idx(1, 1));
+    let t0 = s.phase_temp(eau, l);
+    s.dissolution_step(1e-3);
+    assert!(s.mass[co2][g] > 0.0, "pas de dégazage");
+    assert!(s.dissolved[0] < 0.0);
+    assert!(s.phase_temp(eau, l) < t0, "l'eau ne se refroidit pas");
+    let m1 = s.total_mass(co2) + s.total_mass(aq);
+    assert!((m1 - m0).abs() < 1e-12 * m0, "CO2 non conservé");
+    let e1 = s.total_internal_energy();
+    assert!((e1 - e0).abs() < 1e-9 * e0.abs(), "énergie {e0} → {e1}");
+}
+
+/// Écart relatif de la masse de CO2 absorbée par de l'eau calme à la théorie de la pénétration, mailles de `dx` : CO2 pur sur
+/// 3 mm d'eau à 20 °C (10 fois la profondeur de pénétration), 5 mm de CO2, 60 s. Surface saturée à c_s = H(T) p, diffusion dans
+/// l'eau (milieu semi-infini) : m(t) = 2 c_s √(D t / π) (Higbie 1935). Tension de surface coupée (interface plane : sinon le pas
+/// capillaire rendrait l'essai très long ; elle n'a rien à faire ici) ; le pas est borné par la diffusion du gaz (dx²/D)
+fn penetration_gap(dx: f64) -> f64 {
+    let lib = MaterialLibrary::default().with_dissolved_co2();
+    let b = lib.build().unwrap();
+    let ny = (8e-3 / dx).round() as usize;
+    let mut s = MultiphaseSim::new(4, ny, dx, b.registry, b.ambient);
+    s.radiation = false;
+    s.surface_tension = false;
+    let (eau, co2, aq) = (idx(&s.reg, "eau"), idx(&s.reg, CO2), idx(&s.reg, "CO2 dissous"));
+    s.paint_phase(move |_, y| Some(if y < 3e-3 { eau } else { co2 }));
+    s.finalize_init(|_, _| 293.15);
+    let width = s.nx as f64 * s.dx;
+    let d = s.reg.dissolutions[0].clone();
+    let gas = s.idx(1, ny * 3 / 4);
+    let p0 = s.p[gas];
+    while s.time < 60.0 {
+        s.step();
+        assert!(!s.diverged);
+    }
+    let m = s.total_mass(aq) / width;
+    let p1 = s.p[gas];
+    let dif = s.reg.phases[aq].diffusivity_at(293.15, p1);
+    let c_s = d.henry_at(293.15) * 0.5 * (p0 + p1) * 0.044009;
+    let th = 2.0 * c_s * (dif * s.time / std::f64::consts::PI).sqrt();
+    println!("dx = {dx:.1e} m : absorbé {m:.4e} kg/m², théorie {th:.4e} ({:+.1} %)", 100.0 * (m / th - 1.0));
+    m / th - 1.0
+}
+
+#[test]
+fn still_water_absorbs_carbon_dioxide_as_the_penetration_theory_says() {
+    // √(D t) = 3.2 mailles de 0.1 mm : −5.9 %. (En mettant toute la maille d'interface à l'équilibre, la demi-maille au-dessus de
+    // son centre était saturée d'un coup : +12 %.) Convergence : `penetration_convergence_diag`
+    let gap = penetration_gap(1e-4);
+    assert!(gap.abs() < 0.08, "écart {gap}");
+}
+
+/// Convergence en maille de l'absorption (2 mailles plus fines : ~8 min) :
+/// `cargo test --release penetration_convergence_diag -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn penetration_convergence_diag() {
+    let (a, b) = (penetration_gap(1e-4), penetration_gap(5e-5));
+    println!("ordre apparent {:.2}", (a / b).abs().log2());
+}

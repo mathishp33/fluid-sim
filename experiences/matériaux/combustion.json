@@ -544,6 +544,8 @@
     }
   ],
   "fusions": [],
+  "dissolutions": [],
+  "interfacial": [],
   "reactions": [
     {
       "name": "combustion du méthane (Westbrook–Dryer)",

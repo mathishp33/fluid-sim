@@ -27,6 +27,17 @@ pub struct ChangeDef {
     pub p_ref: f64,
 }
 
+/// gaz qui se dissout dans un liquide (loi de Henry) défini par noms : le gaz, le fluide dissous (liquide miscible avec le
+/// solvant), H_cp à t_ref (mol/(m³·Pa)) et d ln H / d(1/T) (K) — `phases::Dissolution`
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DissolutionDef {
+    pub gas: String,
+    pub dissolved: String,
+    pub henry: f64,
+    pub t_ref: f64,
+    pub van_t_hoff: f64,
+}
+
 /// paire liquide ↔ solide granulaire (gel / fusion) définie par noms : température de fusion (K), chaleur latente (J/kg) ; surfusion
 /// (voir `phases::Fusion`)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -119,6 +130,10 @@ pub struct MaterialLibrary {
     pub changes: Vec<ChangeDef>,
     /// paires de fusion liquide ↔ solide granulaire (eau ↔ glace)
     pub fusions: Vec<FusionDef>,
+    /// gaz qui se dissolvent dans un liquide (loi de Henry)
+    pub dissolutions: Vec<DissolutionDef>,
+    /// tensions interfaciales entre deux liquides non miscibles (noms, σ en N/m)
+    pub interfacial: Vec<(String, String, f64)>,
     pub reactions: Vec<ReactionDef>,
     /// mélanges nommés (air sec, prémélanges…) : pinceaux et fluide ambiant possible
     pub mixtures: Vec<MixtureDef>,
@@ -134,6 +149,8 @@ impl Default for MaterialLibrary {
             miscible: vec![],
             changes: vec![ChangeDef { liquid: "eau".into(), vapor: "vapeur".into(), l_ref: 2.257e6, t_ref: 373.15, p_ref: 101325.0 }],
             fusions: vec![],
+            dissolutions: vec![],
+            interfacial: vec![],
             reactions: vec![],
             mixtures: vec![],
             ambient: "air".into(),
@@ -314,6 +331,14 @@ impl MaterialLibrary {
             if f.liquid == old { f.liquid = new.clone() }
             if f.solid == old { f.solid = new.clone() }
         }
+        for d in self.dissolutions.iter_mut() {
+            if d.gas == old { d.gas = new.clone() }
+            if d.dissolved == old { d.dissolved = new.clone() }
+        }
+        for (a, b, _) in self.interfacial.iter_mut() {
+            if *a == old { *a = new.clone() }
+            if *b == old { *b = new.clone() }
+        }
         for r in self.reactions.iter_mut() {
             for (n, _) in r.reactants.iter_mut().chain(r.products.iter_mut()).chain(r.modifiers.iter_mut()) {
                 if *n == old { *n = new.clone() }
@@ -341,6 +366,8 @@ impl MaterialLibrary {
         self.miscible.retain(|(a, b)| *a != old && *b != old);
         self.changes.retain(|c| c.liquid != old && c.vapor != old);
         self.fusions.retain(|f| f.liquid != old && f.solid != old);
+        self.dissolutions.retain(|d| d.gas != old && d.dissolved != old);
+        self.interfacial.retain(|(a, b, _)| *a != old && *b != old);
         self.reactions.retain(|r| !r.reactants.iter().chain(r.products.iter()).any(|(n, _)| *n == old));
         for r in self.reactions.iter_mut() {
             r.modifiers.retain(|(n, _)| *n != old);
@@ -459,6 +486,39 @@ impl MaterialLibrary {
             match (idx(a), idx(b)) {
                 (Some(x), Some(y)) if x != y => reg.set_miscible(x, y, true),
                 _ => warnings.push(format!("miscibilité « {a} ↔ {b} » ignorée : fluide inexistant")),
+            }
+        }
+        for (a, b, s) in &self.interfacial {
+            match (idx(a), idx(b)) {
+                (Some(x), Some(y)) if x != y => {
+                    if reg.phases[x].kind != PhaseKind::Liquid || reg.phases[y].kind != PhaseKind::Liquid {
+                        warnings.push(format!("tension « {a} | {b} » ignorée : il faut deux liquides"));
+                    } else if !(*s >= 0.0 && s.is_finite()) {
+                        warnings.push(format!("tension « {a} | {b} » ignorée : σ ≥ 0 attendue"));
+                    } else if reg.interfacial.iter().any(|q| (q.0 == x && q.1 == y) || (q.0 == y && q.1 == x)) {
+                        warnings.push(format!("tension « {a} | {b} » ignorée : déjà donnée"));
+                    } else {
+                        reg.interfacial.push((x, y, *s));
+                    }
+                }
+                _ => warnings.push(format!("tension « {a} | {b} » ignorée : fluide inexistant")),
+            }
+        }
+        // dissolutions : après les réactions et les changements de phase (référence d'énergie du gaz fixée)
+        for d in &self.dissolutions {
+            match (idx(&d.gas), idx(&d.dissolved)) {
+                (Some(g), Some(s)) => {
+                    if !reg.phases[g].is_gas() || reg.phases[s].kind != PhaseKind::Liquid {
+                        warnings.push(format!("dissolution « {} → {} » ignorée : il faut un gaz et un liquide", d.gas, d.dissolved));
+                    } else if reg.dissolutions.iter().any(|q| q.dissolved == s) {
+                        warnings.push(format!("dissolution « {} → {} » ignorée : le fluide dissous est déjà utilisé", d.gas, d.dissolved));
+                    } else if !(d.henry > 0.0 && d.t_ref > 0.0 && d.van_t_hoff.is_finite()) {
+                        warnings.push(format!("dissolution « {} → {} » ignorée : constante de Henry et température > 0", d.gas, d.dissolved));
+                    } else {
+                        reg.add_dissolution(g, s, d.henry, d.t_ref, d.van_t_hoff);
+                    }
+                }
+                _ => warnings.push(format!("dissolution « {} → {} » ignorée : fluide inexistant", d.gas, d.dissolved)),
             }
         }
         warnings.extend(reg.validate());
@@ -890,6 +950,51 @@ impl MaterialLibrary {
         l
     }
 
+    /// Dioxyde de carbone (gaz, miscible avec l'air) et sa dissolution dans l'eau (loi de Henry : H = 3.3e-4 mol/(m³·Pa) à 25 °C,
+    /// d ln H / d(1/T) = 2400 K, Sander 2015), sous la forme du fluide « CO2 dissous », miscible avec l'eau (eau ajoutée si absente)
+    pub fn with_dissolved_co2(&self) -> MaterialLibrary {
+        let mut l = self.clone();
+        if l.fluid_index("eau").is_none() {
+            l.fluids.push(Phase::water());
+        }
+        if l.fluid_index(CO2).is_none() {
+            l.fluids.extend(combustion_fluids().into_iter().filter(|p| p.name == CO2));
+        }
+        let aq = Phase::dissolved_co2();
+        if l.fluid_index(&aq.name).is_none() {
+            l.fluids.push(aq.clone());
+        }
+        if !l.is_miscible("eau", &aq.name) {
+            l.set_miscible("eau", &aq.name, true);
+        }
+        let gases: Vec<String> = l.fluids.iter().filter(|p| p.is_gas() && p.name != CO2).map(|p| p.name.clone()).collect();
+        let ambient_gas = gases.iter().find(|g| **g == l.ambient).or(gases.first()).cloned();
+        if let Some(a) = ambient_gas {
+            if !l.is_miscible(&a, CO2) {
+                l.set_miscible(&a, CO2, true);
+            }
+        }
+        if !l.dissolutions.iter().any(|d| d.dissolved == aq.name) {
+            l.dissolutions.push(DissolutionDef { gas: CO2.into(), dissolved: aq.name, henry: 3.3e-4, t_ref: 298.15, van_t_hoff: 2400.0 });
+        }
+        l
+    }
+
+    /// Tension interfaciale entre l'huile (végétale) et l'eau : 0.025 N/m (huile de soja, 0.024–0.031 selon les mesures) ; huile et eau
+    /// ajoutées si absentes. Étalement : σ_eau−air > σ_huile−air + σ_huile−eau (0.073 > 0.057), une goutte d'huile s'étale sur l'eau
+    pub fn with_oil_water_tension(&self) -> MaterialLibrary {
+        let mut l = self.clone();
+        for p in [Phase::water(), Phase::oil()] {
+            if l.fluid_index(&p.name).is_none() {
+                l.fluids.push(p);
+            }
+        }
+        if !l.interfacial.iter().any(|(a, b, _)| (a == "eau" && b == "huile") || (a == "huile" && b == "eau")) {
+            l.interfacial.push(("huile".into(), "eau".into(), 0.025));
+        }
+        l
+    }
+
     /// Sable grossier (grains de 2 mm : le lit est perméable et se fluidise, scénario « lit fluidisé »)
     pub fn with_coarse_sand(&self) -> MaterialLibrary {
         let mut l = self.clone();
@@ -982,6 +1087,8 @@ impl MaterialLibrary {
             ("eau_surfondue", d.with_supercooled_water()),
             ("cire", d.with_wax()),
             ("lave", d.with_lava()),
+            ("gaz_dissous", d.with_dissolved_co2()),
+            ("huile_et_eau", d.with_oil_water_tension()),
             ("tout", all),
         ]
     }

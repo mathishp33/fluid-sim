@@ -174,6 +174,12 @@ pub fn gpu_unsupported_reason(sim: &MultiphaseSim) -> Option<String> {
     if !sim.smooth_solids.is_empty() {
         return Some(format!("{} solide(s) lisse(s) : leurs bords coupés se calculent sur le CPU pour l'instant", sim.smooth_solids.len()));
     }
+    if !sim.reg.interfacial.is_empty() {
+        return Some("tension entre deux liquides : elle se calcule sur le CPU pour l'instant".into());
+    }
+    if !sim.reg.dissolutions.is_empty() {
+        return Some("dissolution des gaz (loi de Henry) : elle se calcule sur le CPU pour l'instant".into());
+    }
     None
 }
 
