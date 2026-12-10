@@ -104,9 +104,12 @@ pub struct MultiphaseSim {
     /// mailles où plusieurs corps sont présents : fraction de chacun (`for_face_shares`)
     #[serde(skip)]
     pub(crate) body_shared: super::mp_bodies::SharedCells,
-    /// polygone de chaque corps à la position de `body_frac`
+    /// morceaux convexes de chaque corps (un, sauf corps composé) à la position de `body_frac`
     #[serde(skip)]
-    pub(crate) body_polys: Vec<Vec<[f64; 2]>>,
+    pub(crate) body_polys: Vec<Vec<Vec<[f64; 2]>>>,
+    /// contour de chaque corps (`RigidBody::world_outline`) à la position de `body_frac`
+    #[serde(skip)]
+    pub(crate) body_outlines: Vec<Vec<[[f64; 2]; 2]>>,
     /// force du fluide sur chaque corps à la dernière projection : (Fx, Fy) en N/m et couple autour du centre de masse en N
     #[serde(skip)]
     pub body_force: Vec<[f64; 3]>,
@@ -458,6 +461,7 @@ impl MultiphaseSim {
             body_owner: vec![],
             body_shared: Default::default(),
             body_polys: vec![],
+            body_outlines: vec![],
             body_force: vec![],
             body_force_visc: vec![],
             body_contact: vec![],

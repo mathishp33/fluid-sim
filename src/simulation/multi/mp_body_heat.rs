@@ -1,7 +1,7 @@
 //! Chaleur des corps rigides (solides mobiles, étape 5 de SOLID.md) : une température par corps, de capacité M c_p — valable pour un
 //! corps dont le nombre de Biot est faible (métal) —, qui échange avec le fluide des mailles que traverse son bord.
 
-use super::mp_bodies::boundary_pieces;
+use super::mp_bodies::outline_pieces;
 use super::multiphase::MultiphaseSim;
 
 impl MultiphaseSim {
@@ -31,14 +31,14 @@ impl MultiphaseSim {
             let (kb, cap_b, tb, poly) = {
                 let b = &self.bodies[k];
                 let mat = &self.reg.solids[b.material];
-                (mat.conductivity, b.density(mat.rho) * b.shape.area() * mat.cp, b.temp, b.world_vertices())
+                (mat.conductivity, b.density(mat.rho) * b.shape.area() * mat.cp, b.temp, b.world_outline())
             };
             if !(cap_b > 0.0) {
                 continue;
             }
             // longueur du bord dans chaque maille fluide (un morceau posé sur une ligne de la grille compte pour la maille extérieure)
             let mut len: Vec<(usize, f64)> = vec![];
-            for (c, p, q) in boundary_pieces(&poly, nx, ny, dx) {
+            for (c, p, q) in outline_pieces(&poly, nx, ny, dx) {
                 if self.is_solid(c) {
                     continue;
                 }

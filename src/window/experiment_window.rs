@@ -342,6 +342,8 @@ pub struct ExperimentWindow {
     body_pivot: PivotAt,
     body_locked: [bool; 3],
     body_rho: f64,
+    /// outil « percer » : la forme tracée est retirée du dernier corps du protocole (`corps … moins …`) au lieu d'en poser un
+    body_pierce: bool,
     body_rebound: f64,
     body_friction: f64,
     /// groupe de contact du corps (1 : celui de tous les corps, sauf mention)
@@ -440,6 +442,7 @@ impl ExperimentWindow {
             body_pivot: PivotAt::None,
             body_locked: [false; 3],
             body_rho: 0.0,
+            body_pierce: false,
             body_rebound: crate::simulation::multi::mp_bodies::DEFAULT_RESTITUTION,
             body_friction: crate::simulation::multi::mp_bodies::DEFAULT_FRICTION,
             body_group: 1,
@@ -926,6 +929,7 @@ impl ExperimentWindow {
             _ => {}
         }
         if self.tool == CiTool::Body {
+            ui.checkbox(&mut self.body_pierce, "Percer : le disque ou le rectangle tracé est retiré du dernier corps posé (corps composé)");
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.body_mode, BodyMode::Fixed, "Fixe");
                 ui.selectable_value(&mut self.body_mode, BodyMode::Imposed, "Mouvement imposé");
@@ -1268,6 +1272,42 @@ impl ExperimentWindow {
     }
 
     /// ajoute une ligne de conditions initiales et reconstruit l'aperçu depuis le texte
+    /// Outil « percer » : retire le disque ou le rectangle `zone` du dernier corps du protocole — « moins disque … » ou « moins
+    /// rect … » inséré avant son matériau (corps composé) —, puis refait l'aperçu. Pas pendant une expérience (un corps posé ne
+    /// change pas de forme).
+    fn pierce_last_body(&mut self, zone: &Zone, live: bool) {
+        if live {
+            self.status = "Percer : seulement sur l'état de départ (un corps posé ne change pas de forme)".into();
+            return;
+        }
+        let cut = match zone {
+            Zone::Rect { a, b } => format!("moins rect {} {}", fmt_point(*a), fmt_point(*b)),
+            Zone::Disque { c, r } => format!("moins disque {} rayon {}", fmt_point(*c), fmt_num(*r)),
+            _ => return,
+        };
+        let mut lines: Vec<String> = self.text.lines().map(str::to_string).collect();
+        let Some(n) = lines.iter().rposition(|l| l.trim_start().starts_with("corps ")) else {
+            self.status = "Percer : aucun corps dans le protocole".into();
+            return;
+        };
+        let Some(q) = lines[n].find('"') else {
+            self.status = format!("Percer : ligne {} sans matériau", n + 1);
+            return;
+        };
+        let old = lines[n].clone();
+        lines[n] = format!("{}{cut} {}", &old[..q], &old[q..]);
+        let mut t = lines.join("\n");
+        t.push('\n');
+        self.text = t;
+        self.last_insert = None;
+        self.rebuild_preview();
+        self.status = if self.errors.is_empty() {
+            format!("Ligne {} percée : {}", n + 1, lines[n].trim())
+        } else {
+            format!("Ligne {} percée, mais : {}", n + 1, self.errors[0])
+        };
+    }
+
     fn commit_line(&mut self, line: String) {
         let (t, n) = insert_initial_line(&self.text, &line);
         self.text = t;
@@ -1637,6 +1677,10 @@ impl ExperimentWindow {
                         let r = if body { self.radius.max(1) } else { self.radius } as f64 * dx;
                         let pts = std::mem::take(&mut self.stroke);
                         let zone = if pts.len() == 1 || body { Zone::Disque { c: pts[0], r } } else { Zone::Trait { pts, r } };
+                        if body && self.body_pierce {
+                            self.pierce_last_body(&zone, live);
+                            return;
+                        }
                         let line = self.tool_line(&zone);
                         if live {
                             self.record_gesture(line);
@@ -1652,6 +1696,10 @@ impl ExperimentWindow {
                         let (j0, j1) = (a.1.min(b.1), a.1.max(b.1));
                         let zone = Zone::Rect { a: [i0 as f64 * dx, j0 as f64 * dx], b: [(i1 + 1) as f64 * dx, (j1 + 1) as f64 * dx] };
                         self.last_rect = Some(zone.clone());
+                        if self.tool == CiTool::Body && self.body_pierce {
+                            self.pierce_last_body(&zone, live);
+                            return;
+                        }
                         let line = self.tool_line(&zone);
                         if live {
                             self.record_gesture(line);
@@ -1697,11 +1745,10 @@ impl ExperimentWindow {
         // corps rigides : leur contour à leur position courante (ils peuvent bouger pendant l'expérience)
         if let Some(s) = self.shown() {
             for b in &s.bodies {
-                let mut pts: Vec<Pos2> = b.world_vertices().iter().map(|p| self.to_screen(rect, *p)).collect();
-                if let Some(&f) = pts.first() {
-                    pts.push(f);
+                for l in b.outline_lines() {
+                    let pts: Vec<Pos2> = l.iter().map(|p| self.to_screen(rect, *p)).collect();
+                    painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, body_outline(b.contact_groups))));
                 }
-                painter.add(egui::Shape::line(pts, Stroke::new(1.5_f32, body_outline(b.contact_groups))));
             }
         }
         // zones des actions, destinations des téléporteurs, relevés des mesures et des régulateurs (les mêmes que dans les vidéos)
@@ -1948,6 +1995,39 @@ mod tests {
         }
         let s = &r.sim;
         assert!(s.special[s.idx(26, 2)] == Some(MpEffect::Accelerator { ax: 0.0, ay: 20.0 }), "{:?}", s.special[s.idx(26, 2)]);
+    }
+
+    #[test]
+    fn the_pierce_tool_cuts_a_hole_in_the_last_body() {
+        let ctx = egui::Context::default();
+        let mut w = window("départ scénario \"cuve vide\" grille 40 x 30 maille 1 cm\nsimuler 10 ms\n");
+        w.tab = Tab::Initial;
+        w.tool = CiTool::Body;
+        w.solid = "acier".into();
+        w.shape = Shape::Rect;
+        frame(&ctx, &mut w, vec![]);
+        frame(&ctx, &mut w, vec![]);
+        let path = [at(&w, 5, 5), at(&w, 24, 14)];
+        drag(&ctx, &mut w, &path);
+        // percer : un trou rond au clic, une fenêtre tirée — dans le même corps
+        w.body_pierce = true;
+        w.shape = Shape::Brush;
+        w.radius = 3;
+        let path = [at(&w, 10, 10)];
+        drag(&ctx, &mut w, &path);
+        w.shape = Shape::Rect;
+        let path = [at(&w, 17, 8), at(&w, 20, 11)];
+        drag(&ctx, &mut w, &path);
+        assert!(
+            w.text.contains("corps rect (0.05, 0.05) (0.25, 0.15) moins disque (0.105, 0.105) rayon 0.03 moins rect (0.17, 0.08) (0.21, 0.12) \"acier\""),
+            "{}",
+            w.text
+        );
+        assert!(w.errors.is_empty(), "{:?}", w.errors);
+        let s = w.preview.as_ref().unwrap();
+        assert_eq!(s.bodies.len(), 1);
+        let area: f64 = s.body_frac.iter().sum::<f64>() * s.dx * s.dx;
+        assert!((area - (0.02 - std::f64::consts::PI * 9e-4 - 0.0016)).abs() < 1e-9, "aire {area}");
     }
 
     #[test]

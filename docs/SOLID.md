@@ -864,13 +864,41 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   `a_disc_dropped_in_water_keeps_its_added_mass_…` échoue (C_a jusqu'à 1.15). À reprendre avec la croissance apparente du corps
   (faces A < ½), les deux ensemble.
 
+**Corps composés (faits le 2026-12-10).**
+- Syntaxe : une forme simple puis d'autres ajoutées (`plus`) ou retirées (`moins`), dans l'ordre :
+  `corps rect (0.05, 0.05) (0.15, 0.09) moins disque (0.08, 0.07) rayon 1 cm plus disque (0.15, 0.07) rayon 1.5 cm "acier"`.
+  Plaque percée, anneau, équerre en L, bras percé, roue à rayons ; aussi pour les pièces d'un mécanisme. Outil « Percer » de la
+  fenêtre : le disque ou le rectangle tracé est retiré du dernier corps du protocole.
+- Représentation (`Shape::Compound`) : morceaux convexes DISJOINTS et contour orienté (matière à gauche).
+  - Chaque ajout est diminué des morceaux déjà là, chaque retrait est ôté de tous les morceaux : différence de deux convexes A \ B
+    en morceaux convexes, un par côté de B (ce qui reste de A du côté extérieur de ce côté, le reste réduit à son côté
+    intérieur). Deux morceaux dont l'enveloppe convexe n'a pas plus d'aire qu'eux deux sont fondus.
+  - Un trou rond de 96 côtés donne 96 morceaux : un convexe hors d'un trou convexe n'en touche qu'un côté, c'est le minimum.
+  - Contour : les côtés des morceaux, coupés aux sommets des autres posés dessus, moins les parties communes à deux morceaux.
+- Aire, centre et inertie : sommes exactes sur les morceaux, ce qui vaut puisqu'ils sont disjoints. Vérifié à 1e-12 près, ainsi
+  que le contour (½ ∮ x × dx = aire, et la longueur du bord) et Σ α dx² à tous les angles
+  (`compound_bodies_have_exact_area_inertia_and_a_closed_outline`).
+- Ce qui demande un convexe se fait morceau par morceau :
+  - fraction de maille : aires sommées par corps, et l'inclusion–exclusion des recouvrements saute les paires d'un même corps ;
+  - aire balayée de `carry_fluid` ;
+  - partie d'un segment dans le corps : intervalles des morceaux voisins mis bout à bout ;
+  - contacts : axes séparateurs par paire de morceaux, distance signée du morceau le plus profond.
+- Ce qui se fait sur le bord passe par le contour : forces de pression et de frottement (`body_couplings`), pression cachée,
+  chaleur, recouvrements, tracé. L'eau d'un trou appuie sur son bord : une plaque percée de la densité de l'eau est en équilibre
+  à 1e-5 près, poussée = ρ g × l'aire de la plaque sans le trou (`a_holed_body_as_dense_as_the_water_stays_where_it_is`).
+- Contacts : un anneau pend à une cheville passée dans son trou (`a_ring_hangs_on_a_peg_through_its_hole`).
+- Limite connue : un côté commun à deux morceaux d'un même corps peut donner, dans un contact, une normale de plus. Elle sépare
+  encore les corps, mais un corps qui glisse sur la jointure peut en être freiné.
+
 ## 9. Choix (validés le 2026-11-24)
 
-- Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone).
+- Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone), et leurs unions et différences (corps composés,
+  2026-12-10).
 - Couplage par domaine fictif (phase rigide dans le mélange), avec repli monolithique si les corps légers posent problème. Le repli
   a servi dès l'étape 3 : les vitesses des corps libres sont des inconnues de la projection.
 - Ordre : corps fixes, puis mouvement imposé, puis mouvement libre, puis contacts (faits) ; une température par corps au début.
-- Pas de corps de forme quelconque au début : plus tard, par décomposition en polygones convexes.
+- Pas de corps de forme quelconque au début : plus tard, par décomposition en polygones convexes (faite le 2026-12-10 : corps
+  composés, § 8).
 
 ## Références
 

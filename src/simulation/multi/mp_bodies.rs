@@ -23,7 +23,9 @@
 //! * Ce qui reste (corps mobiles, chaleur du corps, grains, GPU) : SOLID.md § 7. Le GPU refuse les scènes avec des corps.
 //!
 //! * Formes convexes : disque (polygone régulier de `DISC_SIDES` côtés, de même aire que le disque : écart au cercle < 0.04 % du
-//!   rayon), rectangle, polygone convexe quelconque (recentré sur son centre de masse).
+//!   rayon), rectangle, polygone convexe quelconque (recentré sur son centre de masse). Corps composé (`Shape::Compound`) : union
+//!   et différence de ces formes, en morceaux convexes disjoints ; chaque calcul qui demande un convexe (fraction de maille, aire
+//!   balayée, partie d'un segment dans le corps, contacts) se fait morceau par morceau, et ceux du bord sur son contour.
 //! * Fraction de maille : intersection exacte du polygone et du carré de la maille (découpage de Sutherland–Hodgman) ;
 //!   Σ α dx² = aire du corps, sans marches d'escalier.
 //! * Mouvement rigide : v(p) = V + ω × (p − G). Contraintes : axes bloqués un par un (x, y, rotation), pivot (rotation pure autour
@@ -51,6 +53,10 @@ fn cross(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     [a[0] - b[0], a[1] - b[1]]
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
 }
 
 /// a + t (b − a)
@@ -95,6 +101,9 @@ pub enum Shape {
     Rect { w: f64, h: f64 },
     /// polygone convexe, sens trigonométrique, centre de masse à l'origine (construit par `Shape::polygon`)
     Polygon { pts: Vec<[f64; 2]> },
+    /// Corps composé (`Shape::compound`) : morceaux convexes DISJOINTS (sens trigonométrique), centre de masse à l'origine, et les
+    /// côtés de son bord, orientés la matière à gauche (normale sortante à droite), sans les parties communes à deux morceaux.
+    Compound { pieces: Vec<Vec<[f64; 2]>>, outline: Vec<[[f64; 2]; 2]> },
 }
 
 impl Shape {
@@ -126,7 +135,60 @@ impl Shape {
         Ok((Shape::Polygon { pts: v.iter().map(|p| sub(*p, g)).collect() }, g))
     }
 
-    /// Sommets dans le repère du corps, sens trigonométrique (disque : polygone régulier de même aire).
+    /// Corps composé de polygones convexes (repère du domaine, dans un sens ou dans l'autre) ajoutés (true) ou retirés (false) dans
+    /// l'ordre : chaque ajout moins les morceaux déjà là, chaque retrait ôté de tous les morceaux (`convex_difference`) — les
+    /// morceaux restent convexes et disjoints, l'aire, le centre et l'inertie sont leurs sommes exactes. Deux morceaux dont l'union
+    /// est convexe sont fondus (`merge_convex_pieces`) ; un seul morceau donne un `Polygon`. Recentré sur son centre de masse, dont
+    /// la position est retournée aussi.
+    pub fn compound(ops: &[(bool, Vec<[f64; 2]>)]) -> Result<(Shape, [f64; 2]), String> {
+        let scale = ops.iter().flat_map(|(_, p)| p.iter()).fold(0.0f64, |m, p| m.max(p[0].abs()).max(p[1].abs())).max(1e-300);
+        let tiny = 1e-12 * scale * scale;
+        let mut pieces: Vec<Vec<[f64; 2]>> = vec![];
+        for (add, p) in ops {
+            let mut p = clean_polygon(p, 1e-12 * scale);
+            if polygon_area(&p) < 0.0 {
+                p.reverse();
+            }
+            if *add {
+                let mut frag = vec![p];
+                for q in &pieces {
+                    frag = frag.iter().flat_map(|f| convex_difference(f, q, tiny, scale)).collect();
+                }
+                pieces.extend(frag);
+            } else {
+                pieces = pieces.iter().flat_map(|f| convex_difference(f, &p, tiny, scale)).collect();
+            }
+        }
+        merge_convex_pieces(&mut pieces, tiny, scale);
+        let (mut a, mut gx, mut gy) = (0.0, 0.0, 0.0);
+        for p in &pieces {
+            let (ai, ci, _) = polygon_moments(p);
+            a += ai;
+            gx += ai * ci[0];
+            gy += ai * ci[1];
+        }
+        if !(a > 1e3 * tiny) {
+            return Err("corps composé vide : ce qui est retiré couvre tout ce qui est ajouté".into());
+        }
+        let g = [gx / a, gy / a];
+        let pieces: Vec<Vec<[f64; 2]>> = pieces.iter().map(|p| p.iter().map(|q| sub(*q, g)).collect()).collect();
+        if pieces.len() == 1 {
+            return Ok((Shape::Polygon { pts: pieces[0].clone() }, g));
+        }
+        let outline = compound_outline(&pieces, scale);
+        Ok((Shape::Compound { pieces, outline }, g))
+    }
+
+    /// Côtés du bord de la forme, dans son repère : (p, q) avec la matière à gauche de p → q.
+    pub fn local_outline(&self) -> Vec<[[f64; 2]; 2]> {
+        match self {
+            Shape::Compound { outline, .. } => outline.clone(),
+            _ => polygon_edges(&self.local_vertices()),
+        }
+    }
+
+    /// Sommets dans le repère du corps, sens trigonométrique (disque : polygone régulier de même aire). Corps composé : les sommets
+    /// de tous ses morceaux, à la suite (pour une boîte englobante ou un rayon : ce n'est pas un polygone).
     pub fn local_vertices(&self) -> Vec<[f64; 2]> {
         match self {
             Shape::Disc { r } => {
@@ -138,6 +200,7 @@ impl Shape {
             }
             Shape::Rect { w, h } => vec![[-0.5 * w, -0.5 * h], [0.5 * w, -0.5 * h], [0.5 * w, 0.5 * h], [-0.5 * w, 0.5 * h]],
             Shape::Polygon { pts } => pts.clone(),
+            Shape::Compound { pieces, .. } => pieces.concat(),
         }
     }
 
@@ -146,6 +209,7 @@ impl Shape {
             Shape::Disc { r } => std::f64::consts::PI * r * r,
             Shape::Rect { w, h } => w * h,
             Shape::Polygon { pts } => polygon_area(pts),
+            Shape::Compound { pieces, .. } => pieces.iter().map(|p| polygon_area(p)).sum(),
         }
     }
 
@@ -158,6 +222,8 @@ impl Shape {
                 let (a, c, j) = polygon_moments(pts);
                 j - a * (c[0] * c[0] + c[1] * c[1])
             }
+            // (centre de masse à l'origine : somme des moments des morceaux autour de l'origine)
+            Shape::Compound { pieces, .. } => pieces.iter().map(|p| polygon_moments(p).2).sum(),
         }
     }
 
@@ -380,10 +446,41 @@ impl RigidBody {
         }
     }
 
-    /// Sommets dans le repère du domaine.
+    /// Sommets dans le repère du domaine (corps composé : ceux de tous ses morceaux, `Shape::local_vertices`).
     pub fn world_vertices(&self) -> Vec<[f64; 2]> {
+        self.shape.local_vertices().iter().map(|p| self.to_world(*p)).collect()
+    }
+
+    /// point du repère du corps dans le repère du domaine
+    fn to_world(&self, p: [f64; 2]) -> [f64; 2] {
         let (s, c) = self.angle.sin_cos();
-        self.shape.local_vertices().iter().map(|p| [self.pos[0] + c * p[0] - s * p[1], self.pos[1] + s * p[0] + c * p[1]]).collect()
+        [self.pos[0] + c * p[0] - s * p[1], self.pos[1] + s * p[0] + c * p[1]]
+    }
+
+    /// Morceaux convexes dans le repère du domaine (un seul, sauf pour un corps composé).
+    pub fn world_pieces(&self) -> Vec<Vec<[f64; 2]>> {
+        match &self.shape {
+            Shape::Compound { pieces, .. } => pieces.iter().map(|p| p.iter().map(|q| self.to_world(*q)).collect()).collect(),
+            _ => vec![self.world_vertices()],
+        }
+    }
+
+    /// Côtés du bord dans le repère du domaine (`Shape::local_outline`).
+    pub fn world_outline(&self) -> Vec<[[f64; 2]; 2]> {
+        self.shape.local_outline().iter().map(|e| [self.to_world(e[0]), self.to_world(e[1])]).collect()
+    }
+
+    /// Contour à tracer : lignes brisées des côtés du bord qui se suivent (une seule, fermée — dernier point = premier —, pour un
+    /// corps simple).
+    pub fn outline_lines(&self) -> Vec<Vec<[f64; 2]>> {
+        let mut out: Vec<Vec<[f64; 2]>> = vec![];
+        for [p, q] in self.world_outline() {
+            match out.last_mut() {
+                Some(l) if l.last().is_some_and(|e| (e[0] - p[0]).hypot(e[1] - p[1]) <= 1e-12 * (1.0 + p[0].abs() + p[1].abs())) => l.push(q),
+                _ => out.push(vec![p, q]),
+            }
+        }
+        out
     }
 
     pub fn mass(&self, rho: f64) -> f64 {
@@ -599,6 +696,195 @@ impl RigidBody {
     }
 }
 
+/// côtés p → q d'un polygone, dans l'ordre de ses sommets
+fn polygon_edges(p: &[[f64; 2]]) -> Vec<[[f64; 2]; 2]> {
+    (0..p.len()).map(|i| [p[i], p[(i + 1) % p.len()]]).collect()
+}
+
+/// Polygone sans sommets confondus (à `tol` près) ni sommets alignés avec leurs voisins (côtés de longueur ≥ tol, écart à la
+/// droite ≤ tol) : ce que laisse un découpage dont des sommets tombent sur la droite de coupe.
+fn clean_polygon(p: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
+    let mut v: Vec<[f64; 2]> = vec![];
+    for &q in p {
+        if v.last().map_or(true, |l| (q[0] - l[0]).hypot(q[1] - l[1]) > tol) {
+            v.push(q);
+        }
+    }
+    while v.len() > 1 && (v[0][0] - v[v.len() - 1][0]).hypot(v[0][1] - v[v.len() - 1][1]) <= tol {
+        v.pop();
+    }
+    loop {
+        let n = v.len();
+        if n < 3 {
+            return v;
+        }
+        let k = (0..n).find(|&i| {
+            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            let d = sub(c, a);
+            let len = d[0].hypot(d[1]);
+            len <= tol || (cross(d, sub(b, a)) / len).abs() <= tol
+        });
+        match k {
+            Some(i) => {
+                v.remove(i);
+            }
+            None => return v,
+        }
+    }
+}
+
+/// partie du polygone convexe `poly` à gauche de la droite a → b (Sutherland–Hodgman sur un demi-plan)
+fn clip_half(poly: &[[f64; 2]], a: [f64; 2], b: [f64; 2]) -> Vec<[f64; 2]> {
+    let d = sub(b, a);
+    let side = |p: [f64; 2]| cross(d, sub(p, a));
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for k in 0..poly.len() {
+        let (p, q) = (poly[k], poly[(k + 1) % poly.len()]);
+        let (sp, sq) = (side(p), side(q));
+        if sp >= 0.0 {
+            out.push(p);
+        }
+        if (sp >= 0.0) != (sq >= 0.0) {
+            let t = sp / (sp - sq);
+            out.push(lerp(p, q, t));
+        }
+    }
+    out
+}
+
+/// A \ B pour deux polygones convexes (sens trigonométrique) : morceaux convexes disjoints. Pour chaque côté de B, ce qui reste
+/// de A du côté extérieur de ce côté est un morceau, et le reste est réduit à son côté intérieur ; ce qui reste à la fin est
+/// A ∩ B. Morceaux d'aire ≤ `tiny` écartés ; `scale` : taille des coordonnées (tolérance des sommets alignés).
+fn convex_difference(a: &[[f64; 2]], b: &[[f64; 2]], tiny: f64, scale: f64) -> Vec<Vec<[f64; 2]>> {
+    let (ba, bb) = (bbox_of(a.iter().copied()), bbox_of(b.iter().copied()));
+    if ba[2] <= bb[0] || ba[0] >= bb[2] || ba[3] <= bb[1] || ba[1] >= bb[3] || polygon_area(&clip_convex(a, b)).abs() <= tiny {
+        return vec![a.to_vec()];
+    }
+    let mut out = vec![];
+    let mut rest = a.to_vec();
+    let n = b.len();
+    for e in 0..n {
+        let (p, q) = (b[e], b[(e + 1) % n]);
+        let outside = clean_polygon(&clip_half(&rest, q, p), 1e-12 * scale);
+        if polygon_area(&outside) > tiny {
+            out.push(outside);
+        }
+        rest = clean_polygon(&clip_half(&rest, p, q), 1e-12 * scale);
+        if polygon_area(&rest) <= tiny {
+            break;
+        }
+    }
+    out
+}
+
+/// enveloppe convexe de points (chaîne monotone d'Andrew), sens trigonométrique, sans sommets alignés
+fn convex_hull(pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let mut p = pts.to_vec();
+    p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let mut h: Vec<[f64; 2]> = Vec::with_capacity(2 * p.len());
+    for pass in 0..2 {
+        let start = h.len();
+        let it: Box<dyn Iterator<Item = &[f64; 2]>> = if pass == 0 { Box::new(p.iter()) } else { Box::new(p.iter().rev()) };
+        for &q in it {
+            while h.len() >= start + 2 && cross(sub(h[h.len() - 1], h[h.len() - 2]), sub(q, h[h.len() - 2])) <= 0.0 {
+                h.pop();
+            }
+            h.push(q);
+        }
+        h.pop();
+    }
+    h
+}
+
+/// Fond deux à deux les morceaux convexes disjoints dont l'union est convexe (son enveloppe n'a pas plus d'aire qu'eux deux, à
+/// 1e-9 près) : moins de morceaux pour les fractions de maille et les contacts.
+fn merge_convex_pieces(pieces: &mut Vec<Vec<[f64; 2]>>, tiny: f64, scale: f64) {
+    loop {
+        let bbs: Vec<[f64; 4]> = pieces.iter().map(|p| bbox_of(p.iter().copied())).collect();
+        let tol = 1e-9 * scale;
+        let mut merged = None;
+        'outer: for i in 0..pieces.len() {
+            for j in i + 1..pieces.len() {
+                let (a, b) = (bbs[i], bbs[j]);
+                if a[0] > b[2] + tol || b[0] > a[2] + tol || a[1] > b[3] + tol || b[1] > a[3] + tol {
+                    continue;
+                }
+                let sum = polygon_area(&pieces[i]) + polygon_area(&pieces[j]);
+                let hull = convex_hull(&[pieces[i].clone(), pieces[j].clone()].concat());
+                if polygon_area(&hull) <= sum * (1.0 + 1e-9) + tiny {
+                    merged = Some((i, j, clean_polygon(&hull, 1e-12 * scale)));
+                    break 'outer;
+                }
+            }
+        }
+        match merged {
+            Some((i, j, h)) => {
+                pieces[i] = h;
+                pieces.swap_remove(j);
+            }
+            None => return,
+        }
+    }
+}
+
+/// Côtés du bord de l'union de morceaux convexes disjoints (sens trigonométrique) : les côtés des morceaux, coupés aux sommets
+/// des autres morceaux posés dessus, sans les parties communes à deux morceaux (le point juste dehors d'une partie, à 1e-8 de la
+/// taille des coordonnées `scale`, est dans un autre morceau). Une partie commune a deux côtés opposés : les garder ne changerait
+/// pas la force d'une pression continue, mais les mailles sous le corps n'en ont pas.
+fn compound_outline(pieces: &[Vec<[f64; 2]>], scale: f64) -> Vec<[[f64; 2]; 2]> {
+    let (on, off) = (1e-9 * scale, 1e-8 * scale);
+    let mut out = vec![];
+    for (i, p) in pieces.iter().enumerate() {
+        for [a, b] in polygon_edges(p) {
+            let d = sub(b, a);
+            let len = d[0].hypot(d[1]);
+            if len <= 0.0 {
+                continue;
+            }
+            let nrm = [d[1] / len, -d[0] / len];
+            let mut ts = vec![0.0, 1.0];
+            for (j, q) in pieces.iter().enumerate() {
+                if j != i {
+                    for v in q {
+                        let w = sub(*v, a);
+                        let t = dot(w, d) / (len * len);
+                        if (cross(d, w) / len).abs() <= on && t > 0.0 && t < 1.0 {
+                            ts.push(t);
+                        }
+                    }
+                }
+            }
+            ts.sort_by(f64::total_cmp);
+            let mut run: Option<(f64, f64)> = None;
+            for w in ts.windows(2) {
+                if (w[1] - w[0]) * len <= on {
+                    continue;
+                }
+                let m = lerp(a, b, 0.5 * (w[0] + w[1]));
+                let m = [m[0] + off * nrm[0], m[1] + off * nrm[1]];
+                let shared = pieces.iter().enumerate().any(|(j, q)| j != i && inside_convex(m, q));
+                run = match (run, shared) {
+                    (Some((t0, _)), false) => Some((t0, w[1])),
+                    (None, false) => Some((w[0], w[1])),
+                    (Some((t0, t1)), true) => {
+                        out.push([lerp(a, b, t0), lerp(a, b, t1)]);
+                        None
+                    }
+                    (None, true) => None,
+                };
+            }
+            if let Some((t0, t1)) = run {
+                out.push([lerp(a, b, t0), lerp(a, b, t1)]);
+            }
+        }
+    }
+    out
+}
+
 /// Découpe le polygone convexe `poly` par la boîte [x0, x1] × [y0, y1] (Sutherland–Hodgman).
 fn clip_to_box(poly: &[[f64; 2]], x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<[f64; 2]> {
     let mut cur: Vec<[f64; 2]> = poly.to_vec();
@@ -777,37 +1063,60 @@ fn chain_area_in(poly: &[[f64; 2]], bb: [f64; 4], q: &[[f64; 2]; 4], eps: f64) -
 
 /// Aire de l'union des polygones convexes `polys`, par inclusion–exclusion (l'intersection de convexes est convexe ; une
 /// intersection vide clôt sa branche) — None s'ils ne se recouvrent pas (aucune intersection de plus de `eps`) : leur somme est
-/// alors exacte.
-fn union_area(polys: &[&[[f64; 2]]], eps: f64) -> Option<f64> {
-    fn rec(polys: &[&[[f64; 2]]], from: usize, cur: &[[f64; 2]], sign: f64, eps: f64, total: &mut f64, over: &mut bool) {
+/// alors exacte. Deux polygones de même étiquette `tags` (morceaux d'un même corps composé) sont disjoints : leur intersection
+/// n'est pas calculée (un côté commun l'aurait faite d'aire presque nulle, et la récursion s'y serait perdue).
+fn union_area(polys: &[&[[f64; 2]]], tags: &[usize], eps: f64) -> Option<f64> {
+    #[allow(clippy::too_many_arguments)]
+    fn rec(polys: &[&[[f64; 2]]], tags: &[usize], chain: &mut Vec<usize>, from: usize, cur: &[[f64; 2]], sign: f64, eps: f64, total: &mut f64, over: &mut bool) {
         for j in from..polys.len() {
+            if chain.contains(&tags[j]) {
+                continue;
+            }
             let inter = clip_convex(cur, polys[j]);
             let a = polygon_area(&inter).abs();
             if a > 0.0 {
                 *over |= a > eps;
                 *total += sign * a;
-                rec(polys, j + 1, &inter, -sign, eps, total, over);
+                chain.push(tags[j]);
+                rec(polys, tags, chain, j + 1, &inter, -sign, eps, total, over);
+                chain.pop();
             }
         }
     }
     let (mut total, mut over) = (0.0, false);
+    let mut chain = vec![];
     for (i, p) in polys.iter().enumerate() {
         total += polygon_area(p).abs();
-        rec(polys, i + 1, p, -1.0, eps, &mut total, &mut over);
+        chain.push(tags[i]);
+        rec(polys, tags, &mut chain, i + 1, p, -1.0, eps, &mut total, &mut over);
+        chain.pop();
     }
     over.then_some(total)
 }
 
-/// Morceaux du bord d'un polygone convexe (sens trigonométrique) dans chaque maille : (maille, p, q), les côtés étant découpés par
-/// les lignes de la grille. La normale sortante de p → q, multipliée par sa longueur, est (q_y − p_y, −(q_x − p_x)). Un morceau posé
-/// sur une ligne de la grille compte pour la maille du côté extérieur (celle que le corps couvre s'il avance). Hors du domaine : la
-/// maille du domaine la plus proche.
-pub(crate) fn boundary_pieces(poly: &[[f64; 2]], nx: usize, ny: usize, dx: f64) -> Vec<(usize, [f64; 2], [f64; 2])> {
+/// Parties du segment a → b dans un corps fait des morceaux convexes disjoints `pieces` : intervalles (t0, t1) de son paramètre,
+/// dans l'ordre, ceux de deux morceaux voisins mis bout à bout (un segment posé sur leur côté commun est dans les deux).
+fn segment_inside_pieces(a: [f64; 2], b: [f64; 2], pieces: &[Vec<[f64; 2]>]) -> Vec<(f64, f64)> {
+    let mut iv: Vec<(f64, f64)> = pieces.iter().filter_map(|p| segment_inside(a, b, p)).collect();
+    iv.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out: Vec<(f64, f64)> = Vec::with_capacity(iv.len());
+    for (s, e) in iv {
+        match out.last_mut() {
+            Some(l) if s <= l.1 + 1e-12 => l.1 = l.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
+
+/// Morceaux du bord d'un corps dans chaque maille : (maille, p, q), ses côtés (p, q) — matière à gauche, `RigidBody::world_outline`
+/// — étant découpés par les lignes de la grille. La normale sortante de p → q, multipliée par sa longueur, est
+/// (q_y − p_y, −(q_x − p_x)). Un morceau posé sur une ligne de la grille compte pour la maille du côté extérieur (celle que le corps
+/// couvre s'il avance). Hors du domaine : la maille du domaine la plus proche.
+pub(crate) fn outline_pieces(edges: &[[[f64; 2]; 2]], nx: usize, ny: usize, dx: f64) -> Vec<(usize, [f64; 2], [f64; 2])> {
     let mut out = vec![];
-    let n = poly.len();
     let mut ts: Vec<f64> = Vec::with_capacity(16);
-    for e in 0..n {
-        let (a, b) = (poly[e], poly[(e + 1) % n]);
+    for &[a, b] in edges {
         let d = sub(b, a);
         ts.clear();
         ts.push(0.0);
@@ -1024,39 +1333,42 @@ pub(crate) fn body_fractions_shared(bodies: &[RigidBody], nx: usize, ny: usize, 
     let mut count = if several { vec![0u16; nx * ny] } else { vec![] };
     let (lx, ly) = (nx as f64 * dx, ny as f64 * dx);
     let ci = |x: f64, n: usize| ((x / dx).floor().max(0.0) as usize).min(n - 1);
-    // polygone et mailles de sa boîte (i0, i1, j0, j1) de chaque corps dans le domaine
-    let placed: Vec<Option<(Vec<[f64; 2]>, [usize; 4])>> = bodies
+    // morceaux convexes (un, sauf corps composé) et mailles de leur boîte (i0, i1, j0, j1) de chaque corps dans le domaine
+    let placed: Vec<Vec<(Vec<[f64; 2]>, [usize; 4])>> = bodies
         .iter()
         .map(|b| {
-            let poly = b.world_vertices();
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-            for p in &poly {
-                x0 = x0.min(p[0]);
-                y0 = y0.min(p[1]);
-                x1 = x1.max(p[0]);
-                y1 = y1.max(p[1]);
-            }
-            (!(x1 <= 0.0 || y1 <= 0.0 || x0 >= lx || y0 >= ly)).then(|| (poly, [ci(x0, nx), ci(x1, nx), ci(y0, ny), ci(y1, ny)]))
+            b.world_pieces()
+                .into_iter()
+                .filter_map(|poly| {
+                    let [x0, y0, x1, y1] = bbox_of(poly.iter().copied());
+                    (!(x1 <= 0.0 || y1 <= 0.0 || x0 >= lx || y0 >= ly)).then(|| (poly, [ci(x0, nx), ci(x1, nx), ci(y0, ny), ci(y1, ny)]))
+                })
+                .collect()
         })
         .collect();
+    // (aire de chaque corps dans ses mailles, ses morceaux disjoints sommés)
+    let mut mine: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for (bi, pb) in placed.iter().enumerate() {
-        let Some((poly, [i0, i1, j0, j1])) = pb else { continue };
-        for j in *j0..=*j1 {
-            for i in *i0..=*i1 {
-                let (cx0, cy0) = (i as f64 * dx, j as f64 * dx);
-                let part = clip_to_box(poly, cx0, cy0, cx0 + dx, cy0 + dx);
-                let a = polygon_area(&part);
-                if a > 0.0 {
-                    let c = j * nx + i;
-                    f[c] += a / cell_area;
-                    if a > best[c] {
-                        best[c] = a;
-                        owner[c] = bi as i32;
-                    }
-                    if several {
-                        count[c] = count[c].saturating_add(1);
+        mine.clear();
+        for (poly, [i0, i1, j0, j1]) in pb {
+            for j in *j0..=*j1 {
+                for i in *i0..=*i1 {
+                    let (cx0, cy0) = (i as f64 * dx, j as f64 * dx);
+                    let a = polygon_area(&clip_to_box(poly, cx0, cy0, cx0 + dx, cy0 + dx));
+                    if a > 0.0 {
+                        *mine.entry(j * nx + i).or_insert(0.0) += a;
                     }
                 }
+            }
+        }
+        for (&c, &a) in &mine {
+            f[c] += a / cell_area;
+            if a > best[c] {
+                best[c] = a;
+                owner[c] = bi as i32;
+            }
+            if several {
+                count[c] = count[c].saturating_add(1);
             }
         }
     }
@@ -1064,8 +1376,7 @@ pub(crate) fn body_fractions_shared(bodies: &[RigidBody], nx: usize, ny: usize, 
     let mut shared = SharedCells::new();
     if several && count.iter().any(|&n| n > 1) {
         let mut parts: Vec<(usize, usize, Vec<[f64; 2]>)> = vec![];
-        for (bi, pb) in placed.iter().enumerate() {
-            let Some((poly, [i0, i1, j0, j1])) = pb else { continue };
+        for (bi, (poly, [i0, i1, j0, j1])) in placed.iter().enumerate().flat_map(|(bi, pb)| pb.iter().map(move |x| (bi, x))) {
             for j in *j0..=*j1 {
                 for i in *i0..=*i1 {
                     let c = j * nx + i;
@@ -1086,10 +1397,20 @@ pub(crate) fn body_fractions_shared(bodies: &[RigidBody], nx: usize, ny: usize, 
             let c = parts[k].0;
             let e = k + parts[k..].iter().take_while(|(cc, _, _)| *cc == c).count();
             let polys: Vec<&[[f64; 2]]> = parts[k..e].iter().map(|(_, _, p)| p.as_slice()).collect();
-            if let Some(u) = union_area(&polys, 1e-12 * cell_area) {
+            let tags: Vec<usize> = parts[k..e].iter().map(|(_, bi, _)| *bi).collect();
+            if let Some(u) = union_area(&polys, &tags, 1e-12 * cell_area) {
                 f[c] = u / cell_area;
             }
-            shared.insert(c, parts[k..e].iter().map(|(_, bi, p)| (*bi, polygon_area(p).abs() / cell_area)).collect());
+            // (une entrée par corps : ses morceaux, disjoints, sommés)
+            let mut per: Vec<(usize, f64)> = vec![];
+            for (_, bi, p) in &parts[k..e] {
+                let a = polygon_area(p).abs() / cell_area;
+                match per.iter_mut().find(|x| x.0 == *bi) {
+                    Some(x) => x.1 += a,
+                    None => per.push((*bi, a)),
+                }
+            }
+            shared.insert(c, per);
             k = e;
         }
     }
@@ -1100,7 +1421,7 @@ pub(crate) fn body_fractions_shared(bodies: &[RigidBody], nx: usize, ny: usize, 
 }
 
 /// Parts des corps dans la face `seg` entre les mailles a et b (None : bord du domaine), d'après les fractions `frac`, les
-/// propriétaires `owner`, les mailles partagées `shared` et les polygones des corps `polys` : f(corps, part) pour chacun (un corps
+/// propriétaires `owner`, les mailles partagées `shared` et les morceaux convexes des corps `polys` : f(corps, part) pour chacun (un corps
 /// peut venir deux fois). Un seul corps autour : celui qui couvre le plus la plus couverte des deux mailles, part 1. Plusieurs —
 /// dans l'une des deux, ou un corps différent de chaque côté :
 /// * face touchée par les corps : chacun au prorata de la longueur de la face qu'il couvre seul, rapportée à celle que les corps
@@ -1115,7 +1436,7 @@ pub(crate) fn for_face_shares(
     frac: &[f64],
     owner: &[i32],
     shared: &SharedCells,
-    polys: &[Vec<[f64; 2]>],
+    polys: &[Vec<Vec<[f64; 2]>>],
     a: Option<usize>,
     b: Option<usize>,
     seg: [[f64; 2]; 2],
@@ -1161,7 +1482,7 @@ pub(crate) fn for_face_shares(
     cands.sort_unstable();
     cands.dedup();
     let iv: Vec<(usize, f64, f64)> =
-        cands.iter().filter_map(|&k| polys.get(k).and_then(|p| segment_inside(seg[0], seg[1], p)).map(|(t0, t1)| (k, t0, t1))).collect();
+        cands.iter().flat_map(|&k| polys.get(k).map_or(vec![], |p| segment_inside_pieces(seg[0], seg[1], p)).into_iter().map(move |(t0, t1)| (k, t0, t1))).collect();
     if !iv.is_empty() {
         let mut ts: Vec<f64> = iv.iter().flat_map(|&(_, t0, t1)| [t0, t1]).collect();
         ts.sort_by(f64::total_cmp);
@@ -1216,6 +1537,7 @@ impl super::multiphase::MultiphaseSim {
             }
             self.body_shared.clear();
             self.body_polys.clear();
+            self.body_outlines.clear();
             self.body_vel_u.clear();
             self.body_vel_v.clear();
             return;
@@ -1225,7 +1547,8 @@ impl super::multiphase::MultiphaseSim {
         self.body_frac = frac;
         self.body_owner = owner;
         self.body_shared = shared;
-        self.body_polys = self.bodies.iter().map(|b| b.world_vertices()).collect();
+        self.body_polys = self.bodies.iter().map(|b| b.world_pieces()).collect();
+        self.body_outlines = self.bodies.iter().map(|b| b.world_outline()).collect();
         self.update_body_face_velocities();
     }
 
@@ -1711,7 +2034,7 @@ impl super::multiphase::MultiphaseSim {
         let mut covered: Vec<usize> = vec![];
         // part du corps k dans la face pa → pb entre les mailles a et b au début du pas (`for_face_shares` ; polygones `starts`,
         // plus bas)
-        let share0 = |starts: &[Vec<[f64; 2]>], a: usize, b: usize, pa: [f64; 2], pb: [f64; 2], k: usize| -> f64 {
+        let share0 = |starts: &[Vec<Vec<[f64; 2]>>], a: usize, b: usize, pa: [f64; 2], pb: [f64; 2], k: usize| -> f64 {
             let mut w = 0.0;
             for_face_shares(old, old_owner, old_shared, starts, Some(a), Some(b), [pa, pb], |kk, x| {
                 if kk == k {
@@ -1727,8 +2050,9 @@ impl super::multiphase::MultiphaseSim {
         // dans la partie commune — pointes de pression, pendules qui divergeaient en se croisant). Le reste du changement de l'union,
         // la partie commune qui grandit ou rétrécit, passe par la fermeture (le compenser en déplaçant du fluide vers la maille du
         // côté du fluide remplissait de fluide des mailles que l'union couvre presque entièrement)
-        let ends: Vec<Vec<[f64; 2]>> = self.bodies.iter().map(|b| b.world_vertices()).collect();
-        let starts: Vec<Vec<[f64; 2]>> = self
+        // (morceaux convexes de chaque corps — un, sauf corps composé —, en fin et en début de pas)
+        let ends: Vec<Vec<Vec<[f64; 2]>>> = self.bodies.iter().map(|b| b.world_pieces()).collect();
+        let starts: Vec<Vec<Vec<[f64; 2]>>> = self
             .bodies
             .iter()
             .zip(poses)
@@ -1736,15 +2060,20 @@ impl super::multiphase::MultiphaseSim {
             .map(|((b, &(p0, a0)), v1)| {
                 let (s, c) = (a0 - b.angle).sin_cos();
                 v1.iter()
-                    .map(|&x| {
-                        let r = sub(x, b.pos);
-                        [p0[0] + c * r[0] - s * r[1], p0[1] + s * r[0] + c * r[1]]
+                    .map(|piece| {
+                        piece
+                            .iter()
+                            .map(|&x| {
+                                let r = sub(x, b.pos);
+                                [p0[0] + c * r[0] - s * r[1], p0[1] + s * r[0] + c * r[1]]
+                            })
+                            .collect()
                     })
                     .collect()
             })
             .collect();
-        let bb_ends: Vec<[f64; 4]> = ends.iter().map(|v| bbox_of(v.iter().copied())).collect();
-        let bb_starts: Vec<[f64; 4]> = starts.iter().map(|v| bbox_of(v.iter().copied())).collect();
+        let bb_ends: Vec<Vec<[f64; 4]>> = ends.iter().map(|v| v.iter().map(|p| bbox_of(p.iter().copied())).collect()).collect();
+        let bb_starts: Vec<Vec<[f64; 4]>> = starts.iter().map(|v| v.iter().map(|p| bbox_of(p.iter().copied())).collect()).collect();
         let mut moved = false;
         for k in 0..self.bodies.len() {
             let (p0, a0) = poses[k];
@@ -1756,7 +2085,10 @@ impl super::multiphase::MultiphaseSim {
             // les autres corps pendant son mouvement
             let others: Vec<(&[[f64; 2]], [f64; 4])> = (0..self.bodies.len())
                 .filter(|&j| j != k)
-                .map(|j| if j < k { (&ends[j][..], bb_ends[j]) } else { (&starts[j][..], bb_starts[j]) })
+                .flat_map(|j| {
+                    let (v, bb) = if j < k { (&ends[j], &bb_ends[j]) } else { (&starts[j], &bb_starts[j]) };
+                    v.iter().zip(bb).map(|(p, b)| (p.as_slice(), *b))
+                })
                 .collect();
             // T : position de fin de pas → position de début de pas du même point du corps
             let p1 = b.pos;
@@ -1767,7 +2099,8 @@ impl super::multiphase::MultiphaseSim {
             };
             let poly1 = b.world_vertices();
             let poly0: Vec<[f64; 2]> = poly1.iter().map(|&x| tmap(x)).collect();
-            let bb0 = bbox_of(poly0.iter().copied());
+            // (morceaux du corps au début du pas et leurs boîtes : l'aire balayée est leur somme, ils sont disjoints)
+            let pieces0: Vec<(&[[f64; 2]], [f64; 4])> = starts[k].iter().zip(&bb_starts[k]).map(|(p, b)| (p.as_slice(), *b)).collect();
             let bb = bbox_of(poly0.iter().chain(poly1.iter()).copied());
             let (i0, i1) = (ci(bb[0], nx).saturating_sub(1), (ci(bb[2], nx) + 1).min(nx - 1));
             let (j0, j1) = (ci(bb[1], ny).saturating_sub(1), (ci(bb[3], ny) + 1).min(ny - 1));
@@ -1789,7 +2122,8 @@ impl super::multiphase::MultiphaseSim {
                 let mut swept = 0.0;
                 for (t0, t1) in pieces {
                     let (qa, qb) = (lerp(pa, pb, t0), lerp(pa, pb, t1));
-                    swept += chain_area_in(&poly0, bb0, &[qa, qb, tmap(qb), tmap(qa)], eps);
+                    let quad = [qa, qb, tmap(qb), tmap(qa)];
+                    swept += pieces0.iter().map(|(p, b0)| chain_area_in(p, *b0, &quad, eps)).sum::<f64>();
                 }
                 // (sa part de la vitesse du mélange, `for_face_shares` : celle de la face dans la partie commune avec un autre corps est
                 // déjà nulle)
@@ -2113,7 +2447,7 @@ impl super::multiphase::MultiphaseSim {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         let mut hidden: Vec<usize> = vec![];
         for b in &self.bodies {
-            for (c, _, _) in boundary_pieces(&b.world_vertices(), nx, ny, dx) {
+            for (c, _, _) in outline_pieces(&b.world_outline(), nx, ny, dx) {
                 if !self.is_solid(c) && self.body_trace(c) {
                     hidden.push(c);
                 }
@@ -2238,33 +2572,35 @@ impl super::multiphase::MultiphaseSim {
     /// basculer le bloc). Vide sans recouvrement possible.
     pub(crate) fn body_overlap_sensitivities(&self, k: usize) -> Vec<(usize, [f64; 3])> {
         let nb = self.bodies.len();
-        if nb < 2 || self.body_polys.len() != nb {
+        if nb < 2 || self.body_polys.len() != nb || self.body_outlines.len() != nb {
             return vec![];
         }
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         let polys = &self.body_polys;
-        let bbs: Vec<[f64; 4]> = polys.iter().map(|v| bbox_of(v.iter().copied())).collect();
+        let bbs: Vec<[f64; 4]> = polys.iter().map(|v| bbox_of(v.iter().flatten().copied())).collect();
         let hit = |a: [f64; 4], b: [f64; 4]| a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
         let gc = self.bodies[k].pos;
         let mut acc: std::collections::BTreeMap<usize, [f64; 3]> = std::collections::BTreeMap::new();
         for l in (0..nb).filter(|&l| l != k && hit(bbs[l], bbs[k])) {
             // (les autres corps encore : un morceau du bord de l dans k et dans un troisième ne change pas l'union)
-            let rest: Vec<&[[f64; 2]]> = (0..nb).filter(|&m| m != k && m != l && hit(bbs[m], bbs[k])).map(|m| polys[m].as_slice()).collect();
-            for (c, p, q) in boundary_pieces(&polys[l], nx, ny, dx) {
+            let rest: Vec<&[[f64; 2]]> =
+                (0..nb).filter(|&m| m != k && m != l && hit(bbs[m], bbs[k])).flat_map(|m| polys[m].iter().map(|p| p.as_slice())).collect();
+            for (c, p, q) in outline_pieces(&self.body_outlines[l], nx, ny, dx) {
                 if self.is_solid(c) {
                     continue;
                 }
-                let Some((t0, t1)) = segment_inside(p, q, &polys[k]) else { continue };
-                let (a, b) = (lerp(p, q, t0), lerp(p, q, t1));
-                let pieces = if rest.is_empty() { vec![(0.0, 1.0)] } else { segment_outside(a, b, &rest) };
-                for (s0, s1) in pieces {
-                    let (pa, pb) = (lerp(a, b, s0), lerp(a, b, s1));
-                    let nl = [pb[1] - pa[1], -(pb[0] - pa[0])];
-                    let mid = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])];
-                    let e = acc.entry(c).or_insert([0.0; 3]);
-                    e[0] += nl[0];
-                    e[1] += nl[1];
-                    e[2] += cross(sub(mid, gc), nl);
+                for (t0, t1) in segment_inside_pieces(p, q, &polys[k]) {
+                    let (a, b) = (lerp(p, q, t0), lerp(p, q, t1));
+                    let pieces = if rest.is_empty() { vec![(0.0, 1.0)] } else { segment_outside(a, b, &rest) };
+                    for (s0, s1) in pieces {
+                        let (pa, pb) = (lerp(a, b, s0), lerp(a, b, s1));
+                        let nl = [pb[1] - pa[1], -(pb[0] - pa[0])];
+                        let mid = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])];
+                        let e = acc.entry(c).or_insert([0.0; 3]);
+                        e[0] += nl[0];
+                        e[1] += nl[1];
+                        e[2] += cross(sub(mid, gc), nl);
+                    }
                 }
             }
         }
@@ -2365,14 +2701,14 @@ impl super::multiphase::MultiphaseSim {
         // contacts des corps libres (mp_contacts.rs) : forces explicites, avec la pesanteur
         let (contact, contact_damp) = self.contact_forces(dt);
         let mut out = Vec::with_capacity(self.bodies.len());
-        // polygones de tous les corps, pour la partie du bord d'un corps libre cachée dans un autre (ci-dessous)
-        let polys: Vec<Vec<[f64; 2]>> = if self.bodies.len() > 1 { self.bodies.iter().map(|b| b.world_vertices()).collect() } else { vec![] };
+        // morceaux convexes de tous les corps, pour la partie du bord d'un corps libre cachée dans un autre (ci-dessous)
+        let polys: Vec<Vec<Vec<[f64; 2]>>> = if self.bodies.len() > 1 { self.bodies.iter().map(|b| b.world_pieces()).collect() } else { vec![] };
         let tol = 1e-9 * dx;
         let mut hidden: Vec<(f64, f64)> = vec![];
         for (k, b) in self.bodies.iter().enumerate() {
             let gc = b.pos;
             // 1. pression : sensibilités du bord, routées vers les mailles qui reçoivent le fluide balayé
-            let poly = b.world_vertices();
+            let outline = b.world_outline();
             let mut acc: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
             let mut hydro = [0.0; 3];
             // sensibilité du morceau p → q (normale × longueur, et son moment) et sa part hydrostatique, rapportées à la maille m :
@@ -2399,12 +2735,12 @@ impl super::multiphase::MultiphaseSim {
                         let d = sub(b.pos, o.pos);
                         l != k && d[0].hypot(d[1]) < b.shape.radius() + o.shape.radius()
                     })
-                    .map(|l| polys[l].as_slice())
+                    .flat_map(|l| polys[l].iter().map(|p| p.as_slice()))
                     .collect()
             } else {
                 vec![]
             };
-            for (c, p, q) in boundary_pieces(&poly, nx, ny, dx) {
+            for (c, p, q) in outline_pieces(&outline, nx, ny, dx) {
                 // (morceau dans une maille solide, corps en contact : maille fluide voisine — même raison que hors du domaine)
                 let c = if self.is_solid(c) {
                     let (i, j) = ((c % nx) as isize, (c / nx) as isize);
@@ -2484,7 +2820,7 @@ impl super::multiphase::MultiphaseSim {
             let (mut fu, mut d) = ([0.0f64; 3], [[0.0f64; 3]; 3]);
             if let Some((wu, wv)) = &mixture {
                 let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-                for p in &poly {
+                for p in outline.iter().flatten() {
                     x0 = x0.min(p[0]);
                     y0 = y0.min(p[1]);
                     x1 = x1.max(p[0]);
@@ -2635,6 +2971,10 @@ impl super::multiphase::MultiphaseSim {
             Shape::Disc { r } => *r > 0.0 && r.is_finite(),
             Shape::Rect { w, h } => *w > 0.0 && *h > 0.0 && w.is_finite() && h.is_finite(),
             Shape::Polygon { pts } => pts.len() >= 3 && polygon_area(pts) > 0.0,
+            Shape::Compound { pieces, outline } => {
+                !outline.is_empty()
+                    && pieces.iter().all(|p| p.len() >= 3 && polygon_area(p) > 0.0 && p.iter().all(|q| q[0].is_finite() && q[1].is_finite()))
+            }
         };
         if !ok || !b.pos.iter().chain([b.angle].iter()).all(|x| x.is_finite()) {
             return Err("corps de forme ou de position invalide".into());
@@ -2968,6 +3308,138 @@ mod tests {
         assert!(with.max_speed() < 1e-5, "courants parasites {}", with.max_speed());
         assert!(pmax_err < 1.0, "la pression hydrostatique change autour des corps : {pmax_err} Pa");
         assert!(inside < 2e-3, "eau entrée dans un corps : {inside}");
+    }
+
+    /// corps du protocole `text` (une ligne `corps …`), posé dans une cuve vide
+    fn compound_from(line: &str) -> RigidBody {
+        let s = scene(&format!("départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm\n{line}\n"));
+        s.bodies[0].clone()
+    }
+
+    #[test]
+    fn compound_bodies_have_exact_area_inertia_and_a_closed_outline() {
+        let disc = |r: f64| Shape::Disc { r }.local_vertices();
+        let perimeter = |p: &[[f64; 2]]| polygon_edges(p).iter().map(|[a, b]| (b[0] - a[0]).hypot(b[1] - a[1])).sum::<f64>();
+        // plaque de 10 × 4 cm percée d'un trou rond (r 1 cm) et d'une fenêtre de 2 × 2 cm ; équerre en L de deux rectangles qui se
+        // recouvrent ; anneau ; plaque terminée par un demi-disque (le polygone du disque est symétrique de part et d'autre de son
+        // diamètre vertical : la moitié de son aire est dans la plaque)
+        let plate = compound_from("corps rect (0.05, 0.05) (0.15, 0.09) moins disque (0.08, 0.07) rayon 1 cm moins rect (0.11, 0.06) (0.13, 0.08) \"acier\"");
+        let ell = compound_from("corps rect (0.05, 0.05) (0.15, 0.07) plus rect (0.05, 0.05) (0.07, 0.13) \"acier\"");
+        let ring = compound_from("corps disque (0.2, 0.2) rayon 3 cm moins disque (0.2, 0.2) rayon 2 cm \"acier\"");
+        let tab = compound_from("corps rect (0.05, 0.05) (0.15, 0.09) plus disque (0.15, 0.07) rayon 1.5 cm \"acier\"");
+        let rect_j = |w: f64, h: f64, c: [f64; 2]| w * h * (w * w + h * h) / 12.0 + w * h * (c[0] * c[0] + c[1] * c[1]);
+        let disc_j = |r: f64, c: [f64; 2]| {
+            let (a, g, j) = polygon_moments(&disc(r));
+            assert!(g[0].abs() < 1e-15 && g[1].abs() < 1e-15);
+            j + a * (c[0] * c[0] + c[1] * c[1])
+        };
+        // plaque percée : aire, centre (moments du 1er ordre) et inertie par soustraction, autour du centre de la plaque
+        let (a_d, a_w) = (PI * 1e-4, 4e-4);
+        let a_plate = 4e-3 - a_d - a_w;
+        let g_plate = [(0.02 * a_d - 0.02 * a_w) / a_plate, 0.0];
+        let j_plate = rect_j(0.1, 0.04, [0.0, 0.0]) - disc_j(0.01, [-0.02, 0.0]) - rect_j(0.02, 0.02, [0.02, 0.0]);
+        let j_plate = j_plate - a_plate * (g_plate[0] * g_plate[0] + g_plate[1] * g_plate[1]);
+        let a_ell = 2e-3 + 1.2e-3;
+        let (c1, c2) = ([0.1, 0.06], [0.06, 0.10]);
+        let g_ell = [(2e-3 * c1[0] + 1.2e-3 * c2[0]) / a_ell, (2e-3 * c1[1] + 1.2e-3 * c2[1]) / a_ell];
+        let j_ell = rect_j(0.1, 0.02, sub(c1, g_ell)) + rect_j(0.02, 0.06, sub(c2, g_ell));
+        let a_ring = PI * (9e-4 - 4e-4);
+        let j_ring = disc_j(0.03, [0.0, 0.0]) - disc_j(0.02, [0.0, 0.0]);
+        let a_tab = 4e-3 + 0.5 * PI * 2.25e-4;
+        // (rayon du cercle circonscrit au polygone du disque : ses sommets haut et bas coupent le bord droit de la plaque)
+        let circ = |r: f64| disc(r)[DISC_SIDES / 4][1];
+        for (name, b, area, centre, j, outline_len) in [
+            ("plaque percée", &plate, a_plate, Some([0.1 + g_plate[0], 0.07]), Some(j_plate), 0.28 + perimeter(&disc(0.01)) + 0.08),
+            ("équerre", &ell, a_ell, Some(g_ell), Some(j_ell), 2.0 * (0.1 + 0.08)),
+            ("anneau", &ring, a_ring, Some([0.2, 0.2]), Some(j_ring), perimeter(&disc(0.03)) + perimeter(&disc(0.02))),
+            ("languette", &tab, a_tab, None, None, 0.1 + 0.1 + 0.04 + 0.5 * perimeter(&disc(0.015)) + 0.04 - 2.0 * circ(0.015)),
+        ] {
+            let Shape::Compound { pieces, outline } = &b.shape else { panic!("{name} : pas un corps composé ({:?})", b.shape) };
+            // morceaux convexes, dans le sens trigonométrique, disjoints
+            for (i, p) in pieces.iter().enumerate() {
+                assert!(polygon_area(p) > 0.0 && (0..p.len()).all(|k| cross(sub(p[(k + 1) % p.len()], p[k]), sub(p[(k + 2) % p.len()], p[(k + 1) % p.len()])) > 0.0), "{name} : morceau {i} non convexe");
+                for q in &pieces[i + 1..] {
+                    assert!(polygon_area(&clip_convex(p, q)).abs() < 1e-14, "{name} : morceaux qui se recouvrent");
+                }
+            }
+            let a = b.shape.area();
+            // contour fermé, orienté : ½ ∮ x × dx = aire (Green), et sa longueur est celle du bord
+            let green: f64 = outline.iter().map(|[p, q]| 0.5 * cross(*p, *q)).sum();
+            let len: f64 = outline.iter().map(|[p, q]| (q[0] - p[0]).hypot(q[1] - p[1])).sum();
+            eprintln!("{name} : {} morceaux, {} côtés ; aire {a:.6e} (attendue {area:.6e}), Green {green:.6e}, bord {len:.6} m (attendu {outline_len:.6})", pieces.len(), outline.len());
+            assert!((a / area - 1.0).abs() < 1e-12, "{name} : aire {a} au lieu de {area}");
+            assert!((green / area - 1.0).abs() < 1e-12, "{name} : le contour enferme {green} m² au lieu de {area}");
+            assert!((len / outline_len - 1.0).abs() < 1e-12, "{name} : bord de {len} m au lieu de {outline_len}");
+            if let Some(c) = centre {
+                assert!((b.pos[0] - c[0]).abs() < 1e-14 && (b.pos[1] - c[1]).abs() < 1e-14, "{name} : centre {:?} au lieu de {c:?}", b.pos);
+            }
+            if let Some(j) = j {
+                assert!((b.shape.polar_moment() / j - 1.0).abs() < 1e-11, "{name} : inertie {} au lieu de {j}", b.shape.polar_moment());
+            }
+            // fractions de maille : l'aire exacte, quelle que soit la position et l'angle
+            for (k, ang) in [0.0, 0.3, 1.1, 2.5].iter().enumerate() {
+                let mut bb = b.clone();
+                bb.angle = *ang;
+                bb.pos = [0.2 + 0.0013 * k as f64, 0.2 - 0.0007 * k as f64];
+                let f = body_fractions(&[bb], 40, 40, 0.01);
+                let s: f64 = f.iter().sum::<f64>() * 1e-4;
+                assert!((s / area - 1.0).abs() < 1e-11, "{name} tourné de {ang} : Σ α dx² = {s} au lieu de {area}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_holed_body_as_dense_as_the_water_stays_where_it_is() {
+        // plaque de 14 × 8 cm percée d'un trou de 2 cm de rayon, de la densité de l'eau : l'eau du trou ne la porte pas (sans la
+        // pression sur le bord du trou, elle monterait, poussée par ρ g × l'aire du trou). (Posée hors des lignes de la grille : une
+        // plaque libre dont les côtés sont sur les lignes de la grille coule — défaut à part, BUGFIXES.md.)
+        let mut s = scene(&format!("{STILL}corps rect (0.1313, 0.1037) (0.2713, 0.1837) moins disque (0.2013, 0.1437) rayon 2 cm \"acier\" libre\n"));
+        let rho_w = s.rho_mix[s.idx(20, 5)];
+        s.bodies[0].rho = Some(rho_w);
+        let area = s.bodies[0].shape.area();
+        let p0 = s.bodies[0].pos;
+        run_to(&mut s, 1.0);
+        let b = &s.bodies[0];
+        let (dx, dy) = (b.pos[0] - p0[0], b.pos[1] - p0[1]);
+        let f = s.body_force[0];
+        let eau = s.reg.phases.iter().position(|p| p.name == "eau").unwrap();
+        let hole = s.idx(20, 14);
+        eprintln!(
+            "plaque percée neutre : déplacée de ({dx:.2e}, {dy:.2e}) m, vitesse ({:.2e}, {:.2e}) m/s, ω {:.2e} rad/s ; force du fluide ({:.4}, {:.4}) N/m pour un poids de {:.4} N/m ; eau du trou {:.1} kg/m³ ; vitesse max {:.2e} m/s ; {} pas",
+            b.vel[0], b.vel[1], b.omega, f[0], f[1], rho_w * area * 9.81, s.mass[eau][hole], s.max_speed(), s.step_count
+        );
+        assert!((s.mass[eau][hole] / rho_w - 1.0).abs() < 1e-3, "le trou n'est pas plein d'eau");
+        assert!(dx.hypot(dy) < 1e-4 && b.angle.abs() < 1e-3, "la plaque a bougé de ({dx}, {dy}) m, tourné de {} rad", b.angle);
+        assert!((f[1] / (rho_w * area * 9.81) - 1.0).abs() < 2e-3, "poussée {} N/m au lieu de {}", f[1], rho_w * area * 9.81);
+        assert!(s.max_speed() < 1e-3, "courants {}", s.max_speed());
+    }
+
+    #[test]
+    fn a_ring_hangs_on_a_peg_through_its_hole() {
+        // anneau d'acier (rayons 3 et 2 cm) autour d'une cheville fixe de 5 mm de rayon, 1.2 cm au-dessus de son centre : il tombe
+        // de 3 mm et reste pendu, le haut de son trou sur la cheville
+        let mut s = scene(
+            "départ scénario \"cuve vide\" grille 40 x 40 maille 5 mm\n\
+             corps disque (0.1, 0.112) rayon 5 mm \"acier\"\n\
+             corps disque (0.1, 0.1) rayon 3 cm moins disque (0.1, 0.1) rayon 2 cm \"acier\" libre\n",
+        );
+        let (peg, k) = ([0.1, 0.112], 1);
+        let mut lowest = f64::MAX;
+        while s.time < 0.6 && !s.diverged {
+            s.step();
+            lowest = lowest.min(s.bodies[k].pos[1]);
+            let d = sub(peg, s.bodies[k].pos);
+            assert!(d[0].hypot(d[1]) < 0.02 - 0.005 + 0.5 * s.dx, "t = {} : la cheville traverse l'anneau ({} m du centre)", s.time, d[0].hypot(d[1]));
+        }
+        let b = &s.bodies[k];
+        let y_rest = peg[1] + 0.005 - 0.02;
+        eprintln!(
+            "anneau sur sa cheville : centre ({:.5}, {:.5}) m (repos attendu vers y = {y_rest:.4}), le plus bas {lowest:.5} ; vitesse ({:.2e}, {:.2e}) m/s ; {} pas",
+            b.pos[0], b.pos[1], b.vel[0], b.vel[1], s.step_count
+        );
+        assert!(!s.diverged && s.state_is_sane(), "état invalide");
+        assert!((b.pos[1] - y_rest).abs() < 0.5 * s.dx && lowest > y_rest - 0.5 * s.dx, "l'anneau n'est pas pendu à la cheville : y = {} (le plus bas {lowest})", b.pos[1]);
+        assert!(b.vel[0].hypot(b.vel[1]) < 0.02, "l'anneau bouge encore : {:?}", b.vel);
     }
 
     #[test]

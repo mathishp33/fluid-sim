@@ -560,6 +560,9 @@ pub enum BodySpec {
     Rect { a: [f64; 2], b: [f64; 2] },
     /// polygone convexe (sommets dans n'importe quel sens)
     Polygon(Vec<[f64; 2]>),
+    /// corps composé (`corps rect … moins disque … plus polygone …`) : formes simples ajoutées (true) ou retirées (false), dans
+    /// l'ordre, la première ajoutée
+    Compound(Vec<(bool, BodySpec)>),
 }
 
 impl BodySpec {
@@ -575,7 +578,27 @@ impl BodySpec {
                 }
                 Zone::Trait { pts, r: 0.0 }
             }
+            // (la première forme, la principale)
+            BodySpec::Compound(parts) => parts.first().map_or(Zone::Partout, |(_, s)| s.zone()),
         }
+    }
+
+    /// Polygone convexe d'une forme simple dans le repère du domaine (disque : polygone régulier de même aire, `DISC_SIDES` côtés)
+    /// — les morceaux d'un corps composé.
+    fn world_polygon(&self) -> Result<Vec<[f64; 2]>, String> {
+        use super::mp_bodies::Shape;
+        let (shape, pos) = match self {
+            BodySpec::Disc { c, r } => (Shape::Disc { r: *r }, *c),
+            BodySpec::Rect { a, b } => {
+                if !((b[0] - a[0]).abs() > 0.0 && (b[1] - a[1]).abs() > 0.0) {
+                    return Err("rectangle plat : ses deux coins doivent différer en x et en y".into());
+                }
+                return Ok(vec![[a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])], [a[0].min(b[0]), a[1].max(b[1])]]);
+            }
+            BodySpec::Polygon(p) => Shape::polygon(p)?,
+            BodySpec::Compound(_) => return Err("un corps composé ne se compose pas d'un autre corps composé".into()),
+        };
+        Ok(shape.local_vertices().iter().map(|q| [q[0] + pos[0], q[1] + pos[1]]).collect())
     }
 
     /// corps rigide de matériau `material`, tourné de `angle` (rad) autour de son centre de masse : fixe, à mouvement imposé ou libre
@@ -591,6 +614,10 @@ impl BodySpec {
                 (Shape::Rect { w, h }, [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])])
             }
             BodySpec::Polygon(p) => Shape::polygon(p)?,
+            BodySpec::Compound(parts) => {
+                let ops = parts.iter().map(|(add, s)| s.world_polygon().map(|p| (*add, p))).collect::<Result<Vec<_>, String>>()?;
+                Shape::compound(&ops)?
+            }
         };
         let mut b = RigidBody::new(shape, material, pos, temp);
         b.angle = angle;
@@ -888,7 +915,9 @@ pub fn zones_overlay(sim: &MultiphaseSim, zones: &[(Zone, [u8; 3])], k: usize) -
     let px = |p: [f64; 2]| [p[0] * s, h - p[1] * s];
     let mut o = super::mp_video::Overlay::default();
     for b in &sim.bodies {
-        o.strokes.push((b.world_vertices().into_iter().map(px).collect(), true, super::mp_view::body_outline_rgb(b.contact_groups)));
+        for l in b.outline_lines() {
+            o.strokes.push((l.into_iter().map(px).collect(), false, super::mp_view::body_outline_rgb(b.contact_groups)));
+        }
     }
     for (z, col) in zones {
         match z {
@@ -4653,11 +4682,20 @@ fn describe(a: &Action) -> String {
         ),
         Action::Clear { zone } => format!("effacer {}", zone.label()),
         Action::Body { shape, material, angle, motion, temp, name } => {
-            let f = match shape {
-                BodySpec::Disc { c, r } => format!("disque {} rayon {}", fmt_point(*c), fmt_num(*r)),
-                BodySpec::Rect { a, b } => format!("rect {} {}", fmt_point(*a), fmt_point(*b)),
-                BodySpec::Polygon(p) => format!("polygone de {} sommets", p.len()),
-            };
+            fn simple(s: &BodySpec) -> String {
+                match s {
+                    BodySpec::Disc { c, r } => format!("disque {} rayon {}", fmt_point(*c), fmt_num(*r)),
+                    BodySpec::Rect { a, b } => format!("rect {} {}", fmt_point(*a), fmt_point(*b)),
+                    BodySpec::Polygon(p) => format!("polygone de {} sommets", p.len()),
+                    BodySpec::Compound(parts) => parts
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (add, s))| if i == 0 { simple(s) } else { format!("{} {}", if *add { "plus" } else { "moins" }, simple(s)) })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                }
+            }
+            let f = simple(shape);
             let a = if *angle != 0.0 { format!(", tourné de {}°", fmt_num(angle.to_degrees())) } else { String::new() };
             let a = match motion.rho {
                 Some(r) => format!("{a}, masse volumique {} kg/m³", fmt_num(r)),

@@ -971,8 +971,33 @@ fn video_of(a: &Action) -> Option<&VideoSpec> {
     }
 }
 
-/// forme d'un corps : disque (x, y) rayon r, rect (x1, y1) (x2, y2), polygone (x1, y1) (x2, y2) (x3, y3)…
+/// Forme d'un corps : une forme simple (`simple_body_shape`), puis d'autres formes ajoutées (`plus`) ou retirées (`moins`), dans
+/// l'ordre : `rect (0, 0) (0.1, 0.02) moins disque (0.05, 0.01) rayon 0.005 plus disque (0.1, 0.01) rayon 0.01` (corps composé).
 fn body_shape(p: &mut P) -> R<BodySpec> {
+    let first = simple_body_shape(p)?;
+    let mut parts = vec![];
+    loop {
+        let add = if p.eat_w("plus") {
+            true
+        } else if p.eat_w("moins") {
+            false
+        } else {
+            break;
+        };
+        parts.push((add, simple_body_shape(p)?));
+    }
+    if parts.is_empty() {
+        return Ok(first);
+    }
+    if parts.len() > 32 {
+        return p.err("un corps composé a au plus 33 formes");
+    }
+    parts.insert(0, (true, first));
+    Ok(BodySpec::Compound(parts))
+}
+
+/// forme simple d'un corps : disque (x, y) rayon r, rect (x1, y1) (x2, y2), polygone (x1, y1) (x2, y2) (x3, y3)…
+fn simple_body_shape(p: &mut P) -> R<BodySpec> {
     Ok(match p.word("la forme du corps (disque, rect, polygone)")?.as_str() {
         "disque" | "cercle" => {
             let c = p.point()?;

@@ -1,0 +1,13 @@
+# Roue à rayons : un jet d'eau (3 cm de large, 2 m/s) tombe sur la moitié droite d'une roue à rayons libre sur son axe, de bois
+# (600 kg/m³), un corps composé d'un seul tenant (jante, quatre rayons, moyeu : le composant « composants/roue_a_rayons.exp »).
+# L'eau frappe les rayons et la jante, passe entre eux et met la roue en rotation, en sens horaire : 400 °/s vers 1.4 s, puis entre
+# 260 et 400 °/s, selon que le jet frappe un rayon ou passe entre deux ; un puits au fond évacue l'eau.
+#   fluid-sim experience experiences/roue_a_rayons.exp
+
+départ scénario "Cuve vide" grille 60 x 70 maille 5 mm
+inclure "composants/roue_a_rayons.exp" avec NOM = "roue", X = 0.15, Y = 0.2, MOUVEMENT = libre pivot (0.15, 0.2) masse volumique 600 kg/m3
+émetteur rect (0.17, 0.32) (0.2, 0.33) "eau" (0, -2) m/s à 20 °C
+puits rect (0, 0) (0.3, 0.01) 1 m/s
+
+mesurer toutes les 20 ms : masse "eau" comme "eau"
+simuler 2 s

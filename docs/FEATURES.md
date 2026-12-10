@@ -82,6 +82,9 @@ Voir SOLID.md.
   "…" angle "…"` (crémaillère, came, pendule) ; un vilebrequin est un mécanisme (ses roues tournent avec lui) ; relevés `mécanisme
   "X" …` ; exemples `engrenages.exp`, `moulin.exp` et `agitateur.exp` (composant `roue_a_aubes.exp`), `came.exp` (composant
   `excentrique.exp`) ; pendule en formules à 2e-5 près de sa période.
+- Corps composés : formes ajoutées et retirées, `corps rect … moins disque … plus …` (plaque percée, anneau, équerre, roue à
+  rayons — composant `roue_a_rayons.exp`), outil « Percer » de la fenêtre ; morceaux convexes disjoints, aire, centre et inertie
+  exacts, l'eau d'un trou appuie sur son bord (SOLID.md § 8).
 - Groupes de contact `corps … groupe 2 [et 3]` (aussi `vilebrequin`, `roue`, `pièce` ; 32 groupes, le 1 par défaut) : deux corps
   sans groupe commun se traversent, comme dans deux plans ; les bords et les solides les arrêtent toujours. Le fluide voit leur
   union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à

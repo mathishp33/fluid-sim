@@ -54,7 +54,14 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
 - **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
-- **Formes convexes seulement** ; un corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
+- **Corps composés** (union et différence de formes convexes, 2026-12-10) : un côté commun à deux morceaux d'un même corps peut
+  donner une normale de contact de plus, qui sépare encore les corps mais peut freiner un corps qui glisse sur la jointure. Un
+  corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
+- **Plaque libre posée sur les lignes de la grille** (constaté le 2026-12-10, avant les corps composés et sans eux) : une plaque
+  rectangulaire de 14 × 8 cm de la densité de l'eau, ses côtés sur les lignes de la grille, reste immobile 0.75 s puis coule d'un
+  coup (0.16 m/s), et coule dès le départ si sa masse volumique est donnée de 4e-3 kg/m³ sous celle de l'eau ; décalée de
+  quelques dixièmes de maille, elle reste immobile (à 1e-6 m près en 1 s), comme un disque. À chercher (morceaux du bord posés sur
+  une ligne de la grille, `outline_pieces` ; mailles entièrement couvertes).
 
 ### GPU (f32)
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.

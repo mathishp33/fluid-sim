@@ -1,0 +1,24 @@
+# Composant : roue à rayons — une jante, quatre rayons en croix et un moyeu, d'un seul tenant (corps composé : un disque moins un
+# disque, plus deux rectangles et un disque). Le fluide passe entre les rayons. Libre sur son axe sous un jet (« roue_a_rayons.exp »)
+# ou menée à vitesse imposée (agitateur).
+#   inclure "composants/roue_a_rayons.exp" avec NOM = "roue", X = 0.15, Y = 0.15, MOUVEMENT = libre pivot (0.15, 0.15)
+#   inclure "composants/roue_a_rayons.exp" avec NOM = "pale", MOUVEMENT = rotation 360
+#
+# MOUVEMENT est la suite de la ligne « corps » : « libre pivot (X, Y) » (libre sur son axe ; le pivot est à donner en nombres) ou
+# « rotation ω » (°/s, ou tr/min), ou rien (fixe). ANGLE tourne la croix des rayons (°). Colonnes « NOM rotation » (°/s) et
+# « NOM angle » (°), à la période de l'expérience.
+
+paramètre NOM = "roue"
+paramètre X = 0.15                    # axe (m)
+paramètre Y = 0.15
+paramètre RAYON = 5 cm                # rayon extérieur de la jante
+paramètre JANTE = 6 mm                # épaisseur de la jante
+paramètre RAYONS = 6 mm               # largeur des rayons
+paramètre MOYEU = 1 cm                # rayon du moyeu
+paramètre MATIERE = "acier"
+paramètre ANGLE = 0
+paramètre MOUVEMENT = rotation 360
+
+corps disque ($X, $Y) rayon $RAYON moins disque ($X, $Y) rayon $(RAYON - JANTE) plus rect ($(X - RAYON + JANTE/2), $(Y - RAYONS/2)) ($(X + RAYON - JANTE/2), $(Y + RAYONS/2)) plus rect ($(X - RAYONS/2), $(Y - RAYON + JANTE/2)) ($(X + RAYONS/2), $(Y + RAYON - JANTE/2)) plus disque ($X, $Y) rayon $MOYEU $MATIERE angle $ANGLE $MOUVEMENT nom $NOM
+
+mesurer : corps $NOM rotation comme "$NOM rotation", corps $NOM angle comme "$NOM angle"

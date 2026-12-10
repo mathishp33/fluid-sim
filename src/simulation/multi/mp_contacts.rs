@@ -109,6 +109,13 @@ fn signed_distance(poly: &[[f64; 2]], p: [f64; 2]) -> (f64, [f64; 2]) {
     }
 }
 
+/// `signed_distance` d'un corps fait des morceaux convexes disjoints `pieces` : celle du morceau où p est le plus profond (ou le
+/// moins loin dehors). Un point sur le côté commun de deux morceaux y est au bord des deux : sa profondeur dans le corps est
+/// sous-estimée, jamais surestimée.
+fn pieces_distance(pieces: &[Vec<[f64; 2]>], p: [f64; 2]) -> (f64, [f64; 2]) {
+    pieces.iter().map(|q| signed_distance(q, p)).fold((f64::MIN, [0.0, 0.0]), |a, b| if b.0 > a.0 { b } else { a })
+}
+
 /// Axes séparateurs de deux polygones convexes : (recouvrement, normale unitaire de b vers a) s'ils se recouvrent ou s'ils sont à
 /// moins de `skin` l'un de l'autre (recouvrement négatif : écart).
 fn sat(a: &[[f64; 2]], b: &[[f64; 2]], skin: f64) -> Option<(f64, [f64; 2])> {
@@ -227,7 +234,10 @@ impl MultiphaseSim {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         let (lx, ly) = (nx as f64 * dx, ny as f64 * dx);
         let skin = CONTACT_SKIN * dx;
+        // sommets de chaque corps (pour les bords et les mailles solides) et ses morceaux convexes (un, sauf corps composé : distance
+        // signée et axes séparateurs morceau par morceau)
         let polys: Vec<Vec<[f64; 2]>> = self.bodies.iter().map(|b| b.world_vertices()).collect();
+        let pieces: Vec<Vec<Vec<[f64; 2]>>> = self.bodies.iter().map(|b| b.world_pieces()).collect();
         let any_solid = self.solid.iter().any(|&s| s >= 0);
         let solid_at = |ii: isize, jj: isize| ii >= 0 && jj >= 0 && (ii as usize) < nx && (jj as usize) < ny && self.is_solid(jj as usize * nx + ii as usize);
         for (k, b) in self.bodies.iter().enumerate() {
@@ -312,7 +322,7 @@ impl MultiphaseSim {
                             continue;
                         }
                         let q = [cx as f64 * dx, cy as f64 * dx];
-                        let (sd, n) = signed_distance(poly, q);
+                        let (sd, n) = pieces_distance(&pieces[k], q);
                         if sd > -skin {
                             out.push(Contact { body: k, with: Obstacle::Solid, point: q, normal: n, depth: skin + sd });
                         }
@@ -340,22 +350,27 @@ impl MultiphaseSim {
                     }
                     continue;
                 }
-                if let Some((ov, n)) = sat(poly, &polys[l], skin) {
-                    // sommets de l'un dans l'autre ou à moins de la peau, pondérés par leur pénétration dans la peau (un bloc posé à plat
-                    // sur un autre résiste ainsi au basculement)
-                    let pts: Vec<([f64; 2], f64)> = poly
-                        .iter()
-                        .map(|p| (*p, skin + signed_distance(&polys[l], *p).0))
-                        .chain(polys[l].iter().map(|p| (*p, skin + signed_distance(poly, *p).0)))
-                        .filter(|(_, w)| *w > 0.0)
-                        .collect();
-                    let wsum: f64 = pts.iter().map(|(_, w)| w).sum();
-                    let point = if pts.is_empty() {
-                        [b.pos[0] - n[0] * rb, b.pos[1] - n[1] * rb]
-                    } else {
-                        [pts.iter().map(|(p, w)| p[0] * w).sum::<f64>() / wsum, pts.iter().map(|(p, w)| p[1] * w).sum::<f64>() / wsum]
-                    };
-                    out.push(Contact { body: k, with: Obstacle::Body(l), point, normal: n, depth: skin + ov });
+                // (corps composés : un contact par paire de morceaux qui se touchent ; un côté commun à deux morceaux d'un même corps
+                // peut donner une normale de plus, qui sépare encore les corps)
+                for pa in &pieces[k] {
+                    for pb in &pieces[l] {
+                        let Some((ov, n)) = sat(pa, pb, skin) else { continue };
+                        // sommets de l'un dans l'autre ou à moins de la peau, pondérés par leur pénétration dans la peau (un bloc posé à
+                        // plat sur un autre résiste ainsi au basculement)
+                        let pts: Vec<([f64; 2], f64)> = pa
+                            .iter()
+                            .map(|p| (*p, skin + signed_distance(pb, *p).0))
+                            .chain(pb.iter().map(|p| (*p, skin + signed_distance(pa, *p).0)))
+                            .filter(|(_, w)| *w > 0.0)
+                            .collect();
+                        let wsum: f64 = pts.iter().map(|(_, w)| w).sum();
+                        let point = if pts.is_empty() {
+                            [b.pos[0] - n[0] * rb, b.pos[1] - n[1] * rb]
+                        } else {
+                            [pts.iter().map(|(p, w)| p[0] * w).sum::<f64>() / wsum, pts.iter().map(|(p, w)| p[1] * w).sum::<f64>() / wsum]
+                        };
+                        out.push(Contact { body: k, with: Obstacle::Body(l), point, normal: n, depth: skin + ov });
+                    }
                 }
             }
         }
