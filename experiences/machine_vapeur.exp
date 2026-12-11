@@ -1,26 +1,20 @@
 départ scénario "Cuve vide (à peindre)" grille 40 x 66 maille 0.01 gravité 9.5
-mesurer toutes les 10 ms : T en (0.165, 0.345), p en (0.175, 0.345), vy en (0.365, 0.445)
-
 
 bord haut ouvert
 bord bas ouvert
 # CHAUDIERE
-paramètre T_CHAUFFE = 1500 K
-
-# solide rect (0.19, 0.28) (0.2, 0.34) "acier" isotherme $T_CHAUFFE
+paramètre T_CHAUFFE = 800 K
 
 solide rect (0.18, 0.14) (0.19, 0.34) "acier" à 300 K
 solide rect (0.02, 0.14) (0.18, 0.15) "acier" isotherme $T_CHAUFFE
 solide rect (0.01, 0.14) (0.02, 0.36) "acier" à 300 K
 
-vanne rect (0.19, 0.34) (0.20, 0.35) fermée
-
 paramètre NOM = "moteur"
 paramètre X = 0.3
 paramètre Y = 0.2
 paramètre ANGLE = 10
-paramètre INERTIE = 0.01
-paramètre FROTTEMENT = 2e-5 # frein visqueux (N par °/s)
+paramètre INERTIE = 0.1
+paramètre FROTTEMENT = 2e-2 # frein visqueux (N par °/s)
 
 # CYLINDRE
 paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
@@ -66,22 +60,8 @@ solide rect (0.33, 0.33) (0.38, 0.34) "acier" à 293.15 K
 solide rect (0.37, 0.34) (0.38, 0.45) "acier" à 300 K
 solide rect (0.34, 0.36) (0.35, 0.45) "acier" à 300 K
 
-remplir rect (0.02, 0.15) (0.18, 0.18) avec "eau" à 370 K
+mesurer toutes les 10 ms : T en (0.165, 0.345), p en (0.175, 0.345), corps "$NOM.bielle" couple 
 
-solide rect (0.03, 0.17) (0.04, 0.33) "acier" isotherme 1200 K
-solide rect (0.06, 0.17) (0.07, 0.33) "acier" isotherme 1200 K
-solide rect (0.09, 0.17) (0.1, 0.33) "acier" isotherme 1200 K
-solide rect (0.12, 0.17) (0.13, 0.33) "acier" isotherme 1200 K
-solide rect (0.15, 0.17) (0.16, 0.33) "acier" isotherme 1200 K
-remplir rect (0.04, 0.18) (0.06, 0.33) avec "vapeur" à 500 K
-remplir rect (0.07, 0.18) (0.09, 0.33) avec "vapeur" à 500 K
-remplir rect (0.1, 0.18) (0.12, 0.33) avec "vapeur" à 500 K
-remplir rect (0.13, 0.18) (0.15, 0.33) avec "vapeur" à 500 K
-remplir rect (0.16, 0.18) (0.18, 0.33) avec "vapeur" à 500 K
-remplir rect (0.02, 0.18) (0.03, 0.33) avec "vapeur" à 500 K
-remplir rect (0.02, 0.33) (0.18, 0.35) avec "vapeur" à 500 K
-simuler 5 s
+émetteur rect (0.02, 0.15) (0.18, 0.17) "vapeur" (0, 0) m/s à 500 K à 8 bar
 
-vanne rect (0.19, 0.34) (0.20, 0.35) ouverte
-
-simuler 30 s
+simuler 10 s
