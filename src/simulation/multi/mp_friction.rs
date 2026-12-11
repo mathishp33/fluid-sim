@@ -520,11 +520,16 @@ impl MultiphaseSim {
         {
             let pt: Vec<f64> = if self.sigma.len() == self.p.len() { self.p.iter().zip(&self.sigma).map(|(a, b)| a + b).collect() } else { self.p.clone() };
             let p = &pt;
+            // corps rigides : la vitesse de face que donnerait la projection, A (u* − dt ∇p / ρ_f) + A (1 − A) V_corps
+            // (`face_velocities`) ; ρ_f, masse du fluide par volume de maille, y tend vers 0 avec l'ouverture A, et le seul
+            // u* − dt ∇p / ρ_f atteignait 7.8e3 m/s autour d'une maille couverte à 1 − 2e-6 (chaleur visqueuse : 6e6 K)
+            let (bodies, moving) = (self.has_bodies(), self.has_moving_bodies());
+            let blend = |a: f64, x: f64, ub: f64| if !bodies { x } else if moving { a * x + a * (1.0 - a) * ub } else { a * x };
             for j in 0..ny {
                 for i in 1..nx {
                     let f = j * (nx + 1) + i;
                     if ku[f] {
-                        uf[f] -= dt / rho_u[f] * (p[j * nx + i] - p[j * nx + i - 1]) / dx;
+                        uf[f] = blend(self.u_open(i, j), uf[f] - dt / rho_u[f] * (p[j * nx + i] - p[j * nx + i - 1]) / dx, self.u_body_vel(f));
                     }
                 }
             }
@@ -532,7 +537,7 @@ impl MultiphaseSim {
                 for i in 0..nx {
                     let f = j * nx + i;
                     if kv[f] {
-                        vf[f] -= dt / rho_v[f] * (p[j * nx + i] - p[(j - 1) * nx + i]) / dx;
+                        vf[f] = blend(self.v_open(i, j), vf[f] - dt / rho_v[f] * (p[j * nx + i] - p[(j - 1) * nx + i]) / dx, self.v_body_vel(f));
                     }
                 }
             }
@@ -1344,6 +1349,8 @@ pub(crate) mod tests {
         for (implicit, mu1, dt_max, t0, global) in [(true, 20.0, 1e-3, 0.03, false), (true, 20.0, 1e-4, 0.03, true), (false, 0.5, 1e-3, 0.04, true)] {
             let mut s = two_layer_channel(implicit, mu1);
             s.dt_max = dt_max;
+            // la chaleur visqueuse seule : celle de l'énergie cinétique du schéma (mp_kinetic.rs, 1.2e-4 de plus ici) a ses essais
+            s.kinetic_heat = false;
             s.run(t0);
             let (nx, ny) = (s.nx, s.ny);
             let (q0, t_start, h0) = (s.viscous_heat, s.time, layer_heat(&s, 0, nx, 0, ny));

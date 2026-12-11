@@ -1292,12 +1292,14 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
     if (f < nfu()) {
         let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
         var out = S[O_U + f];
+        var dk = 0.0;
         if (i >= 1u && i < P.nx) {
             let a = cidx(i - 1u, j); let b = cidx(i, j);
             // (face entre un évent et une maille qui n'en est pas un : pas d'advection, comme au bord ouvert ; miroir de keep_vent_faces.
             // Une réserve d'émetteur, vent_on = 2, est advectée comme sur le CPU : sans advection, son fluide sortait avec ½ w² en plus
-            // de l'enthalpie d'arrêt, et une boîte emplie à 1.5 bar recevait 8.6 % d'énergie de trop)
-            if (!is_solid(a) && !is_solid(b) && is_vent(a) == is_vent(b)) {
+            // de l'enthalpie d'arrêt, et une boîte emplie à 1.5 bar recevait 8.6 % d'énergie de trop. Les flux de la face d'un évent
+            // sont calculés quand même : l'énergie cinétique qu'ils emportent entre dans D, miroir de kept_faces_kinetic)
+            if (!is_solid(a) && !is_solid(b)) {
                 let ii = i32(i); let jj = i32(j);
                 let rho_old = 0.5 * (S[O_mtot_old + a] + S[O_mtot_old + b]);
                 let rho_new = 0.5 * (mnew(a) + mnew(b));
@@ -1316,17 +1318,21 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
                 var hi = max(max(max(max(ux_(ii, jj), ux_(ii - 1, jj)), ux_(ii + 1, jj)), ux_(ii, jj - 1)), ux_(ii, jj + 1));
                 if (j + 1u == P.ny && ft < 0.0) { lo = min(lo, ct); hi = max(hi, ct); }
                 if (j == 0u && fb > 0.0) { lo = min(lo, cb); hi = max(hi, cb); }
-                if (rho_new > 1e-8) { out = clamp(q / rho_new, lo, hi); }
+                if (rho_new > 1e-8 && is_vent(a) == is_vent(b)) { out = clamp(q / rho_new, lo, hi); }
+                // dissipation du transport D = ½ ρ_n u_n² − ½ Σ F c² − ½ ρ_{n+1} u_{n+1}² (miroir de advect_momentum)
+                dk = 0.5 * (rho_old * uf * uf - ((fr * cr * cr - fl * cl * cl) + (ft * ct * ct - fb * cb * cb)) - rho_new * out * out);
             }
         }
         S[O_Us + f] = out + S[O_Fx + f];
+        if (has(F_KH)) { S[O_kh_u + f] += dk; }
     }
     if (f < nfv()) {
         let i = f % P.nx; let j = f / P.nx;
         var out = S[O_V + f];
+        var dk = 0.0;
         if (j >= 1u && j < P.ny) {
             let a = cidx(i, j - 1u); let b = cidx(i, j);
-            if (!is_solid(a) && !is_solid(b) && is_vent(a) == is_vent(b)) {
+            if (!is_solid(a) && !is_solid(b)) {
                 let ii = i32(i); let jj = i32(j);
                 let rho_old = 0.5 * (S[O_mtot_old + a] + S[O_mtot_old + b]);
                 let rho_new = 0.5 * (mnew(a) + mnew(b));
@@ -1344,11 +1350,207 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
                 var hi = max(max(max(max(vy_(ii, jj), vy_(ii, jj - 1)), vy_(ii, jj + 1)), vy_(ii - 1, jj)), vy_(ii + 1, jj));
                 if (i + 1u == P.nx && fr < 0.0) { lo = min(lo, cr); hi = max(hi, cr); }
                 if (i == 0u && fl > 0.0) { lo = min(lo, cl); hi = max(hi, cl); }
-                if (rho_new > 1e-8) { out = clamp(q / rho_new, lo, hi); }
+                if (rho_new > 1e-8 && is_vent(a) == is_vent(b)) { out = clamp(q / rho_new, lo, hi); }
+                dk = 0.5 * (rho_old * vf * vf - ((ft * ct * ct - fb * cb * cb) + (fr * cr * cr - fl * cl * cl)) - rho_new * out * out);
             }
         }
         S[O_Vs + f] = out + S[O_Fy + f];
+        if (has(F_KH)) { S[O_kh_v + f] += dk; }
     }
+}
+
+// ---------------------------------------------------------------- énergie cinétique du schéma (miroir de mp_kinetic.rs)
+// chaleur de chaque face (J/m³, signée) accumulée pendant le pas dans kh_u / kh_v, rendue à la fin (k_kh_pool, k_kh_apply)
+fn kh_ok(c: u32) -> bool { return !is_solid(c) && !pinned(c); }
+fn kh_src(c: u32) -> bool { return is_source(c) && !is_solid(c); }
+@compute @workgroup_size(64)
+fn k_kh_zero(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu()) { S[O_kh_u + f] = 0.0; }
+    if (f < nfv()) { S[O_kh_v + f] = 0.0; }
+}
+// masse volumique de chaque maille avant une remise à zéro des mailles épinglées
+@compute @workgroup_size(64)
+fn k_kh_rho(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    S[O_kh_r0 + c] = mnew(c);
+}
+// masses volumiques avant les forces et après le transport des masses (travail d'écoulement des sources, `flow_work`)
+@compute @workgroup_size(64)
+fn k_kh_f0(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    S[O_kh_f0 + c] = mnew(c);
+}
+@compute @workgroup_size(64)
+fn k_kh_f1(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    S[O_kh_f1 + c] = mnew(c);
+}
+// énergie cinétique créée par la remise à zéro des sources, ½ Δρ_f u², prise à la face (miroir de refill_kinetic) : vitesse du
+// début du pas (k_kh_refill_n) ou transportée (k_kh_refill_s, après k_kh_ua)
+fn kh_drf(a: u32, b: u32, has_a: bool, has_b: bool) -> f32 {
+    let da = select(0.0, mnew(a) - S[O_kh_r0 + a], has_a);
+    let db = select(0.0, mnew(b) - S[O_kh_r0 + b], has_b);
+    return select(da + db, 0.5 * (da + db), has_a && has_b);
+}
+fn kh_refill(f: u32, pred: bool) {
+    if (f < nfu()) {
+        let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
+        let ha = i > 0u; let hb = i < P.nx;
+        let a = select(0u, cidx(i - 1u, j), ha); let b = select(0u, cidx(min(i, P.nx - 1u), j), hb);
+        if ((ha && kh_src(a)) || (hb && kh_src(b))) {
+            let u = select(S[O_U + f], S[O_kh_ua + f], pred);
+            S[O_kh_u + f] -= 0.5 * kh_drf(a, b, ha, hb) * u * u;
+        }
+    }
+    if (f < nfv()) {
+        let i = f % P.nx; let j = f / P.nx;
+        let ha = j > 0u; let hb = j < P.ny;
+        let a = select(0u, cidx(i, j - 1u), ha); let b = select(0u, cidx(i, min(j, P.ny - 1u)), hb);
+        if ((ha && kh_src(a)) || (hb && kh_src(b))) {
+            let v = select(S[O_V + f], S[O_kh_va + f], pred);
+            S[O_kh_v + f] -= 0.5 * kh_drf(a, b, ha, hb) * v * v;
+        }
+    }
+}
+@compute @workgroup_size(64)
+fn k_kh_refill_n(@builtin(global_invocation_id) g: vec3<u32>) { kh_refill(g.x, false); }
+@compute @workgroup_size(64)
+fn k_kh_refill_s(@builtin(global_invocation_id) g: vec3<u32>) { kh_refill(g.x, true); }
+// vitesse transportée, avant les forces (u_a = Us − Fx, juste après le transport : k_mom ou semi-lagrangien)
+@compute @workgroup_size(64)
+fn k_kh_ua(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu()) { S[O_kh_ua + f] = S[O_Us + f] - S[O_Fx + f]; }
+    if (f < nfv()) { S[O_kh_va + f] = S[O_Vs + f] - S[O_Fy + f]; }
+}
+// dissipation des forces et de la projection, ½ ρ_f (u_{n+1} − u_a)² (miroir de projection_dissipation ; pas de corps sur le GPU)
+@compute @workgroup_size(64)
+fn k_kh_proj(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu()) {
+        let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
+        let a = cidx(select(i, i - 1u, i > 0u), j); let b = cidx(min(i, P.nx - 1u), j);
+        let rf = select(select(S[O_rho_mix + a], S[O_rho_mix + b], i == 0u), 0.5 * (S[O_rho_mix + a] + S[O_rho_mix + b]), i > 0u && i < P.nx);
+        let du = S[O_U + f] - S[O_kh_ua + f];
+        S[O_kh_u + f] += 0.5 * rf * du * du;
+    }
+    if (f < nfv()) {
+        let i = f % P.nx; let j = f / P.nx;
+        let a = cidx(i, select(j, j - 1u, j > 0u)); let b = cidx(i, min(j, P.ny - 1u));
+        let rf = select(select(S[O_rho_mix + a], S[O_rho_mix + b], j == 0u), 0.5 * (S[O_rho_mix + a] + S[O_rho_mix + b]), j > 0u && j < P.ny);
+        let dv = S[O_V + f] - S[O_kh_va + f];
+        S[O_kh_v + f] += 0.5 * rf * dv * dv;
+    }
+}
+// les quatre faces d'une maille (gauche, droite, bas, haut) : chaleur, voisine (existe ?), débit sortant vers elle
+fn kh_face_q(c: u32, s: u32) -> f32 {
+    let i = c % P.nx; let j = c / P.nx;
+    if (s == 0u) { return S[O_kh_u + uidx(i, j)]; }
+    if (s == 1u) { return S[O_kh_u + uidx(i + 1u, j)]; }
+    if (s == 2u) { return S[O_kh_v + vidx(i, j)]; }
+    return S[O_kh_v + vidx(i, j + 1u)];
+}
+fn kh_has_nb(c: u32, s: u32) -> bool {
+    let i = c % P.nx; let j = c / P.nx;
+    return select(select(select(j + 1u < P.ny, j > 0u, s == 2u), i + 1u < P.nx, s == 1u), i > 0u, s == 0u);
+}
+fn kh_nb(c: u32, s: u32) -> u32 {
+    return select(select(select(c + P.nx, c - P.nx, s == 2u), c + 1u, s == 1u), c - 1u, s == 0u);
+}
+fn kh_out(c: u32, s: u32) -> f32 {
+    let i = c % P.nx; let j = c / P.nx;
+    if (s == 0u) { return -S[O_U + uidx(i, j)]; }
+    if (s == 1u) { return S[O_U + uidx(i + 1u, j)]; }
+    if (s == 2u) { return -S[O_V + vidx(i, j)]; }
+    return S[O_V + vidx(i, j + 1u)];
+}
+// réserve d'une maille épinglée : faces dont l'autre côté n'est pas une maille du domaine (moitié pour une face entre deux mailles
+// épinglées), travail d'écoulement d'une source au volume réellement sorti, p_R (Δm/ρ_R − dt ∇·u_{n+1}) (miroir de
+// kinetic_cell_heat, flow_work) ; écrite dans kh_pool
+@compute @workgroup_size(64)
+fn k_kh_pool(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell()) { return; }
+    var pool = 0.0;
+    if (pinned(c) && !is_solid(c)) {
+        for (var s = 0u; s < 4u; s++) {
+            let q = kh_face_q(c, s);
+            if (!kh_has_nb(c, s)) { pool += q; continue; }
+            let d = kh_nb(c, s);
+            if (kh_ok(d)) { continue; }
+            pool += select(q, 0.5 * q, pinned(d) && !is_solid(d));
+        }
+        let r0 = S[O_kh_f0 + c];
+        if (has(F_EXTRAS) && kh_src(c) && r0 > 0.0) {
+            let i = c % P.nx; let j = c / P.nx;
+            let div = (S[O_U + uidx(i + 1u, j)] - S[O_U + uidx(i, j)] + S[O_V + vidx(i, j + 1u)] - S[O_V + vidx(i, j)]) / P.dx;
+            pool += max(S[O_prel + c] + p0(), 0.0) * ((r0 - S[O_kh_f1 + c]) / r0 - dtv() * div);
+        }
+    }
+    S[O_kh_pool + c] = pool;
+}
+// chaleur rendue à une maille du domaine : ses faces au prorata des masses (toute la chaleur si l'autre côté n'est pas du domaine),
+// la part des réserves des mailles épinglées voisines au prorata du débit qui sort vers elle ; puis aux groupes au prorata des
+// capacités, une perte bornée à la moitié de Σ C T, en sommation compensée (reste dans hcarry, comme k_vheat_apply)
+@compute @workgroup_size(64)
+fn k_kh_apply(@builtin(global_invocation_id) g: vec3<u32>) {
+    let c = g.x;
+    if (c >= ncell() || !kh_ok(c)) { return; }
+    let rc = max(mnew(c), 0.0);
+    var h = 0.0;
+    for (var s = 0u; s < 4u; s++) {
+        let q = kh_face_q(c, s);
+        var w = 1.0;
+        if (kh_has_nb(c, s)) {
+            let d = kh_nb(c, s);
+            if (kh_ok(d)) {
+                let rd = max(mnew(d), 0.0);
+                w = select(0.5, rc / (rc + rd), rc + rd > 0.0);
+            } else if (pinned(d) && !is_solid(d)) {
+                let pd = S[O_kh_pool + d];
+                if (pd != 0.0) {
+                    // part de c dans la réserve de d : débit sortant de d vers c, sur celui vers toutes ses voisines du domaine
+                    var ws = 0.0; var cnt = 0.0; var mine = 0.0;
+                    for (var t = 0u; t < 4u; t++) {
+                        if (!kh_has_nb(d, t)) { continue; }
+                        let e = kh_nb(d, t);
+                        if (!kh_ok(e)) { continue; }
+                        let o = max(kh_out(d, t), 0.0);
+                        ws += o; cnt += 1.0;
+                        if (e == c) { mine = o; }
+                    }
+                    h += pd * select(1.0 / max(cnt, 1.0), mine / ws, ws > 0.0);
+                }
+            }
+        }
+        h += w * q;
+    }
+    let qt = h + S[O_hcarry + c];
+    S[O_hcarry + c] = 0.0;
+    if (qt == 0.0) { return; }
+    var ctot = 0.0; var ct = 0.0;
+    for (var gq = 0u; gq < P.ng; gq++) {
+        if (group_mass(gq, c) > 0.0) {
+            let t = max(tgrp(gq, c), 1.0);
+            let cap = group_cap_at(gq, c, t);
+            ctot += cap; ct += cap * t;
+        }
+    }
+    if (!(ctot > 0.0)) { S[O_hcarry + c] = qt; return; }
+    let q = max(qt, -0.5 * ct);
+    var err = 0.0;
+    for (var gq = 0u; gq < P.ng; gq++) {
+        if (group_mass(gq, c) > 0.0) {
+            let t = max(tgrp(gq, c), 1.0);
+            err += epsg_add(gq, c, q * group_cap_at(gq, c, t) / ctot);
+        }
+    }
+    S[O_hcarry + c] = err;
+    cell_sync(c);
 }
 
 // ---------------------------------------------------------------- pression : Newton + MG-PCG

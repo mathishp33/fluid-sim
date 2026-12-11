@@ -213,6 +213,10 @@ pub struct MultiphaseSim {
     pub flux_acc: Vec<f64>,
     /// advection de la quantité de mouvement conservative, cohérente avec les flux de masse du VOF (défaut) ; false = semi-lagrangien
     pub conservative_momentum: bool,
+    /// énergie cinétique perdue ou créée par le schéma (transport, projection, remise à zéro des mailles épinglées) rendue à
+    /// l'énergie interne (`mp_kinetic.rs`) ; false : comportement d'avant le 2026-12-11 (comparaisons). Non enregistré.
+    #[serde(skip, default = "yes")]
+    pub kinetic_heat: bool,
     /// Prédicteur-correcteur : le pas est d'abord calculé normalement (prédiction de u^{n+1}), puis refait depuis l'état n en
     /// advectant masses et énergie avec (u^n + u^{n+1})/2 (CPU et GPU, mêmes formules ; coût ~2 pas). Option, désactivée par défaut :
     /// la « boucle thermoacoustique » des flammes qu'il supprimait venait en fait de la correction de fermeture, qui recorrigeait
@@ -518,6 +522,7 @@ impl MultiphaseSim {
             flux_slot_v: vec![],
             flux_acc: vec![],
             conservative_momentum: true,
+            kinetic_heat: true,
             predictor_corrector: false,
             flame_thermo_substeps: 4,
             cfl_flame: 0.1,
@@ -1081,4 +1086,9 @@ impl MultiphaseSim {
     pub fn liquid_phases(&self) -> Vec<usize> {
         (0..self.reg.phases.len()).filter(|&k| self.reg.phases[k].kind == PhaseKind::Liquid).collect()
     }
+}
+
+/// valeur par défaut des réglages `#[serde(skip)]` vrais par défaut
+fn yes() -> bool {
+    true
 }

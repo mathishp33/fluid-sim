@@ -116,6 +116,7 @@ const F_FRIC: u32 = 8192;
 const F_PERC: u32 = 16384;
 const F_FUS: u32 = 32768;
 const F_IGRAV: u32 = 65536;
+const F_KH: u32 = 131072;
 
 const PH_STRIDE: usize = 36;
 const SOL_STRIDE: usize = 8;
@@ -432,6 +433,15 @@ impl MultiphaseGpu {
         sl.add("vheat", n);
         // reste d'arrondi des chaleurs ajoutées en f32 (sommation compensée, reporté au pas suivant)
         sl.add("hcarry", n);
+        // énergie cinétique du schéma (mp_kinetic.rs) : chaleur de chaque face pendant le pas, vitesse transportée avant les forces,
+        // masses volumiques avant une remise à zéro, avant les forces et après le transport, réserve des mailles épinglées
+        sl.add("kh_u", nfu);
+        sl.add("kh_v", nfv);
+        sl.add("kh_ua", nfu);
+        sl.add("kh_va", nfv);
+        for name in ["kh_r0", "kh_f0", "kh_f1", "kh_pool"] {
+            sl.add(name, n);
+        }
         sl.add("aw", np * n);
         sl.add("an", np * n);
         sl.add("ag", ng * n);
@@ -1443,6 +1453,9 @@ impl MultiphaseGpu {
         if sim.viscous && sim.implicit_viscosity {
             flags |= F_IMPVISC;
         }
+        if sim.kinetic_heat {
+            flags |= F_KH;
+        }
         if sim.has_friction() {
             flags |= F_FRIC;
         }
@@ -1609,7 +1622,12 @@ impl MultiphaseGpu {
         let face = |k: &'static str| Op { k, wg: wf, slot: 0 };
         let mut v: Vec<Op> = Vec::with_capacity(2048);
         let extras = self.has_extras;
+        // énergie cinétique du schéma rendue à l'énergie interne (miroir de mp_kinetic.rs)
+        let kh = sim.kinetic_heat;
         v.push(cell("k_refresh"));
+        if kh {
+            v.push(face("k_kh_zero"));
+        }
         if extras {
             // clapets anti-retour : ouverts ou fermés selon l'état du début du pas (miroir de check_valve_open), avant d'imposer ;
             // la poussée compte la pesanteur aux interfaces (ψ de l'état du début du pas dans w3, w1 = marqueur ; repris plus loin)
@@ -1621,8 +1639,17 @@ impl MultiphaseGpu {
                 v.push(face("k_check_valves"));
             }
             v.push(face("k_apply_pf"));
+            if kh {
+                v.push(cell("k_kh_rho"));
+            }
             v.push(cell("k_pin_reset"));
+            if kh {
+                v.push(face("k_kh_refill_n"));
+            }
             v.push(cell("k_refresh"));
+            if kh {
+                v.push(cell("k_kh_f0"));
+            }
         }
         // combustion des poudres, fronts de dendrites (surfusion) : borne du pas sur l'état du début du pas (avant k_red_dt, qui
         // réutilise les sommes partielles)
@@ -1667,11 +1694,17 @@ impl MultiphaseGpu {
             v.push(Op { k: "k_sweep_seq", wg: wg(if dir == 0 { ny } else { nx }), slot: self.slot(dir, 0) });
             v.push(cell("k_temp_update"));
         }
+        if kh && extras {
+            v.push(cell("k_kh_f1"));
+        }
         if pass == Pass::Corr {
             v.push(face("k_pc_back"));
         }
         if sim.conservative_momentum {
             v.push(face("k_mom"));
+        }
+        if kh {
+            v.push(face("k_kh_ua"));
         }
         // percolation : transport du fluide par les flux de Darcy de la dernière projection (miroir de percolate)
         let perc = percolation_possible(sim);
@@ -1684,7 +1717,13 @@ impl MultiphaseGpu {
             if self.ntp > 0 {
                 v.push(one("k_tp_absorb"));
             }
+            if kh {
+                v.push(cell("k_kh_rho"));
+            }
             v.push(cell("k_pin_reset"));
+            if kh {
+                v.push(face("k_kh_refill_s"));
+            }
         }
         // thermique, espèces, chimie, changement de phase sur l'état advecté
         v.push(cell("k_refresh"));
@@ -1913,6 +1952,11 @@ impl MultiphaseGpu {
             v.push(face("k_cv_close"));
         }
         v.push(cell("k_pressure_work"));
+        if kh {
+            v.push(face("k_kh_proj"));
+            v.push(cell("k_kh_pool"));
+            v.push(cell("k_kh_apply"));
+        }
         v.push(cell("k_fill_cav"));
         v.push(cell("k_refresh"));
         v.push(Op { k: "k_sanity", wg: wm, slot: 0 });

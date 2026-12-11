@@ -68,7 +68,8 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 |---|---|---|
 | Conduction (Fourier) | q = −k ∇T, k harmonique entre deux mailles ; sous-pas explicites sous la borne de Gershgorin de chaque nœud, ds ≤ 0.9 C / Σ K_f (principe du maximum) | conduction dans les fluides, les solides et de l'un à l'autre ; une maille presque vide reste entre les températures de ses voisines |
 | Travail de pression | −p ∇·u, après la projection | refroidissement d'un gaz qui se détend, chauffage d'un gaz comprimé ; restitue la chaleur latente exacte |
-| Chauffage visqueux | Φ = τ : D ≥ 0 (tenseur déviatorique), rendu à l'énergie interne des groupes de la maille, en viscosité explicite et implicite | l'énergie mécanique que dissipe la viscosité revient en chaleur (Couette : τ ΔU par unité de surface, à 1e-4 près) ; pas celle que dissipent le schéma de transport et la projection, presque compensée par celle que crée le remplissage des réserves (BUGFIXES.md § 1) |
+| Chauffage visqueux | Φ = τ : D ≥ 0 (tenseur déviatorique), rendu à l'énergie interne des groupes de la maille, en viscosité explicite et implicite | l'énergie mécanique que dissipe la viscosité revient en chaleur (Couette : τ ΔU par unité de surface, à 1e-4 près) ; dans une maille couverte en partie par un corps, au prorata de sa part fluide |
+| Énergie cinétique du schéma (`mp_kinetic.rs`) | par face : D = ½ (ρ_n u_n² − Σ F c² − ρ_{n+1} u_{n+1}²) du transport et ½ ρ_f (u_{n+1} − u_a)² des forces et de la projection rendus en chaleur ; ½ Δρ_f u² de la remise à zéro d'une source, et l'énergie cinétique qu'apportent les faces gardées d'un évent, pris à l'énergie interne ; travail d'écoulement d'une source p_R (Δm/ρ_R − dt ∇·u_{n+1}) ; aux deux mailles au prorata des masses | ce que le schéma perd ou crée d'énergie cinétique revient à l'énergie interne là où il le fait : une boîte emplie par une réserve à 1.5 bar reçoit h₀ à 59 J/kg près en maille de 0.5 cm (937 sans) |
 | Échange entre groupes d'une maille mixte | G_g = λ 2 k_g / (α_g dx²), en série avec le film de vapeur s'il y en a un ; T_i = Σ G_g T_g/(1 + a_g) / Σ G_g/(1 + a_g), a_g = dt G_g / C_g, implicite exact | équilibre thermique progressif entre phases non miscibles (huile à 2000 °C au contact de l'eau) |
 | Ébullition en film (Leidenfrost, `mp_film.rs`) | film dès que T_c = (e_h T_h + e_l T_l)/(e_h + e_l) > T_MFB = 27/32 T_crit (Spiegler), e = √(k ρ c) ; conductance h_FB/dx, h_FB = h_c + ¾ h_r (Bromley), h_c = 0.425 [k_v³ ρ_v g Δρ h'/(μ_v ΔT λ_c)]^¼ (Berenson), h' = L + 0.4 c_p,v ΔT, λ_c = √(σ/(g Δρ)), h_r à ε = 0.85 ; le liquide chaud hors du partage de la chaleur latente | lave ou huile très chaude dans l'eau : 295 W/(m²·K) à 1400 K, la vapeur isole le liquide chaud au lieu d'une vaporisation d'un coup |
 | Échange grains ↔ fluide (Ranz–Marshall) | aire volumique 6 α_s/d, Nu = 2 : G = 12 α_s k_f / d² | une poudre se met en quelques millisecondes à la température du gaz qui la baigne |
@@ -313,8 +314,8 @@ Toutes les cellules spéciales (`mp_cells.rs`, § 9) reposent sur l'un de deux m
     Une source n'alimente que par l'écoulement ; un évent, à faces libres, diffuse.
   - Les faces d'une réserve sont advectées, celles d'un évent non (comme un bord ouvert). Le fluide de la réserve entre au repos,
     à sa température : une boîte rigide emplie reçoit l'enthalpie d'arrêt de la réserve à 0.1 % près. Sans advection, il sortait
-    avec ½ w² en plus (GPU jusqu'au 2026-12-10 : +8.6 % d'énergie) ; à la température statique, l'énergie cinétique que l'advection
-    dissipe sans la rendre en chaleur manquait (−3.5 % à 3 bar).
+    avec ½ w² en plus (GPU jusqu'au 2026-12-10 : +8.6 % d'énergie). L'énergie cinétique du jet est prise à l'énergie interne là
+    où la remise à zéro la crée, et ce que le transport et la projection en dissipent revient en chaleur (`mp_kinetic.rs`).
 - **Forces de volume** (accélérateurs, éponges, ventilateurs) et **sources de chaleur** (solides chauffants, chauffe-fluides).
 - **Pourquoi.** Un nouvel élément réutilise un mécanisme que la projection, le transport, les bilans et le GPU connaissent déjà ; il
   ne reste qu'à décrire ce qu'il impose.

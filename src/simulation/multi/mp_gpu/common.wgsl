@@ -47,6 +47,7 @@ const F_FRIC: u32 = 8192u;   // frottement des grains (friction.wgsl)
 const F_PERC: u32 = 16384u;  // percolation : lits de grains perméables (deux pressions), grilles (percolation.wgsl)
 const F_FUS: u32 = 32768u;   // gel / fusion actifs (paires de fusion, changement de phase coché)
 const F_IGRAV: u32 = 65536u; // pesanteur aux interfaces liquide–gaz (pesanteur non nulle et au moins un liquide ; AUDIT.md N3)
+const F_KH: u32 = 131072u;   // énergie cinétique du schéma rendue à l'énergie interne (mp_kinetic.rs)
 
 // paramètres par lancement (décalage dynamique, groupe 1)
 struct Disp { a: u32, b: u32, c: u32, d: u32 };

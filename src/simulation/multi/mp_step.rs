@@ -452,9 +452,15 @@ impl MultiphaseSim {
         lap(&mut prof, P_REFRESH);
         // cellules spéciales / entrées : faces à vitesse imposée, cellules épinglées remises à leur composition cible
         self.prepare_special();
+        // énergie cinétique perdue ou créée par le schéma pendant le pas, rendue à l'énergie interne à la fin (`mp_kinetic.rs`)
+        let mut kh = if self.kinetic_heat { Some(self.kinetic_heat_new()) } else { None };
         if self.has_extras() {
             self.apply_prescribed_faces();
+            let rho0 = if kh.is_some() { self.cell_densities() } else { vec![] };
             self.pin_reset();
+            if let Some(kh) = kh.as_mut() {
+                self.refill_kinetic(kh, &rho0, &self.u, &self.v);
+            }
             self.refresh_props(true, false);
         }
         let dt = self.dt_force.unwrap_or_else(|| self.choose_dt());
@@ -481,6 +487,11 @@ impl MultiphaseSim {
         let planned = if mixture.is_some() { self.body_planned_room(self.last_dt) } else { None };
         // 2. prédiction de vitesse
         let (mut us, mut vs);
+        // masses volumiques avant et après le transport (travail d'écoulement des sources, `flow_work`), vitesse transportée avant
+        // les forces (dissipation ½ ρ_f (u_{n+1} − u_a)², `projection_dissipation`)
+        let flow_rho0 = if kh.is_some() && self.has_extras() { Some(self.cell_densities()) } else { None };
+        let mut flow_rho1 = None;
+        let mut u_adv: Option<(Vec<f64>, Vec<f64>)> = None;
         // dissipation visqueuse du pas (W/m³ par maille ; parts explicite puis implicite), rendue à l'énergie interne avant la
         // projection (AUDIT.md D4)
         let mut visc_phi;
@@ -491,8 +502,11 @@ impl MultiphaseSim {
             visc_phi = self.add_forces(dt, &mut fx, &mut fy);
             lap(&mut prof, P_FORCES);
             self.advect_mass_energy_rel(dt, attached.as_ref());
+            if flow_rho0.is_some() {
+                flow_rho1 = Some(self.cell_densities());
+            }
             lap(&mut prof, P_ADVECT_MASS);
-            let (mut ua, mut va, clamped) = match &mixture {
+            let (mut ua, mut va, clamped, dku, dkv) = match &mixture {
                 Some((wu, wv)) => {
                     let (fu, fv) = (std::mem::replace(&mut self.u, wu.clone()), std::mem::replace(&mut self.v, wv.clone()));
                     let r = self.advect_momentum();
@@ -503,7 +517,18 @@ impl MultiphaseSim {
                 None => self.advect_momentum(),
             };
             self.diag.momentum_clamped += clamped;
+            // dissipation du transport (corps en mouvement exclus : la vitesse transportée est celle du mélange avec les corps), et
+            // faces des évents, gardées (`mp_kinetic.rs`)
+            let transported = kh.as_ref().map(|_| (ua.clone(), va.clone()));
             self.keep_vent_faces(&mut ua, &mut va);
+            if let (Some(kh), Some((ta, tb))) = (kh.as_mut(), transported) {
+                if mixture.is_none() {
+                    kh.fu.iter_mut().zip(&dku).for_each(|(h, d)| *h += *d);
+                    kh.fv.iter_mut().zip(&dkv).for_each(|(h, d)| *h += *d);
+                }
+                self.kept_faces_kinetic(kh, &ta, &tb, &ua, &va);
+                u_adv = Some((ua.clone(), va.clone()));
+            }
             for (a, f) in ua.iter_mut().zip(&fx) { *a += *f; }
             for (a, f) in va.iter_mut().zip(&fy) { *a += *f; }
             us = ua;
@@ -521,10 +546,16 @@ impl MultiphaseSim {
                 None => self.advect_velocity(dt),
             };
             self.keep_vent_faces(&mut a, &mut b);
+            if kh.is_some() {
+                u_adv = Some((a.clone(), b.clone()));
+            }
             lap(&mut prof, P_ADVECT_MOM);
             visc_phi = self.add_forces(dt, &mut a, &mut b);
             lap(&mut prof, P_FORCES);
             self.advect_mass_energy_rel(dt, attached.as_ref());
+            if flow_rho0.is_some() {
+                flow_rho1 = Some(self.cell_densities());
+            }
             lap(&mut prof, P_ADVECT_MASS);
             us = a;
             vs = b;
@@ -552,7 +583,16 @@ impl MultiphaseSim {
         // sources / puits : composition absorbée par les téléporteurs, puis remise à zéro des cellules épinglées
         if self.has_extras() {
             self.absorb_teleporters();
+            let rho0 = if kh.is_some() { self.cell_densities() } else { vec![] };
             self.pin_reset();
+            // (à la vitesse transportée : la dissipation de la projection part de u_a avec les masses après cette remise à zéro)
+            if let Some(kh) = kh.as_mut() {
+                let (ru, rv) = match &u_adv {
+                    Some((a, b)) => (a.as_slice(), b.as_slice()),
+                    None => (us.as_slice(), vs.as_slice()),
+                };
+                self.refill_kinetic(kh, &rho0, ru, rv);
+            }
         }
         // 4. conduction + changement de phase sur l'état advecté
         self.probe("advection");
@@ -678,6 +718,13 @@ impl MultiphaseSim {
         lap(&mut prof, P_PRESSURE);
         // 7. travail de pression et état final
         self.pressure_work(dt, p_before.as_deref(), body_room.as_deref());
+        if let Some(mut kh) = kh {
+            if let Some((au, av)) = &u_adv {
+                self.projection_dissipation(&mut kh, au, av);
+            }
+            let flow = flow_rho0.as_deref().zip(flow_rho1.as_deref());
+            self.add_kinetic_heat(&kh, flow, dt);
+        }
         self.probe("travail de pression");
         self.fill_cavities();
         self.probe("cavités");

@@ -663,7 +663,10 @@ impl MultiphaseSim {
 
     /// Ajoute dt·Φ_c (J/m³, Φ ≥ 0 la dissipation visqueuse) à l'énergie de chaque maille fluide, partagée entre ses groupes au
     /// prorata de Σ α_k μ_k(T_g) de leurs phases (μ de la maille = Σ α_k μ_k : chaque phase subit le taux de déformation de la maille
-    /// et dissipe μ_k |D|²) ; total compté dans `viscous_heat` (AUDIT.md D4)
+    /// et dissipe μ_k |D|²) ; total compté dans `viscous_heat` (AUDIT.md D4). Maille couverte en partie par un corps rigide (part
+    /// β) : Φ au prorata de sa part fluide, (1 − β) Φ — un mouvement rigide ne déforme pas (D = 0 dans le corps), et la vitesse
+    /// d'une face presque fermée, que la projection ne retient qu'au facteur A de son ouverture, n'y est pas celle du fluide : sans ce
+    /// facteur, une maille couverte à 1 − 6e-15 qui gardait 1.2e-6 kg/m³ d'air recevait 1.3e3 W/m³ (+340 K en un pas)
     pub(crate) fn add_viscous_heat(&mut self, phi: &[f64], dt: f64) {
         let n = self.nx * self.ny;
         if phi.len() != n {
@@ -676,7 +679,7 @@ impl MultiphaseSim {
         let egw: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
         let me = &*self;
         let applied: Vec<f64> = super::mp_par::collect(n, super::mp_par::MIN_HEAVY, |c| {
-            let q = dt * phi[c];
+            let q = dt * phi[c] * (1.0 - me.body_frac.get(c).copied().unwrap_or(0.0)).clamp(0.0, 1.0);
             if !(q > 0.0) || me.is_solid(c) {
                 return 0.0;
             }

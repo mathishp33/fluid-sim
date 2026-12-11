@@ -35,6 +35,7 @@ pub mod mp_mechanism;
 pub mod mp_contacts;
 pub mod mp_body_heat;
 pub mod mp_film;
+pub mod mp_kinetic;
 pub mod mp_experiment;
 pub mod mp_script;
 pub mod mp_compose;

@@ -759,9 +759,10 @@ impl MultiphaseSim {
     /// Advection CONSERVATIVE de la quantité de mouvement ρ_f·u sur les volumes de contrôle des faces, avec les flux de masse
     /// du VOF (mfx, mfy) : ρ_f,nouveau = ρ_f − Σ flux de masse exactement, donc la vitesse d'une face d'air n'est jamais
     /// « contaminée » par celle de l'eau voisine (Rudman 1998). Valeur transportée : MUSCL limité d'ordre 2 (`muscl_carry`).
-    /// À appeler APRÈS advect_mass_energy (masses déjà mises à jour). Renvoie (u, v) advectés, sans forces, et le nombre de faces
-    /// où l'écrêtage final a agi (`NumDiag::momentum_clamped`).
-    pub(crate) fn advect_momentum(&self) -> (Vec<f64>, Vec<f64>, u64) {
+    /// À appeler APRÈS advect_mass_energy (masses déjà mises à jour). Renvoie (u, v) advectés, sans forces, le nombre de faces
+    /// où l'écrêtage final a agi (`NumDiag::momentum_clamped`), et l'énergie cinétique que le transport a dissipée à chaque face u
+    /// puis v, D = ½ ρ_n u_n² − ½ Σ F c² − ½ ρ_{n+1} u_{n+1}² (J/m³, `mp_kinetic.rs`).
+    pub(crate) fn advect_momentum(&self) -> (Vec<f64>, Vec<f64>, u64, Vec<f64>, Vec<f64>) {
         use super::mp_par::{map_ranges, MIN_HEAVY};
         use super::multiphase::SyncPtr;
         let (nx, ny) = (self.nx, self.ny);
@@ -771,6 +772,8 @@ impl MultiphaseSim {
         let (u0, v0) = (&self.u, &self.v);
         let mut un = u0.clone();
         let mut vn = v0.clone();
+        let mut du = vec![0.0; u0.len()];
+        let mut dv = vec![0.0; v0.len()];
         let ux = |i: isize, j: isize| u0[(j.clamp(0, ny as isize - 1) as usize) * (nx + 1) + i.clamp(0, nx as isize) as usize];
         let vy = |i: isize, j: isize| v0[(j.clamp(0, ny as isize) as usize) * nx + i.clamp(0, nx as isize - 1) as usize];
         // masses des volumes de contrôle des faces au début du pas (indices bornés comme ux, vy : nombre de Courant de `muscl_carry`)
@@ -802,6 +805,7 @@ impl MultiphaseSim {
         // composante u : faces intérieures 1..nx-1
         let cu: u64 = {
             let up = SyncPtr(un.as_mut_ptr());
+            let dp = SyncPtr(du.as_mut_ptr());
             map_ranges(ny, rows, |j0, j1| {
                 let mut clamped = 0u64;
                 for j in j0..j1 {
@@ -835,8 +839,13 @@ impl MultiphaseSim {
                         // ce qui entre par un bord fait partie des valeurs transportées
                         if j + 1 == ny && ft < 0.0 { lo = lo.min(ct); hi = hi.max(ct); }
                         if j == 0 && fb > 0.0 { lo = lo.min(cb); hi = hi.max(cb); }
+                        let unew = if rho_new > 1e-8 { clamp_counted(q / rho_new, lo, hi, &mut clamped) } else { uf };
+                        let kf = (fr * cr * cr - fl * cl * cl) + (ft * ct * ct - fb * cb * cb);
                         // SAFETY : la face (i, j) n'est écrite que par la tranche de sa ligne
-                        if rho_new > 1e-8 { unsafe { *up.at(j * (nx + 1) + i) = clamp_counted(q / rho_new, lo, hi, &mut clamped) } }
+                        unsafe {
+                            *up.at(j * (nx + 1) + i) = unew;
+                            *dp.at(j * (nx + 1) + i) = 0.5 * (rho_old * uf * uf - kf - rho_new * unew * unew);
+                        }
                     }
                 }
                 clamped
@@ -847,6 +856,7 @@ impl MultiphaseSim {
         // composante v : faces intérieures 1..ny-1
         let cv: u64 = {
             let vp = SyncPtr(vn.as_mut_ptr());
+            let dp = SyncPtr(dv.as_mut_ptr());
             map_ranges(ny, rows, |j0, j1| {
                 let mut clamped = 0u64;
                 for j in j0.max(1)..j1 {
@@ -877,8 +887,13 @@ impl MultiphaseSim {
                                                 vy(ii, jj).max(vy(ii, jj - 1)).max(vy(ii, jj + 1)).max(vy(ii - 1, jj)).max(vy(ii + 1, jj)));
                         if i + 1 == nx && fr < 0.0 { lo = lo.min(cr); hi = hi.max(cr); }
                         if i == 0 && fl > 0.0 { lo = lo.min(cl); hi = hi.max(cl); }
+                        let vnew = if rho_new > 1e-8 { clamp_counted(q / rho_new, lo, hi, &mut clamped) } else { vf };
+                        let kf = (ft * ct * ct - fb * cb * cb) + (fr * cr * cr - fl * cl * cl);
                         // SAFETY : la face (i, j) n'est écrite que par la tranche de sa ligne
-                        if rho_new > 1e-8 { unsafe { *vp.at(j * nx + i) = clamp_counted(q / rho_new, lo, hi, &mut clamped) } }
+                        unsafe {
+                            *vp.at(j * nx + i) = vnew;
+                            *dp.at(j * nx + i) = 0.5 * (rho_old * vf * vf - kf - rho_new * vnew * vnew);
+                        }
                     }
                 }
                 clamped
@@ -886,6 +901,6 @@ impl MultiphaseSim {
             .into_iter()
             .sum()
         };
-        (un, vn, cu + cv)
+        (un, vn, cu + cv, du, dv)
     }
 }

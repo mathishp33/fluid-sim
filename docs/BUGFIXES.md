@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-10 ; le détail des corrections de l'audit numérique (constats A1 à P7, N1 à
+tâches à venir dans TODO.md. Mis à jour le 2026-12-11 ; le détail des corrections de l'audit numérique (constats A1 à P7, N1 à
 N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ## 1. Défauts connus
@@ -72,21 +72,14 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
-- **Énergie cinétique perdue par le schéma, et compensée** (AUDIT.md D4). Trois termes, mesurés sur un pas du jet d'une réserve
-  d'air à 1.5 bar dans une boîte close (40 × 40, 1 cm) :
-  - l'advection de la quantité de mouvement en dissipe D = ½ (ρ_n u_n² − Σ F c² − ρ_{n+1} u_{n+1}²) par face (F flux de masse, c
-    vitesse transportée ; ≥ 0 en décentré amont, inégalité de Jensen) : −1.7 J/m ; Σ D est exactement la perte, vérifiée à 1e-4 ;
-  - la projection, implicite, en dissipe ½ Σ ρ Δu² : −2.2 J/m ;
-  - le remplissage de la réserve en crée +5.3 J/m : la masse ajoutée dans ses mailles prend la vitesse des faces voisines
-    (½ Δρ u²), comme si le fluide sortait déjà lancé.
-
-  Ils se compensent presque. Sans rien rendre, la boîte reçoit l'enthalpie d'arrêt à +171 J/kg (1.5 bar), −2 J/kg (3 bar) ; un
-  évent qui emplit une boîte de 0.6 bar à 1 atm, à +1.1 kJ/kg (0.4 %). Rendre D seul en chaleur (essayé le 2026-12-11, partagé
-  au prorata des capacités) défait la compensation : +3.3 kJ/kg, +5.2 kJ/kg et +10.3 kJ/kg. Le remède complet prend les trois
-  ensemble : D et ½ ρ Δu² rendus en chaleur, et le fluide d'une réserve ou d'un évent qui entre au repos (sans quantité de
-  mouvement, ou avec son énergie cinétique prise à son énergie interne : la température statique, § 2, « Réserves : énergie du
-  fluide sorti »). Il change la dynamique des jets et l'étalonnage des évents
-  (`vents_at_both_ends_of_a_duct_pass_the_flow_of_open_ends`).
+- **Boîte emplie par une réserve à 3 bar : +0.2 % d'énergie** (`a_reserve_gives_a_closed_box_its_total_enthalpy`) : +531 J/kg
+  en maille de 1 cm, +594 en 0.5 cm, sur le GPU +929 et +589. Indépendant de la maille et de l'énergie cinétique du schéma (§ 2) :
+  à 1.5 bar, l'écart tombe à +59 J/kg en 0.5 cm. Avant le 2026-12-11, l'erreur de l'énergie cinétique, de signe opposé, le
+  masquait (−122 J/kg). Cause non trouvée.
+- **Évent qui emplit une boîte** : le bilan h₀ Δm n'y est pas une référence. Un évent de 2 × 2 mailles à 1 atm au milieu d'une
+  boîte d'air à 0.9 bar alterne ±100 m/s d'un pas à l'autre : 79 % de la masse de ses mailles sort en un pas, puis l'air de la
+  boîte y rentre, et ressort avec une autre enthalpie. Écart à h₀ Δm, sans l'énergie cinétique du schéma : +3.9, +0.16 et
+  +11 kJ/kg (boîte à 0.3, 0.6 et 0.9 bar) ; avec : −2.5, +8.7 et +10.8 kJ/kg.
 - **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
   s'emplit 10 % moins vite, sans changer l'état final.
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
@@ -94,9 +87,8 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   « Leidenfrost »).
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
   dans un Poiseuille qui sort).
-- **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma (ci-dessus) ;
-  à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
-  canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
+- **Chaleur de la dissipation** : à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance
+  des parois près des bouts d'un canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
 - **Bords périodiques** : absents. Les bords sont écrits en dur dans une quinzaine de modules du CPU (advection PLIC, MUSCL et
   quantité de mouvement, projection, multigrille, frottement, forces, espèces, thermique, cellules, percolation, grains) et dans
   les noyaux du GPU, sans couche fantôme : un bord périodique demande une fonction de voisinage partagée par tous.
@@ -106,6 +98,51 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le 2026-12-11), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Énergie cinétique du schéma rendue à l'énergie interne (2026-12-11)
+- **Énergie cinétique perdue ou créée par le schéma, sans contrepartie** (numérique, AUDIT.md D4) → `mp_kinetic.rs`, et
+  `k_kh_*` du GPU. Mesuré sur un pas du jet d'une réserve d'air à 1.5 bar dans une boîte close (40 × 40, 1 cm) :
+  - l'advection de la quantité de mouvement en dissipe D = ½ (ρ_n u_n² − Σ F c² − ρ_{n+1} u_{n+1}²) par face (F flux de masse,
+    c vitesse transportée ; ≥ 0 en décentré amont, inégalité de Jensen) : −1.7 J/m. Σ D est exactement la perte (208.22 J/m
+    sur 208.26 pour tout le remplissage) ;
+  - les forces et la projection en dissipent ½ Σ ρ_f (u_{n+1} − u_a)², u_a la vitesse transportée : −2.2 J/m. Pas la seule
+    projection, ½ ρ_f (u_{n+1} − u*)² : dans l'eau au repos, la pesanteur ajoute g dt que la projection retire, et cette chaleur
+    faisait naître des courants de 1.7e-5 m/s sous des évents ;
+  - la remise à zéro de la réserve en crée +5.3 J/m : la masse ajoutée prend la vitesse des faces voisines (½ Δρ u²).
+
+  Ils se compensaient presque (+193 J/kg à 1.5 bar, −122 J/kg à 3 bar), mais pas en raffinant : +937 J/kg en maille de
+  0.5 cm, l'énergie cinétique du jet y étant 2.5 fois plus grande.
+- **Remède** : les trois termes ensemble, chaque face reçoit sa chaleur pendant le pas, rendue à la fin.
+  - D et ½ ρ_f Δu² sont rendus en chaleur ; l'énergie cinétique de la remise à zéro est prise à l'énergie interne (le jet sort
+    à la température statique).
+  - Une source rend aussi son travail d'écoulement au volume réellement sorti, p_R (Δm/ρ_R − dt ∇·u_{n+1}) : la projection
+    compte p_R dt ∇·u_{n+1}, le transport sort la masse à ½ (u_n + u*).
+  - Partage entre les deux mailles d'une face au prorata de leurs masses. À parts égales, une maille presque vide qu'un piston
+    venait de libérer recevait la moitié de la chaleur d'une face pleine : +1e7 K, et un quart de la charge du moteur ne brûlait
+    pas. Dans une maille, entre ses groupes au prorata de leurs capacités ; une perte bornée à la moitié de Σ C T.
+  - Les faces entre mailles épinglées (réserve de 2 × 2 mailles) vont aux voisines du domaine au prorata du débit qui sort vers
+    elles : les omettre défaisait 69 J/m sur 208.
+  - Sources seulement (émetteurs, destinations de téléporteurs) : le fluide qui entre dans un puits part au dehors avec son
+    énergie cinétique ; la rendre en chaleur aux voisines faisait 2.5e-5 Pa d'écart dans la cuve qu'un puits vide à 1 m/s.
+  - Évents : l'énergie cinétique que leurs faces gardées apportent est prise à l'énergie interne (l'air du dehors est au repos) ;
+    leur remise à zéro et leur travail d'écoulement non. Une remise à zéro y jette l'air de la boîte rentré dans l'évent, avec
+    son énergie cinétique ; et le travail d'écoulement, avec les ±100 m/s d'un évent (§ 1), valait −12 kJ/m.
+  - Réglage `kinetic_heat` (vrai ; faux : comportement d'avant, pour comparer).
+- **Résultat** (boîte emplie par une réserve, écart à h₀ Δm) : 1.5 bar, −153 J/kg (1 cm), +59 (0.5 cm ; +937 sans) ; 3 bar,
+  +531 et +594, indépendants du remède (§ 1). GPU : −160 et +929 en 1 cm.
+- **Essai du moteur à hydrogène chaotique** (`a_spark_in_the_compressed_charge_drives_the_crank`) : étincelle à 355°, le noyau
+  allumait de justesse, et 0.5 K sur la charge décidait de la combustion (20.5 °C : pic de 1.46 MPa ; 21 °C : presque rien).
+  Étincelle à 340° : toute la charge brûle de 19.5 à 21 °C (3.0 à 3.35 MPa).
+- **Chaleur visqueuse dans une maille couverte par un corps** (numérique, `apply_implicit_viscosity`, `add_viscous_heat`).
+  - Cause : la viscosité implicite part de la vitesse qui équilibre la pression du pas précédent, u* − dt ∇p/ρ_f. Autour d'une
+    maille couverte à 1 − 2e-6, ρ_f (masse du fluide par volume de maille) tend vers 0 : 7.8e3 m/s. Sa chaleur visqueuse
+    portait une maille voisine couverte à 1 − 6e-15, qui gardait 1.2e-6 kg/m³ d'air, à 6e6 K (pas refait, poche de gaz du
+    moteur ; le remède ci-dessus changeait juste assez la trajectoire pour y tomber).
+  - Remède : la vitesse de la projection, A (u* − dt ∇p/ρ_f) + A (1 − A) V_corps (A l'ouverture de la face) ; et la chaleur
+    visqueuse au prorata de la part fluide de la maille, (1 − β) Φ (un mouvement rigide ne déforme pas). 293 K au lieu de 6e6.
+- Essais : `a_reserve_gives_a_closed_box_its_total_enthalpy` (cas en 0.5 cm : échoue sans le remède),
+  `air_and_water_at_rest_stay_at_rest_under_vents_at_several_heights` (eau au repos sous des évents),
+  `a_gas_pocket_pinched_between_engine_parts_keeps_a_sane_pressure`, `a_spark_in_the_compressed_charge_drives_the_crank`.
 
 ### Leidenfrost : film de vapeur, gel (2026-12-11)
 - **Goutte de lave à 1400 K qui tombe dans l'eau** (8 mm, maille de 2 mm, `hot_drop_into_water_diag`) : jets à 82 m/s, 3.6 bar.
