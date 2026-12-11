@@ -59,13 +59,6 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Corps composés** (union et différence de formes convexes, 2026-12-10) : un côté commun à deux morceaux d'un même corps peut
   donner une normale de contact de plus, qui sépare encore les corps mais peut freiner un corps qui glisse sur la jointure. Un
   corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
-- **Plaque libre posée sur les lignes de la grille** (constaté le 2026-12-10, avant les corps composés et sans eux) : une plaque
-  rectangulaire de 14 × 8 cm de la densité de l'eau, ses côtés sur les lignes de la grille, reste immobile 0.75 s puis coule d'un
-  coup (0.16 m/s), et coule dès le départ si sa masse volumique est donnée de 4e-3 kg/m³ sous celle de l'eau ; décalée de
-  quelques dixièmes de maille, elle reste immobile (à 1e-6 m près en 1 s), comme un disque. À chercher (morceaux du bord posés sur
-  une ligne de la grille, `outline_pieces` ; mailles entièrement couvertes).
-
-### GPU (f32)
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.
 - **Corps rigides** : pas encore sur le GPU (les scènes avec corps se calculent sur le CPU).
 - **Garde-fous numériques** (planchers, écrêtages, chimie tronquée, pas refaits par cause) : comptés sur le CPU seulement ; le
@@ -94,6 +87,19 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Corps : plaque libre posée sur les lignes de la grille (2026-12-10)
+- **Une plaque libre de la densité de l'eau, ses côtés sur les lignes de la grille, coulait d'un coup** (14 × 8 cm, maille de
+  1 cm : immobile à 2e-7 m près pendant 0.75 s, puis 0.16 m/s vers le bas ; plus légère de 4e-3 kg/m³, elle coulait dès le
+  départ) → dès que son côté du bas passait la ligne de 5e-9 m vers le haut, la rangée de mailles qu'il borde était couverte au-delà
+  de 1 − FLUID_TRACE : maille hors de la projection, toutes ses faces fermées. Le morceau du bord y gardait SA pression
+  (`body_couplings`), celle d'une maille isolée, dans la force et dans la jacobienne du couplage monolithique : la force du fluide
+  tombait à −1.7 fois le poids. Le morceau est en fait posé sur la ligne (à moins de FLUID_TRACE·dx) et compte maintenant pour la
+  maille fluide de l'autre côté (`push_target`), comme un morceau posé exactement sur elle ; la maille couverte garde sa pression
+  seulement quand le morceau est caché dans un autre corps (sa pression y est prolongée, `refresh_hidden_pressure`).
+- Après : plaque neutre déplacée de 3.3e-7 m en 1 s ; plus légère de 4e-6 de sa densité, elle monte sans à-coup, 6.4e-6 m en 1 s
+  et 1.38e-5 m/s, soit (Δρ/ρ) g/(1 + C_a) avec C_a ≈ 1.8 dans la cuve (15 cm de large de part et d'autre). Essai :
+  `a_free_plate_on_the_grid_lines_neither_sinks_nor_jumps`.
 
 ### Bords ouverts : sortie convective essayée et écartée (2026-12-10)
 - **Essai** : sortie convective sur la pression, ∂δp/∂t + w (δp − δp_c)/(dx/2) = −δp/τ (Orlanski 1976, rappel vers l'ambiant comme

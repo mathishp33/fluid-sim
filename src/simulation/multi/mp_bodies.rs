@@ -2758,7 +2758,12 @@ impl super::multiphase::MultiphaseSim {
                 };
                 // (morceau caché dans une maille entièrement couverte, au fond d'un autre corps qu'il traverse : il ne balaie aucun fluide,
                 // sa maille, hors de la résolution, lui donne la pression prolongée du fluide voisin, `refresh_hidden_pressure`)
-                let trace = self.body_trace(c);
+                // (morceau du bord dans une maille couverte au-delà de 1 − FLUID_TRACE PAR CE CORPS — son bord à moins de FLUID_TRACE·dx
+                // d'une ligne de la grille — : la maille est hors de la projection, toutes ses faces fermées ; le morceau est en fait
+                // posé sur la ligne et compte pour la maille fluide de l'autre côté, comme un morceau posé exactement sur elle
+                // (`outline_pieces`). Sans cela, une plaque aux côtés sur les lignes de la grille prenait, dès que son bord passait
+                // la ligne de 5e-9 m, la pression d'une maille isolée : sa force tombait à −1.7 fois son poids et elle coulait.)
+                let trace = self.body_trace(c) && others.iter().any(|o| segment_inside_convex(p, q, o, tol).is_some());
                 let m = if trace { c } else { self.push_target(c).unwrap_or(c) };
                 // (corps libre dont une partie du morceau est cachée dans un autre corps — d'un autre groupe de contact — dans une maille
                 // où reste du fluide : cette partie ne balaie aucun fluide, le fluide voit l'union des corps, dont le bord est la partie
@@ -3391,8 +3396,8 @@ mod tests {
     #[test]
     fn a_holed_body_as_dense_as_the_water_stays_where_it_is() {
         // plaque de 14 × 8 cm percée d'un trou de 2 cm de rayon, de la densité de l'eau : l'eau du trou ne la porte pas (sans la
-        // pression sur le bord du trou, elle monterait, poussée par ρ g × l'aire du trou). (Posée hors des lignes de la grille : une
-        // plaque libre dont les côtés sont sur les lignes de la grille coule — défaut à part, BUGFIXES.md.)
+        // pression sur le bord du trou, elle monterait, poussée par ρ g × l'aire du trou). (Posée hors des lignes de la grille, cas
+        // général ; sur les lignes : `a_free_plate_on_the_grid_lines_neither_sinks_nor_jumps`.)
         let mut s = scene(&format!("{STILL}corps rect (0.1313, 0.1037) (0.2713, 0.1837) moins disque (0.2013, 0.1437) rayon 2 cm \"acier\" libre\n"));
         let rho_w = s.rho_mix[s.idx(20, 5)];
         s.bodies[0].rho = Some(rho_w);
@@ -3412,6 +3417,36 @@ mod tests {
         assert!(dx.hypot(dy) < 1e-4 && b.angle.abs() < 1e-3, "la plaque a bougé de ({dx}, {dy}) m, tourné de {} rad", b.angle);
         assert!((f[1] / (rho_w * area * 9.81) - 1.0).abs() < 2e-3, "poussée {} N/m au lieu de {}", f[1], rho_w * area * 9.81);
         assert!(s.max_speed() < 1e-3, "courants {}", s.max_speed());
+    }
+
+    /// Plaque libre de 14 × 8 cm aux côtés sur les lignes de la grille, plus légère que l'eau de `lighter` kg/m³ : (déplacement
+    /// vertical en fin de course, vitesse verticale la plus basse après le premier pas, qui rend la pression hydrostatique) sur 1 s
+    fn grid_aligned_plate(lighter: f64) -> (f64, f64) {
+        let mut s = scene(&format!("{STILL}corps rect (0.13, 0.1) (0.27, 0.18) \"acier\" libre\n"));
+        let rho_w = s.rho_mix[s.idx(20, 5)];
+        s.bodies[0].rho = Some(rho_w - lighter);
+        let y0 = s.bodies[0].pos[1];
+        let mut low = f64::MAX;
+        while s.time < 1.0 && !s.diverged {
+            s.step();
+            if s.step_count > 1 {
+                low = low.min(s.bodies[0].vel[1]);
+            }
+        }
+        let b = &s.bodies[0];
+        eprintln!("plaque sur la grille, {lighter} kg/m³ sous l'eau : montée {:.3e} m, vitesse la plus basse {low:.3e} m/s, ({:.2e}, {:.2e}) m/s", b.pos[1] - y0, b.vel[0], b.vel[1]);
+        (b.pos[1] - y0, low)
+    }
+
+    #[test]
+    fn a_free_plate_on_the_grid_lines_neither_sinks_nor_jumps() {
+        // ses côtés passent la ligne de la grille de quelques nm : le morceau du bord dans la maille couverte à plus de 1 − 1e-6
+        // compte pour la maille fluide voisine (avant : force à −1.7 fois le poids, la plaque coulait d'un coup à 0.16 m/s)
+        let (dy, low) = grid_aligned_plate(0.0);
+        assert!(dy.abs() < 1e-5 && low > -1e-6, "plaque neutre : déplacée de {dy} m, vitesse jusqu'à {low} m/s");
+        // plus légère de 4e-3 kg/m³ (4e-6 de sa densité) : monte doucement, sans à-coup en passant la ligne
+        let (dy, low) = grid_aligned_plate(4e-3);
+        assert!(dy > 0.0 && dy < 1e-4 && low > -1e-6, "plaque légère : montée de {dy} m, vitesse jusqu'à {low} m/s");
     }
 
     #[test]
