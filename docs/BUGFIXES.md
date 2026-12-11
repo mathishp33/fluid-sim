@@ -72,10 +72,21 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
-- **Énergie cinétique dissipée par l'advection** : la dissipation numérique de l'advection de la quantité de mouvement (décentrée)
-  n'est pas rendue à l'énergie interne (seule la dissipation visqueuse l'est, AUDIT.md D4). Visible dans les jets rapides : un
-  évent qui emplit une boîte de 0.6 bar à 1 atm la laisse ~3 K sous l'état adiabatique ; c'est ce qui empêche d'injecter le
-  fluide d'une réserve à sa température statique (§ 2, « Réserves : énergie du fluide sorti »).
+- **Énergie cinétique perdue par le schéma, et compensée** (AUDIT.md D4). Trois termes, mesurés sur un pas du jet d'une réserve
+  d'air à 1.5 bar dans une boîte close (40 × 40, 1 cm) :
+  - l'advection de la quantité de mouvement en dissipe D = ½ (ρ_n u_n² − Σ F c² − ρ_{n+1} u_{n+1}²) par face (F flux de masse, c
+    vitesse transportée ; ≥ 0 en décentré amont, inégalité de Jensen) : −1.7 J/m ; Σ D est exactement la perte, vérifiée à 1e-4 ;
+  - la projection, implicite, en dissipe ½ Σ ρ Δu² : −2.2 J/m ;
+  - le remplissage de la réserve en crée +5.3 J/m : la masse ajoutée dans ses mailles prend la vitesse des faces voisines
+    (½ Δρ u²), comme si le fluide sortait déjà lancé.
+
+  Ils se compensent presque. Sans rien rendre, la boîte reçoit l'enthalpie d'arrêt à +171 J/kg (1.5 bar), −2 J/kg (3 bar) ; un
+  évent qui emplit une boîte de 0.6 bar à 1 atm, à +1.1 kJ/kg (0.4 %). Rendre D seul en chaleur (essayé le 2026-12-11, partagé
+  au prorata des capacités) défait la compensation : +3.3 kJ/kg, +5.2 kJ/kg et +10.3 kJ/kg. Le remède complet prend les trois
+  ensemble : D et ½ ρ Δu² rendus en chaleur, et le fluide d'une réserve ou d'un évent qui entre au repos (sans quantité de
+  mouvement, ou avec son énergie cinétique prise à son énergie interne : la température statique, § 2, « Réserves : énergie du
+  fluide sorti »). Il change la dynamique des jets et l'étalonnage des évents
+  (`vents_at_both_ends_of_a_duct_pass_the_flow_of_open_ends`).
 - **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
   s'emplit 10 % moins vite, sans changer l'état final.
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
@@ -83,7 +94,7 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   « Leidenfrost »).
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
   dans un Poiseuille qui sort).
-- **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma de transport ;
+- **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma (ci-dessus) ;
   à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des parois près des bouts d'un
   canal (dt = 1 ms, ν dt/dx² = 20 ; 2 % à 0.3 ms).
 - **Bords périodiques** : absents. Les bords sont écrits en dur dans une quinzaine de modules du CPU (advection PLIC, MUSCL et
