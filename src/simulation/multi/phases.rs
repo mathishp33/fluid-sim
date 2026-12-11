@@ -365,7 +365,9 @@ impl Phase {
             conductivity: 0.0248,
             mu_ref: 1.23e-5,
             mu_law: PropertyLaw::Sutherland { s: 961.0 },
-            k_law: PropertyLaw::Constant,
+            // k de la vapeur d'eau (IAPWS) : 0.0248 W/(m·K) à 373 K, 0.0435 à 600 K, 0.064 à 887 K — loi de Sutherland ajustée (0.043 et
+            // 0.064) ; le film de vapeur de l'ébullition en film (`mp_film`) conduit à ~900 K
+            k_law: PropertyLaw::Sutherland { s: 848.0 },
             t_ref: 373.15,
             e0: 0.0,
             sigma: 0.0,
@@ -758,6 +760,9 @@ impl Fusion {
     }
 }
 
+/// température critique de l'eau (K)
+pub const T_CRIT_WATER: f64 = 647.096;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PhaseChange {
     pub liquid: usize,
@@ -767,9 +772,19 @@ pub struct PhaseChange {
     pub p_ref: f64, // Pa (pression de saturation à t_ref)
     pub r_v: f64,
     pub dcp: f64, // cp_v − cp_l
+    /// température critique du liquide (K ; eau : 647.096). 0 : inconnue, estimée à 1.734 T_éb(1 atm) (le rapport de l'eau)
+    #[serde(default)]
+    pub t_crit: f64,
 }
 
 impl PhaseChange {
+    /// Température minimale de l'ébullition en film (Leidenfrost) : 27/32 T_c, limite de surchauffe du liquide de van der Waals
+    /// (Spiegler et al. 1963 ; eau : 546 K). Au-dessus, le liquide ne mouille plus une surface plus chaude : un film de vapeur l'en
+    /// sépare. Prise indépendante de la pression (la corrélation est établie à 1 atm).
+    pub fn t_min_film(&self) -> f64 {
+        let tc = if self.t_crit > 0.0 { self.t_crit } else { 1.734 * self.t_sat(101325.0) };
+        27.0 / 32.0 * tc
+    }
     /// Chaleur latente L(T) (Kirchhoff)
     pub fn latent(&self, t: f64) -> f64 {
         self.l_ref + self.dcp * (t - self.t_ref)
@@ -1038,7 +1053,7 @@ impl Registry {
             v.e0 = 0.0;
             v.e0 = h_l + l_ref - v.h_mass(t_ref);
         }
-        self.changes.push(PhaseChange { liquid, vapor, l_ref, t_ref, p_ref, r_v, dcp });
+        self.changes.push(PhaseChange { liquid, vapor, l_ref, t_ref, p_ref, r_v, dcp, t_crit: 0.0 });
     }
     /// Paire de fusion liquide ↔ solide granulaire : l'énergie de référence du SOLIDE est fixée pour que e_l(T_f) − e_s(T_f) = L_f (le liquide
     /// garde la sienne : vapeur, thermochimie). Appelé après les changements liquide ↔ vapeur.
@@ -1092,6 +1107,7 @@ impl Registry {
         let eau = r.add_phase(Phase::water());
         let vap = r.add_phase(Phase::steam());
         r.add_phase_change(eau, vap, 2.257e6, 373.15, 101325.0);
+        r.changes.last_mut().unwrap().t_crit = T_CRIT_WATER;
         (r, air, eau, vap)
     }
     pub fn change_for_liquid(&self, liquid: usize) -> Option<&PhaseChange> {

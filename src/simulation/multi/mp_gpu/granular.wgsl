@@ -280,9 +280,16 @@ fn k_fusion(@builtin(global_invocation_id) g: vec3<u32>) {
         S[O_mass + s * n + c] += d1;
         S[O_epsg + gl * n + c] -= d1 * (es_m - h0_k(l));
         S[O_epsg + gs * n + c] += d1 * (es_m - h0_k(s));
-        // fusion (groupe granulaire : cette seule phase ; glace née ci-dessus comprise)
+        // liquide tout gelé : le reste de son énergie passe au solide AVANT le test de fusion (miroir de fusion_step)
+        var mgl0 = 0.0;
+        for (var k = 0u; k < P.np; k++) { mgl0 += select(0.0, max(mass(k, c), 0.0), group_k(k) == gl); }
+        let gone = d1 > 0.0 && mgl0 <= 0.0;
+        let eps_l0 = S[O_epsg + gl * n + c];
+        S[O_epsg + gs * n + c] += select(0.0, eps_l0, gone);
+        S[O_epsg + gl * n + c] = select(eps_l0, 0.0, gone);
+        // fusion (groupe granulaire : cette seule phase ; glace née ci-dessus comprise), sur l'énergie du solide (le gel a pu la changer)
         let ms = mass(s, c);
-        let mlt = live && ms > 1e-12 && tgrp(gs, c) > tm;
+        let mlt = live && ms > 1e-12 && S[O_epsg + gs * n + c] > ms * (es_m - h0_k(s));
         let d2 = select(0.0, clamp((S[O_epsg + gs * n + c] - ms * (es_m - h0_k(s))) / lf, 0.0, ms), mlt);
         S[O_mass + s * n + c] -= d2;
         S[O_mass + l * n + c] += d2;

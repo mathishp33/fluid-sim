@@ -147,7 +147,8 @@ fn methane_air_laminar_flame_speed_and_adiabatic_temperature() {
     let (tb_max, s_l) = methane_flame(&MaterialLibrary::default().with_combustion());
     // références : T_ad (équilibre complet, 1 atm, 298 K) = 2226 K — le modèle (dissociation CO2/H2O, sans radicaux OH, H, O) donne
     // 2230–2320 K ; S_L = 0.36–0.40 m/s mesurée (stœchiométrique, 1 atm), cible du calage du mécanisme global 0.38. Le modèle donne
-    // 0.390 m/s (2234 K ; 0.384 m/s et 2231 K avant la diffusion des espèces en moyenne harmonique, AUDIT.md D2). Il donnait
+    // 0.382 m/s (2232 K ; 0.390 m/s et 2234 K avant la conductivité de Sutherland de la vapeur d'eau et le recalage de A, 0.384 et
+    // 2231 K avant la diffusion des espèces en moyenne harmonique, AUDIT.md D2). Il donnait
     // 0.47–0.49 tant que la correction de fermeture faisait osciller l'écoulement (flamme pulsée par l'acoustique du tube) : bornes
     // resserrées pour détecter ce genre de régression
     assert!(tb_max > 2150.0 && tb_max < 2340.0, "T_b = {tb_max}");
@@ -2222,11 +2223,135 @@ fn radicals_bring_a_closed_hydrogen_explosion_to_its_equilibrium_temperature() {
 
 #[test]
 fn a_methane_flame_with_radicals_burns_a_little_cooler() {
-    // avec OH, H, O à l'équilibre : gaz brûlés plus froids, 2219 K au lieu de 2234 K (équilibre adiabatique 2224 K au lieu de
-    // 2238 K ; référence 2226 K) ; S_L 0.397 m/s au lieu de 0.390 (mécanisme global non recalé), flamme stable
+    // avec OH, H, O à l'équilibre : gaz brûlés plus froids, 2217 K au lieu de 2232 K (équilibre adiabatique 2224 K au lieu de
+    // 2238 K ; référence 2226 K) ; S_L 0.384 m/s au lieu de 0.382 (mécanisme global non recalé), flamme stable
     let lib = MaterialLibrary::default().with_radicals();
     let (tb, s_l) = methane_flame(&lib);
     println!("avec radicaux : T_b = {tb:.0} K, S_L = {s_l:.3} m/s");
     assert!(tb > 2150.0 && tb < 2300.0, "T_b = {tb}");
     assert!(s_l > 0.30 && s_l < 0.43, "S_L = {s_l}");
+}
+
+#[test]
+fn a_frozen_trace_of_lava_hands_its_energy_deficit_to_the_basalt() {
+    // Trace de lave refroidie par l'air sous sa température de fusion (618 K, bien en dessous de T_f = 1373 K), à côté d'un peu de
+    // basalte à T_f : elle gèle toute, et sa chaleur latente ne suffit pas à la ramener à T_f — le reste de son énergie est négatif.
+    // Il passait au basalte après le test de fusion : le basalte, lu sans ce déficit, refondait un peu, et la lave qui renaissait
+    // en héritait (−1316 K, pas refusé à tout dt, dans la chute d'une goutte de lave dans l'eau). Le déficit passe au basalte avant :
+    // plus de lave, basalte un peu sous T_f, énergie conservée
+    use super::mp_materials::MaterialLibrary;
+    let b = MaterialLibrary::default().with_lava().build().unwrap();
+    let reg = b.registry;
+    let (air, lave, basalte) = (idx(&reg, "air"), idx(&reg, "lave"), idx(&reg, "basalte"));
+    let np = reg.phases.len();
+    let mut s = super::multiphase::MultiphaseSim::new(4, 4, 0.002, reg, b.ambient);
+    s.surface_tension = false;
+    let mut m = vec![0.0; np];
+    m[air] = 1.0;
+    s.paint_mixture(move |_, _| Some(m.clone()));
+    s.finalize_init(|_, _| 618.0);
+    let c = s.idx(1, 1);
+    s.mass[lave][c] = 4.6e-9;
+    s.mass[basalte][c] = 5.0e-8;
+    s.refresh();
+    let (gl, gs) = (s.group_of[lave], s.group_of[basalte]);
+    s.set_group_temperature(c, gl, 618.0);
+    s.set_group_temperature(c, gs, 1373.2);
+    let e0: f64 = (0..s.groups.len()).map(|g| s.eg[g][c]).sum();
+    s.fusion_step(1e-4);
+    let e1: f64 = (0..s.groups.len()).map(|g| s.eg[g][c]).sum();
+    eprintln!("lave {:.3e} kg/m³ à {:.1} K ; basalte {:.3e} à {:.2} K ; ΔE {:.2e} J/m³", s.mass[lave][c], s.tg[gl][c], s.mass[basalte][c], s.tg[gs][c], e1 - e0);
+    assert!(s.mass[lave][c] <= 0.0, "lave refondue : {} kg/m³ à {} K", s.mass[lave][c], s.tg[gl][c]);
+    assert!(s.tg[gs][c] > 1000.0 && s.tg[gs][c] < 1373.15, "basalte à {} K", s.tg[gs][c]);
+    assert!((e1 - e0).abs() < 1e-9 * e0.abs().max(1.0), "énergie : {e0} → {e1}");
+}
+
+/// Diagnostic Leidenfrost : goutte de lave (ou d'huile) très chaude qui tombe dans l'eau. `LIQ` (lave | huile), `TH` (K), `DX` (m) ;
+/// `NOFILM` : sans film de vapeur, `PROBE=pas,maille` : sonde (`mp_step::probe`).
+/// Signale la lave plus chaude que la plus chaude du pas d'avant (MAX) et les sauts de vitesse (SAUT)
+#[test]
+#[ignore]
+fn hot_drop_into_water_diag() {
+    let liq = std::env::var("LIQ").unwrap_or("lave".into());
+    let th: f64 = std::env::var("TH").ok().and_then(|v| v.parse().ok()).unwrap_or(1400.0);
+    let dx: f64 = std::env::var("DX").ok().and_then(|v| v.parse().ok()).unwrap_or(0.002);
+    let n = (0.08 / dx).round() as usize;
+    let text = format!(
+        "matériaux \"matériaux/lave.json\"\ndépart scénario \"Cuve vide\" grille {n} x {n} maille {dx} m\n\
+         remplir rect (0, 0) (0.08, 0.04) avec \"eau\" à 20 °C\nremplir disque (0.04, 0.052) rayon 8 mm avec \"{liq}\" à {th} K\n"
+    );
+    let p = super::mp_script::parse_all(&text).unwrap_or_else(|e| panic!("{e:?}")).remove(0);
+    let mut s = super::mp_experiment::initial_state(&p, std::path::Path::new("experiences")).unwrap_or_else(|e| panic!("{e}")).0;
+    let (eau, vap) = (idx(&s.reg, "eau"), idx(&s.reg, "vapeur"));
+    let hot = idx(&s.reg, &liq);
+    if std::env::var("NOFILM").is_ok() {
+        // (pas de film : T_MFB démesurée)
+        s.reg.changes.iter_mut().for_each(|pc| pc.t_crit = 1e9);
+    }
+    let gh = s.group_of[hot];
+    let nc = s.nx * s.ny;
+    let mut next = 0.0;
+    let clk = std::time::Instant::now();
+    let (mut pmax, mut umax) = (0.0f64, 0.0f64);
+    let mut shown = 0;
+    while s.time < 0.3 && !s.diverged {
+        let u0 = s.max_speed();
+        let prev = (s.alpha.clone(), s.mass.clone(), s.tg.clone(), s.p.clone());
+        let probe: Option<(usize, usize)> = std::env::var("PROBE").ok().and_then(|v| { let mut it = v.split(','); Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?)) });
+        if let Some((st, c)) = probe {
+            if s.step_count + 1 == st {
+                eprintln!("SONDE pas {st} maille ({}, {})", c % s.nx, c / s.nx);
+                super::mp_step::PROBE_CELL.store(c, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                super::mp_step::PROBE_CELL.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        s.step();
+        // lave plus chaude que la lave la plus chaude du pas d'avant (principe du maximum)
+        let tmax0 = (0..nc).filter(|&c| prev.1[hot][c] > 0.0).map(|c| prev.2[gh][c]).fold(0.0, f64::max);
+        let (cm, tmax1) = (0..nc).filter(|&c| s.mass[hot][c] > 0.0).map(|c| (c, s.tg[gh][c])).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
+        if tmax1 > tmax0 + 1.0 && shown < 40 {
+            eprintln!("MAX pas {} t {:.5} lave {tmax0:.0} → {tmax1:.0} K en ({}, {}) : lave {:.2e} → {:.2e} kg/m³ ; |u| {u0:.2} → {:.2}", s.step_count, s.time, cm % s.nx, cm / s.nx, prev.1[hot][cm], s.mass[hot][cm], s.max_speed());
+        }
+        if s.max_speed() > 8.0 && s.max_speed() > 2.0 * u0 && shown < 4 {
+            shown += 1;
+            // maille au plus grand changement de volume (changement de phase) pendant le pas
+            let gw = s.group_of[eau];
+            // face la plus rapide et ses deux mailles
+            let (mut best, mut cells) = (0.0f64, (0usize, 0usize));
+            for j in 0..s.ny {
+                for i in 0..s.nx {
+                    let c = s.idx(i, j);
+                    if i > 0 && s.u[s.uidx(i, j)].abs() > best { best = s.u[s.uidx(i, j)].abs(); cells = (c - 1, c); }
+                    if j > 0 && s.v[s.vidx(i, j)].abs() > best { best = s.v[s.vidx(i, j)].abs(); cells = (c - s.nx, c); }
+                }
+            }
+            eprintln!("SAUT t {:.5} pas {} dt {:.2e} |u| {u0:.2} → {:.2} ; face entre ({}, {}) et ({}, {})", s.time, s.step_count, s.last_dt, s.max_speed(), cells.0 % s.nx, cells.0 / s.nx, cells.1 % s.nx, cells.1 / s.nx);
+            for c in [cells.0, cells.1] {
+            eprintln!(" maille ({}, {}) dvol {:.3e}", c % s.nx, c / s.nx, s.pc_dvol[gw][c]);
+            let now = (s.alpha.clone(), s.mass.clone(), s.tg.clone(), s.p.clone());
+            for (lab, st) in [("avant", &prev), ("après", &now)] {
+                let al: Vec<String> = (0..s.reg.phases.len()).filter(|&k| st.0[k][c] > 1e-9).map(|k| format!("{} α {:.2e} m {:.2e}", s.reg.phases[k].name, st.0[k][c], st.1[k][c])).collect();
+                let tg: Vec<String> = (0..s.groups.len()).filter(|&g| st.2[g][c].is_finite() && s.groups[g].iter().any(|&k| st.1[k][c] > 0.0)).map(|g| format!("g{g} {:.0} K", st.2[g][c])).collect();
+                eprintln!("  {lab} : {} ; {} ; p {:.3e}", al.join(", "), tg.join(", "), st.3[c]);
+            }
+            eprintln!("  χ {:.3} ; film lave {:?}", s.thermal_coupling(c, s.last_dt), s.film_conductance(gh, c));
+            }
+        }
+        pmax = pmax.max(s.p.iter().cloned().fold(0.0, f64::max));
+        umax = umax.max(s.max_speed());
+        if s.time >= next {
+            next += 0.02;
+            let mv: f64 = s.mass[vap].iter().sum::<f64>() * dx * dx;
+            let mh: f64 = s.mass[hot].iter().sum::<f64>();
+            let th_mean: f64 = (0..nc).map(|c| s.mass[hot][c] * s.tg[gh][c]).sum::<f64>() / mh.max(1e-300);
+            let mixed = (0..nc).filter(|&c| s.alpha[hot][c] > 1e-3 && s.alpha[eau][c] > 1e-3).count();
+            let chi1 = (0..nc).filter(|&c| s.alpha[hot][c] > 1e-3 && s.alpha[eau][c] > 1e-3 && s.thermal_coupling(c, s.last_dt) > 0.5).count();
+            eprintln!(
+                "t {:.3} pas {} vapeur {:.3e} kg/m, T {liq} {:.0} K, mailles {liq}+eau {mixed} (χ > 0.5 : {chi1}), p max {:.3e}, |u| max {:.2} (jusqu'ici {:.3e} Pa, {:.2} m/s), refaits {}",
+                s.time, s.step_count, mv, th_mean, s.p.iter().cloned().fold(0.0, f64::max), s.max_speed(), pmax, umax, s.rollbacks
+            );
+        }
+    }
+    eprintln!("{:.1} s de calcul ; divergé {} à t {:.5}, pas {}, dt {:.2e}, refaits {}", clk.elapsed().as_secs_f64(), s.diverged, s.time, s.step_count, s.last_dt, s.rollbacks);
 }

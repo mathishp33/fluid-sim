@@ -119,7 +119,7 @@ const F_IGRAV: u32 = 65536;
 
 const PH_STRIDE: usize = 36;
 const SOL_STRIDE: usize = 8;
-const PC_STRIDE: usize = 8;
+const PC_STRIDE: usize = 9;
 /// paire de fusion : liquide, solide granulaire, température de fusion, chaleur latente, surfusion maximale, vitesse du front de dendrites
 /// (a, b : v = a ΔT^b)
 const FU_STRIDE: usize = 7;
@@ -837,7 +837,10 @@ impl MultiphaseGpu {
         }
         for (q, pc) in sim.reg.changes.iter().enumerate() {
             let b = self.tl.o("PC") + q * PC_STRIDE;
-            for (i, v) in [pc.liquid as f64, pc.vapor as f64, pc.l_ref, pc.t_ref, pc.p_ref, pc.r_v, pc.dcp, h0[pc.vapor] - h0[pc.liquid]].iter().enumerate() {
+            for (i, v) in [pc.liquid as f64, pc.vapor as f64, pc.l_ref, pc.t_ref, pc.p_ref, pc.r_v, pc.dcp, h0[pc.vapor] - h0[pc.liquid], pc.t_min_film()]
+                .iter()
+                .enumerate()
+            {
                 t[b + i] = *v as f32;
             }
         }

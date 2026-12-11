@@ -335,8 +335,10 @@ impl MultiphaseSim {
     /// des grains de poudre), pas par le nœud commun, qu'`exchange_heat` leur épargne de même. À la part χ·C_g de la chaleur
     /// latente, chaque évaporation d'eau leur prenait autant qu'au gaz, que les fumées voisines réchauffaient aussitôt, eux non :
     /// poudre à 60 K dans des fumées à 2000 K (tas de poudre posé sur un bas ouvert), puis sous 50 K, pas refusé à tout dt.
+    /// Liquide très chaud séparé du liquide qui bout par un film de vapeur (`mp_film`) aussi : sa chaleur ne passe que par le film
+    /// (`exchange_conductance`) ; à la part χ·C_g, il vaporisait d'un coup l'eau prise dans sa maille.
     fn latent_excluded(&self, g: usize, c: usize) -> bool {
-        self.phase_heat_exchange.is_finite() && (self.vapor_locked(g, c) || self.group_is_granular(g))
+        self.phase_heat_exchange.is_finite() && (self.vapor_locked(g, c) || self.group_is_granular(g) || self.film_conductance(g, c).is_some())
     }
 
     /// Transfert de masse liquide → vapeur de dm (kg/m³ de cellule, dm<0 : condensation). L'énergie totale est inchangée. La vapeur
@@ -692,9 +694,18 @@ impl MultiphaseSim {
                                 *egp[gl].at(c) -= d * es_m;
                                 *egp[gs].at(c) += d * es_m;
                                 dm += d;
+                                // liquide tout gelé : le reste de son énergie (négatif quand sa chaleur latente n'a pas suffi à le ramener à
+                                // T_f) passe au solide AVANT le test de fusion ci-dessous. Sans cela le solide, lu sans ce déficit, refondait
+                                // un peu, et le liquide qui renaissait héritait du déficit : trace de lave refroidie à 618 K par l'air, gelée,
+                                // refondue à −1316 K (pas refusé à tout dt).
+                                if members_l.iter().map(|&k| (*mp[k].at(c)).max(0.0)).sum::<f64>() <= 0.0 {
+                                    *egp[gs].at(c) += *egp[gl].at(c);
+                                    *egp[gl].at(c) = 0.0;
+                                }
                             }
+                            // (température du solide relue sur son énergie : le gel ci-dessus a pu la changer)
                             let ms = *mp[s].at(c);
-                            if ms > 1e-12 && this.tg[gs][c] > tm {
+                            if ms > 1e-12 && *egp[gs].at(c) > ms * es_m {
                                 // fusion (groupe granulaire : cette seule phase ; glace née ci-dessus comprise)
                                 let d = ((*egp[gs].at(c) - ms * es_m) / lf).clamp(0.0, ms);
                                 *mp[s].at(c) -= d;

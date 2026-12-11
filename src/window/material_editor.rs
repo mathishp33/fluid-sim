@@ -349,7 +349,7 @@ impl MaterialEditor {
         let liquids: Vec<String> = lib.fluids.iter().filter(|p| p.kind == PhaseKind::Liquid).map(|p| p.name.clone()).collect();
         let gases: Vec<String> = lib.fluids.iter().filter(|p| matches!(p.eos, Eos::IdealGas { .. })).map(|p| p.name.clone()).collect();
         if ui.add_enabled(!liquids.is_empty() && !gases.is_empty(), egui::Button::new("+ Paire liquide ↔ vapeur")).clicked() {
-            lib.changes.push(ChangeDef { liquid: liquids[0].clone(), vapor: gases[0].clone(), l_ref: 2.257e6, t_ref: 373.15, p_ref: 101325.0 });
+            lib.changes.push(ChangeDef { liquid: liquids[0].clone(), vapor: gases[0].clone(), l_ref: 2.257e6, t_ref: 373.15, p_ref: 101325.0, t_crit: 0.0 });
             changed = true;
         }
         let mut remove = None;

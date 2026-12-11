@@ -77,8 +77,8 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 
 | Grandeur                                                     | Simulé                             | Référence                                       | Écart                  | Conditions                                                     |
 |--------------------------------------------------------------|------------------------------------|-------------------------------------------------|------------------------|----------------------------------------------------------------|
-| Vitesse de flamme CH4–air stœchiométrique | 0.390 m/s | 0.36–0.40 m/s (mesures ; cible du calage 0.38) | dans la plage | flamme épaissie, quelle que soit la maille ; 0.384 avant la diffusion des espèces en moyenne harmonique (2026-12-10) |
-| Température des gaz brûlés de cette flamme | 2234 K | 2226 K (adiabatique) | +0.4 % | sans radicaux, les flammes réelles sont ~50–90 K plus froides |
+| Vitesse de flamme CH4–air stœchiométrique | 0.382 m/s | 0.36–0.40 m/s (mesures ; cible du calage 0.38) | dans la plage | flamme épaissie, quelle que soit la maille ; A recalé le 2026-12-11 avec la conductivité de Sutherland de la vapeur d'eau (0.439 m/s sans recalage, 0.390 avant) |
+| Température des gaz brûlés de cette flamme | 2232 K | 2226 K (adiabatique) | +0.4 % | sans radicaux, les flammes réelles sont ~50–90 K plus froides |
 | Interdiffusion H₂–N₂ de deux couches | écart de Y au plus 1.95e-4 | solution exacte à deux couches | exact | limiteur jamais actif (avant le 2026-12-10 : 3.1e-2, limiteur actif) ; `hydrogen_and_nitrogen_interdiffuse_like_the_two_layer_solution_without_the_limiter` |
 | Chaleur dégagée par la flamme de prémélange au dt par défaut | 252                                | 270.5 (à dt ≤ 5e-6)                             | −7 %                   | 64 × 12, dx = 1 mm, 0.02 s (convergence en temps du 1er ordre) |
 | Jet de méthane à l'air libre                                 | 2.2e5 W/m                          | 2.0e5 W/m (combustion complète du méthane émis) | +10 %                  | 3 s, mailles de 6 mm (de même à 4 mm)                          |

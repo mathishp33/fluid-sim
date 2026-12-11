@@ -31,6 +31,9 @@ première section.
 ## Changements d'état et chimie
 
 - Ébullition, condensation, cavitation ; évaporation à la pression partielle (Dalton), diffusion propre à chaque espèce.
+- Ébullition en film (Leidenfrost) : un liquide très chaud (lave, huile) dans l'eau s'entoure d'un film de vapeur dès que la
+  température de contact dépasse T_MFB = 27/32 T_crit (546 K pour l'eau) ; la chaleur ne passe plus que par lui (Berenson et
+  rayonnement, ≈ 300 W/(m²·K)). Goutte de lave dans l'eau : 1.3 bar au plus au lieu de 51. CPU et GPU.
 - Dissolution des gaz dans les liquides (loi de Henry, matériaux `gaz_dissous` : CO2 dans l'eau) : interface à l'équilibre c =
   H(T) p_g, flux k_L (c_s − c) vers le liquide (diffusion et renouvellement de la surface), puis diffusion ; dégazage d'un liquide
   sursaturé par sa surface. Absorption par l'eau calme à 3 % de la théorie de la pénétration (maille de 0.05 mm) ;
@@ -40,7 +43,7 @@ première section.
 - Cinétique chimique : Arrhenius, ordres partiels, réactions réversibles vers l'équilibre (dissociation de CO2 / H2O) ;
   thermochimie (enthalpies de formation, entropies, cp(T) calé sur JANAF).
 - Flammes et explosions : flamme épaissie (vitesse juste quelle que soit la maille), rayonnement des gaz chauds, outil « Allumer »,
-  4 scénarios ; flammes justes au dt par défaut (S_L = 0.390 m/s).
+  4 scénarios ; flammes justes au dt par défaut (S_L = 0.382 m/s).
 - Une température par groupe de phases dans les cellules mixtes (échange implicite entre groupes, énergie conservée).
 
 ## Grains, poudres et feux (2026-11-22 → 24)

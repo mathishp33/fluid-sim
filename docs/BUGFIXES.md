@@ -8,9 +8,14 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 ## 1. Défauts connus
 
 ### Fluide et changements d'état
-- **Ébullition en film absente (Leidenfrost)** : huile à 2000 K sur de l'eau, lave qui entre dans la mer — la vapeur n'isole pas le
-  liquide chaud de l'eau, les explosions de vapeur sont trop violentes (lave : pointes à ~200 m/s, 4 % projetés hors du domaine en
-  1.5 s). Scénario « coulée de lave dans la mer » écarté pour cela.
+- **Traces très visqueuses chauffées par la viscosité** : μ de la maille = Σ α_k μ_k, et Φ = μ |D|² partagée au prorata de α_k μ_k.
+  Une trace de lave (α = 2e-6) rend une maille d'air 750 fois plus visqueuse et prend presque toute sa chaleur visqueuse : traces à
+  3907 K dans le sillage d'une goutte de lave à 1400 K qui tombe dans l'eau, puis l'air de la maille chauffé d'un coup (jets jusqu'à
+  35 m/s, `hot_drop_into_water_diag`). Le remède touche toutes les mailles mixtes : une viscosité de mélange qui ne laisse pas une
+  phase dispersée dominer (Einstein : μ_air (1 + 2.5 α)). Partage au prorata des capacités essayé et écarté (§ 2, « Leidenfrost »).
+- **Ébullition en film** (Leidenfrost) : dans une maille seulement. Pas entre mailles voisines (conduction harmonique,
+  ≈ 460 W/(m²·K) à 2 mm, du même ordre que h_FB), ni contre un corps rigide ou une paroi chaude.
+- Scénario « coulée de lave dans la mer » : toujours écarté (traces visqueuses ci-dessus).
 - **Couplage du pas χ heuristique** : une petite phase non négligeable (eau à α ~ 1e-4 dans du gaz) fait traiter toute la cellule à
   une température (fermeture, travail de pression, chaleur latente).
 - **Vapeur « verrouillée » sur son liquide** au-delà de 50 % de la masse de son groupe : seuil arbitraire.
@@ -59,6 +64,8 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Corps composés** (union et différence de formes convexes, 2026-12-10) : un côté commun à deux morceaux d'un même corps peut
   donner une normale de contact de plus, qui sépare encore les corps mais peut freiner un corps qui glisse sur la jointure. Un
   corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
+
+### GPU (f32)
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.
 - **Corps rigides** : pas encore sur le GPU (les scènes avec corps se calculent sur le CPU).
 - **Garde-fous numériques** (planchers, écrêtages, chimie tronquée, pas refaits par cause) : comptés sur le CPU seulement ; le
@@ -72,7 +79,8 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
   s'emplit 10 % moins vite, sans changer l'état final.
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
-  l'air.
+  l'air. Une maille qui se vide peut garder une énergie hors des températures en jeu (limiteur essayé et écarté, § 2,
+  « Leidenfrost »).
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
   dans un Poiseuille qui sort).
 - **Chaleur de la dissipation** : seule la dissipation visqueuse Φ = τ : D revient en chaleur, pas celle du schéma de transport ;
@@ -83,10 +91,48 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   les noyaux du GPU, sans couche fantôme : un bord périodique demande une fonction de voisinage partagée par tous.
 - **Angle de contact** : 90° seulement, aux parois de la courbure. Tension liquide–liquide (matériaux `huile_et_eau`) et
   dissolution des gaz : CPU seulement (le GPU refuse ces scènes).
-- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 334 essais
-  le 2026-12-10), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
+- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 338 essais
+  le 2026-12-11), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Leidenfrost : film de vapeur, gel (2026-12-11)
+- **Goutte de lave à 1400 K qui tombe dans l'eau** (8 mm, maille de 2 mm, `hot_drop_into_water_diag`) : jets à 82 m/s, 3.6 bar.
+- **Pas de film de vapeur** (physique) → ébullition en film dans une maille mixte (`mp_film.rs`).
+  - Cause : l'eau prise dans une maille de lave était portée à 600 K en un pas, puis vaporisée d'un coup avec la chaleur de la
+    lave (χ ≈ 0.7) ; sans le film, 51 bar et 71 m/s.
+  - Modèle : film dès que la température de contact T_c = (e_h T_h + e_l T_l)/(e_h + e_l), e = √(k ρ c), dépasse
+    T_MFB = 27/32 T_crit (Spiegler 1963 ; 546 K pour l'eau, T_crit dans les matériaux, `t_crit`). Il est placé en série avec la
+    conduction du groupe chaud vers l'interface : h_FB = h_c + ¾ h_r (Bromley), h_c de Berenson, h_r à ε = 0.85 ; 295 W/(m²·K) à
+    1400 K, 204 à 600 K. Le liquide chaud ne prend plus part à la chaleur latente : l'eau ne bout qu'avec ce qui traverse le film.
+  - Conductivité de la vapeur d'eau : constante (0.0248 W/(m·K)) → Sutherland, S = 848 K (IAPWS : 0.0248 à 373 K, 0.0435 à
+    600 K, 0.064 à 887 K), comme les autres gaz ; h_FB valait 213 W/(m²·K) à 1400 K. Dans les gaz brûlés (0.14 W/(m·K) à 2200 K
+    au lieu de 0.0248), la flamme de méthane passait de 0.390 à 0.439 m/s : A de son mécanisme global recalé sur S_L = 0.38,
+    1.5e10 → 1.12e10 (S_L ∝ √A), 0.382 m/s. Celui de H2 (calé sur 2.2 m/s) n'a pas d'essai de vitesse : non remesuré.
+  - Lave à 1400 K contre l'eau à 99 °C, en 1 ms : 1.28e5 J/m³ cédés (le film seul en laisserait passer 1.51e5 ; sans film,
+    8.3e5) ; huile à 450 K : pas de film. GPU : même modèle (`thermo.wgsl`, `film_cond`).
+- **Gel qui laissait un déficit d'énergie au liquide** (informatique) → `fusion_step` (et `k_fusion` du GPU).
+  - Cause : une trace de lave refroidie à 618 K par l'air gelait toute ; le reste de son énergie (négatif : sa chaleur latente
+    ne suffisait pas à la ramener à T_f) ne passait au solide qu'après le test de fusion. Le solide, lu sans ce déficit, refondait
+    un peu, et le liquide qui renaissait en héritait : lave à −1316 K, pas refusé à tout dt, divergence à t = 0.018 s (vu avec le
+    limiteur écarté ci-dessous).
+  - Remède : liquide tout gelé, son reste d'énergie passe au solide avant le test de fusion, lu sur l'énergie du solide.
+- **Résultat** (goutte de lave) : 35 m/s et 1.25 bar au plus, lave à 1392 K à 0.3 s ; sans le film, 71 m/s et 51 bar. Les pointes
+  qui restent ne sont pas de l'ébullition : traces de lave chauffées par la viscosité (§ 1, « Traces très visqueuses »).
+- Écarté : un limiteur de l'énergie sortante de l'advection (`plic_sweep`), pour le principe du maximum. Les faces d'une ligne
+  sont appliquées l'une après l'autre : une donneuse presque vide qui reçoit par une face du fluide plus chaud, puis en perd
+  presque toute la masse par l'autre à sa température du début du balayage, garde tout l'écart d'énergie. L'énergie spécifique
+  de la bande, ε_f, était rapprochée de celle du contenu courant, ε_c + w (ε_f − ε_c), w ∈ [0, 1] le plus grand qui garde le
+  reste entre les énergies aux températures extrêmes en jeu (conservatif). Sur la goutte de lave il ne changeait presque rien
+  (43 m/s au lieu de 35, traces à 3452 K au lieu de 3907) ; il faisait refaire un pas à la poche de gaz du moteur (état
+  invalide), écartait le CPU du GPU dans un lit de charbon percolé, et aucun essai court ne reproduisait le dépassement sans lui.
+- Écarté : la chaleur visqueuse d'une maille mixte au prorata des capacités (même élévation de température pour tous les groupes)
+  au lieu de α_k μ_k. Les traces de lave restaient bien plus froides, mais pas les pointes de vitesse (48 m/s). Le GPU s'écartait
+  du CPU dans les mailles mixtes, en f32 : chaleur de l'huile de deux couches cisaillées −2.4 % au lieu de −1.3 %. Et la chaleur
+  vient de la viscosité que la trace donne à la maille.
+- Essais : `film_boiling_coefficient_of_water_has_the_textbook_size`, `a_vapour_film_keeps_lava_from_heating_water_at_once`,
+  `a_frozen_trace_of_lava_hands_its_energy_deficit_to_the_basalt` (sans le correctif : lave refondue),
+  `gpu_freezes_water_wax_and_lava_like_the_cpu` (film sur le GPU), `methane_air_laminar_flame_speed_and_adiabatic_temperature`.
 
 ### Corps : plaque libre posée sur les lignes de la grille (2026-12-10)
 - **Une plaque libre de la densité de l'eau, ses côtés sur les lignes de la grille, coulait d'un coup** (14 × 8 cm, maille de

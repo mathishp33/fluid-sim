@@ -222,11 +222,62 @@ fn vapor_locked(g: u32, c: u32) -> bool {
     }
     return r;
 }
-// conductance G_g (≥ 1e30 : couplage parfait)
+// conductance G_g (≥ 1e30 : couplage parfait) ; film de vapeur (Leidenfrost) en série (miroir de exchange_conductance)
 fn exch_g(g: u32, c: u32) -> f32 {
     if (P.phase_exch > 0.0 && has(F_PC) && vapor_locked(g, c)) { return 1e30; }
     let a = max(group_alpha(g, c), 1e-6);
-    return P.phase_exch * 2.0 * group_kcond(g, c) / (a * P.dx * P.dx);
+    let gc = P.phase_exch * 2.0 * group_kcond(g, c) / (a * P.dx * P.dx);
+    let gf = film_cond(g, c);
+    return select(gc, gc * gf / (gc + gf), gf >= 0.0 && gc > 0.0);
+}
+// ---- ébullition en film (miroir de mp_film.rs) : h_FB = h_c (Berenson) + ¾ h_r du liquide de la paire q contre une surface à th
+fn film_htc(q: u32, th: f32, p_abs: f32) -> f32 {
+    let liq = u32(pcq(q, 0u)); let vap = u32(pcq(q, 1u));
+    let tsat = tsat_q(q, p_abs);
+    let dt = max(th - tsat, 1.0);
+    let tf = 0.5 * (th + tsat);
+    let pr = p_abs - p0();
+    let kv = cond_k(vap, tf); let rv = rho_k(vap, pr, tf); let muv = mu_k(vap, tf);
+    let cpv = cp_k(vap) + slope_k(vap) * (tf - P.t0);
+    let rl = rho_k(liq, pr, tsat);
+    let hfg = max(pcq(q, 2u) + pcq(q, 6u) * (tsat - pcq(q, 3u)), 0.05 * pcq(q, 2u)) + 0.4 * cpv * dt;
+    let gm = sqrt(P.gx * P.gx + P.gy * P.gy);
+    var hc = 0.0;
+    if (gm > 0.0 && rl > rv) {
+        let lam = sqrt(max(sigma_k(liq), 1e-3) / (gm * (rl - rv)));
+        hc = 0.425 * pow(kv * kv * kv * rv * gm * (rl - rv) * hfg / (muv * dt * lam), 0.25);
+    }
+    let ts = min(tsat, th);
+    // (T⁴ − Ts⁴)/(T − Ts) développé : pas de différence de grands nombres en f32
+    let hr = 0.85 * 5.670374e-8 * (th * th + ts * ts) * (th + ts) * select(1.0, (th - ts) / dt, th - ts < dt);
+    return hc + 0.75 * hr;
+}
+// conductance (W/(m³·K)) du film de vapeur qui sépare le groupe g, liquide chaud, d'un liquide qui bout dans la cellule c ; -1 sans
+// film (gaz, grains, liquide trop froid, pas de liquide qui bout, λ = ∞)
+fn film_cond(g: u32, c: u32) -> f32 {
+    if (!has(F_PC) || lam_inf() || P.npc == 0u) { return -1.0; }
+    let th = tgrp(g, c);
+    var gas = false;
+    for (var k = 0u; k < P.np; k++) { gas = gas || (group_k(k) == g && is_gas(k)); }
+    let ag = group_alpha(g, c);
+    if (gas || (has(F_GRAN) && gdisp(g)) || group_mass(g, c) <= 0.0 || !(ag > 0.0)) { return -1.0; }
+    let e_h = sqrt(group_kcond(g, c) * group_cap_at(g, c, th) / ag);
+    let pr = S[O_prel + c];
+    let pa = max(pr + p0(), 1.0);
+    var best = -1.0;
+    for (var q = 0u; q < P.npc; q++) {
+        let liq = u32(pcq(q, 0u));
+        let gl = group_k(liq);
+        let tm = pcq(q, 8u);
+        let tl = tgrp(gl, c);
+        let e_l = sqrt(cond_k(liq, tl) * rho_k(liq, pr, tl) * (cp_k(liq) + slope_k(liq) * (tl - P.t0)));
+        let tcon = (e_h * th + e_l * tl) / (e_h + e_l);
+        if (gl != g && mass(liq, c) > 0.0 && th > tm && tcon > tm) {
+            let gf = film_htc(q, th, pa) / P.dx;
+            best = select(gf, min(best, gf), best >= 0.0);
+        }
+    }
+    return best;
 }
 fn thermal_coupling(c: u32, dt: f32) -> f32 {
     if (P.ng < 2u || is_solid(c)) { return 1.0; }
@@ -397,9 +448,10 @@ fn latent_cap(c: u32, liq: u32, t: f32, dt: f32) -> f32 {
     for (var g = 0u; g < P.ng; g++) { oth += select(0.0, group_cap_at(g, c, tgrp(g, c)), g != gl && !latent_excluded(g, c)); }
     return cl + thermal_coupling(c, dt) * oth;
 }
-// vapeur verrouillée sur son liquide, ou grains (λ fini) : hors du partage de la chaleur latente (miroir de latent_excluded)
+// vapeur verrouillée sur son liquide, grains (λ fini), liquide chaud derrière un film de vapeur : hors du partage de la chaleur
+// latente (miroir de latent_excluded)
 fn latent_excluded(g: u32, c: u32) -> bool {
-    return !lam_inf() && ((has(F_PC) && vapor_locked(g, c)) || (has(F_GRAN) && gdisp(g)));
+    return !lam_inf() && ((has(F_PC) && vapor_locked(g, c)) || (has(F_GRAN) && gdisp(g)) || film_cond(g, c) >= 0.0);
 }
 @compute @workgroup_size(64)
 fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {

@@ -247,7 +247,12 @@ impl MultiphaseSim {
             return f64::INFINITY;
         }
         let a = self.group_alpha(g, c).max(1e-6);
-        self.phase_heat_exchange * 2.0 * self.group_k(g, c) / (a * self.dx * self.dx)
+        let gc = self.phase_heat_exchange * 2.0 * self.group_k(g, c) / (a * self.dx * self.dx);
+        // liquide très chaud au contact d'un liquide qui bout : le film de vapeur en série (`mp_film`)
+        match self.film_conductance(g, c) {
+            Some(gf) if gc > 0.0 => gc * gf / (gc + gf),
+            _ => gc,
+        }
     }
 
     /// Le groupe g est-il surtout (> 50 % en masse) la vapeur d'un liquide présent dans la cellule ? Une telle vapeur est maintenue à

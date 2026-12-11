@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::simulation::materials::PropertyLaw;
-use super::phases::{Eos, Phase, PhaseKind, Radiator, Reaction, Registry, Solid, Thermal, MAX_PHASES, R_GAS};
+use super::phases::{Eos, Phase, PhaseKind, Radiator, Reaction, Registry, Solid, Thermal, MAX_PHASES, R_GAS, T_CRIT_WATER};
 
 /// paire liquide ↔ vapeur (ébullition / condensation / cavitation) définie par noms
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,6 +25,9 @@ pub struct ChangeDef {
     pub t_ref: f64,
     /// pression de saturation à t_ref (Pa)
     pub p_ref: f64,
+    /// température critique du liquide (K), pour l'ébullition en film ; 0 : estimée (`PhaseChange::t_crit`)
+    #[serde(default)]
+    pub t_crit: f64,
 }
 
 /// gaz qui se dissout dans un liquide (loi de Henry) défini par noms : le gaz, le fluide dissous (liquide miscible avec le
@@ -147,7 +150,7 @@ impl Default for MaterialLibrary {
             fluids: vec![Phase::air(), Phase::water(), Phase::steam(), Phase::oil()],
             solids: vec![Solid::steel(), Solid::glass()],
             miscible: vec![],
-            changes: vec![ChangeDef { liquid: "eau".into(), vapor: "vapeur".into(), l_ref: 2.257e6, t_ref: 373.15, p_ref: 101325.0 }],
+            changes: vec![ChangeDef { liquid: "eau".into(), vapor: "vapeur".into(), l_ref: 2.257e6, t_ref: 373.15, p_ref: 101325.0, t_crit: T_CRIT_WATER }],
             fusions: vec![],
             dissolutions: vec![],
             interfacial: vec![],
@@ -456,6 +459,7 @@ impl MaterialLibrary {
                         // vapeur produite / consommée par une réaction (H2O de combustion) : c'est elle qui garde son enthalpie de formation
                         let anchor_vapor = !reg.reactions.is_empty() && reg.is_reactive(v);
                         reg.add_phase_change_anchored(l, v, c.l_ref, c.t_ref, c.p_ref, anchor_vapor);
+                        reg.changes.last_mut().unwrap().t_crit = c.t_crit;
                     }
                 }
                 _ => warnings.push(format!("changement de phase « {} → {} » ignoré : fluide inexistant", c.liquid, c.vapor)),
@@ -694,9 +698,11 @@ pub const RX_H: &str = "dissociation de H2";
 pub const RX_O: &str = "dissociation de O2";
 
 /// Mécanismes globaux (unités SI, mol/m³) :
-///  * CH4 + 2 O2 → CO2 + 2 H2O : forme de Westbrook & Dryer (1981), Ea = 48.4 kcal/mol, ordres [CH4]^−0.3 [O2]^1.3 ; A RECALÉ (1.5e10 s⁻¹
-///    au lieu de 1.3e8) pour que la flamme stœchiométrique résolue de CE solveur (transport, thermochimie) ait la vitesse mesurée
-///    S_L = 0.38 m/s — c'est ainsi que sont construits les mécanismes globaux à une étape (calage sur S_L).
+///  * CH4 + 2 O2 → CO2 + 2 H2O : forme de Westbrook & Dryer (1981), Ea = 48.4 kcal/mol, ordres [CH4]^−0.3 [O2]^1.3 ; A RECALÉ (1.12e10
+///    s⁻¹ au lieu de 1.3e8) pour que la flamme stœchiométrique résolue de CE solveur (transport, thermochimie) ait la vitesse mesurée
+///    S_L = 0.38 m/s — c'est ainsi que sont construits les mécanismes globaux à une étape (calage sur S_L). 1.5e10 jusqu'au
+///    2026-12-11, avec une conductivité de la vapeur d'eau constante (0.0248 W/(m·K), 6 fois trop petite à 2200 K) ; avec sa loi de
+///    Sutherland, 1.5e10 donnait 0.439 m/s (S_L ∝ √A : A × (0.38/0.439)²).
 ///  * H2 + ½ O2 ⇌ H2O : forme de Marinov et al. (1996), Ea = 35 kcal/mol, [H2]^1 [O2]^0.5 ; A recalé à 1.5e10 SI (1.8e10 d'origine) pour
 ///    S_L = 2.2 m/s (stœchiométrique). Réversible → dissociation de la vapeur d'eau aux températures de flamme.
 ///  Vitesses obtenues (flamme épaissie, moyenne sur la course dans un tube) : CH4 0.33–0.43 m/s et H2 1.9–2.5 m/s pour des mailles de
@@ -710,7 +716,7 @@ pub fn combustion_reactions() -> Vec<ReactionDef> {
             name: RX_CH4.into(),
             reactants: vec![(CH4.into(), 1.0), (O2.into(), 2.0)],
             products: vec![(CO2.into(), 1.0), (H2O_G.into(), 2.0)],
-            pre_exp: 1.5e10,
+            pre_exp: 1.12e10,
             activation_energy: 48.4 * kcal,
             orders: vec![-0.3, 1.3],
             flame_thickness: 0.45e-3,
