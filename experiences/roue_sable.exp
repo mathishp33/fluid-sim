@@ -1,0 +1,29 @@
+départ scénario "Cuve" grille 150 x 80 maille 0.01 gravité 10
+
+matériaux "matériaux\sable.json"
+
+bord gauche mur
+bord haut ouvert
+
+paramètre NOM = "roue"
+paramètre X = 0.3 # axe (m)
+paramètre Y = 0.16
+paramètre RAYON = 5 cm # rayon du disque
+paramètre PALES = 8
+paramètre LONGUEUR = 10 cm # des pales, depuis le bord du disque
+paramètre EPAISSEUR = 2 cm
+paramètre MATIERE = "acier"
+paramètre MOUVEMENT = rotation 10 tr/min
+
+mécanisme $NOM $MOUVEMENT
+roue ($X, $Y) rayon $RAYON $MATIERE sur $NOM pales $PALES longueur $LONGUEUR épaisseur $EPAISSEUR nom "$NOM.roue"
+
+solide rect (0.29, 0.32) (0.31, 0.79) "acier" à 293.15 K
+
+remplir rect (0, 0.32) (0.29, 0.79) avec "sable" à 293.15 K
+
+mesurer toutes les 10 ms : mécanisme "roue" couple
+
+vidéo "phase" 0.04
+
+simuler 10 s

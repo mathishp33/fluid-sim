@@ -48,4 +48,7 @@ solide rect (0.02, 0.18) (0.03, 0.32) "acier" à 293.15 K
 solide rect (0.06, 0.17) (0.23, 0.18) "acier" à 293.15 K
 solide rect (0.22, 0.18) (0.23, 0.32) "acier" à 293.15 K
 solide rect (0.03, 0.31) (0.22, 0.32) "acier" à 293.15 K
+
+vidéo "pression" 40 ms pression
+
 simuler 10 s

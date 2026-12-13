@@ -1,0 +1,22 @@
+départ scénario "Cuve" grille 95 x 51 maille 0.01 gravité 30
+
+bord bas mur adhérent
+bord haut ouvert
+
+remplir rect (0.14, 0) (0.72, 0.07) avec "eau" à 293.15 K
+pompe rect (0.42, 0.04) (0.44, 0.09) (0, 0.1) m/s
+solide rect (0.41, 0.04) (0.42, 0.1) "acier" à 293.15 K
+solide rect (0.44, 0.04) (0.45, 0.1) "acier" à 293.15 K
+
+solide rect (0.13, 0) (0.14, 0.1) "acier" à 293.15 K
+solide rect (0.72, 0) (0.73, 0.1) "acier" à 293.15 K
+
+simuler 0.1 s
+pompe rect (0.42, 0.04) (0.44, 0.09) (0, 0.5) m/s
+simuler 0.2 s
+pompe rect (0.42, 0.04) (0.44, 0.09) (0, 1) m/s
+simuler 0.5 s
+pompe rect (0.42, 0.04) (0.44, 0.09) (0, 2) m/s
+simuler 0.5 s
+pompe rect (0.42, 0.04) (0.44, 0.09) (0, 3) m/s
+simuler 3 s
