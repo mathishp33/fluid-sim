@@ -982,6 +982,53 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
     3e-6 N/m ;
   - scènes sans corps : inchangées (essais GPU existants).
 
+**Corps qui bougent sur le GPU : découpage hybride (choisi le 2026-12-16, à faire).**
+- Principe : le CPU garde la géométrie et la mécanique des corps, le GPU garde le fluide, avec une synchronisation par pas, au
+  moment où les corps avancent.
+- Pourquoi ce partage :
+  - Tout ce que les corps changent au fluide, face par face, est une formule locale de deux grandeurs : V, la vitesse normale du
+    corps à la face (`body_vel_u`, `body_vel_v`), et A, l'ouverture (depuis la place `room`, déjà sur le GPU).
+  - Ce sont la vitesse du mélange w = u + (1 − A) V, le débit collé A V, la part du corps (1 − A) V, le glissement
+    (1 − A)(u/A − V) et le retour au débit u = w − (1 − A) V. Ils passent en WGSL sans peine.
+  - La géométrie exacte reste sur le CPU : fractions (découpage des polygones), aires balayées du fluide porté
+    (`carry_fluid`, 421 lignes), corps composés, mécanismes, contacts. La refaire en WGSL obligerait à tenir deux géométries
+    exactes identiques (voie écartée).
+- Déroulé d'un pas :
+  1. GPU, début du pas :
+     - `refresh` et pas de temps : la vitesse de surface des corps est passée en paramètre ; la borne de viscosité explicite
+       près des corps est une réduction sur les mailles voisines d'un corps ;
+     - forces, puis w, débit collé et glissement ;
+     - transport des masses avec u − A V, de la quantité de mouvement avec w.
+  2. Relecture : dt, et l'état d'une bande de mailles autour des corps. La bande compte les mailles couvertes au début ou à la
+     fin du pas, plus deux mailles autour ; on relit masses, énergies de groupe, e, p, T et α.
+  3. CPU : `move_bodies` tel quel, sur la simulation CPU tenue à jour dans la bande (cinématique, mécanismes, fractions,
+     fluide porté, mailles à remplir). Puis V aux faces, place prévue (`body_planned_room`) et source des recouvrements.
+  4. Envoi :
+     - la bande, avec le fluide porté ;
+     - `room`, et V aux faces de la bande ;
+     - les débits portés (cu, cv), la place que les faces n'ont pas vue passer et la place prévue ;
+     - la table des mailles du bord, pour la chaleur.
+  5. GPU, fin du pas :
+     - retour au débit avec la nouvelle position, glissement, thermique, chaleur des corps ;
+     - projection : la part du corps (1 − A) V dans la divergence, la place rendue par les corps dans le second membre ;
+     - travail de pression, avec la pression d'avant la projection et la place balayée ;
+     - fin du pas.
+- Corps libres, ensuite :
+  - leur force se prend sur la pression relue au début du pas suivant, dans la même relecture ;
+  - le couplage monolithique (terme de rang faible, GMRES sur le CPU) demande sur le GPU soit un GMRES, soit le terme symétrique
+    dans le gradient conjugué (`BODY_NEWTON_SYMMETRIC`) : à comparer ;
+  - les contacts restent sur le CPU.
+- Coût attendu : une relecture et un envoi par pas, de la taille de la bande (quelques centaines de mailles), au lieu des séries
+  de 8 pas sans synchronisation. À mesurer contre le CPU, sur `obstacles.exp` avec un corps tiré.
+- Débits comptés à travers une ligne : le fluide porté (`count_transfer`) est compté sur le CPU, à reporter sur les compteurs du
+  GPU.
+- Ordre de travail :
+  - (a) V aux faces sur le GPU, et les noyaux de w, A V, (1 − A) V, du retour au débit et du glissement avec V ;
+  - (b) pas en deux soumissions, bande relue et renvoyée, `move_bodies` sur le CPU ;
+  - (c) projection et travail de pression ;
+  - (d) essais d'accord CPU / GPU : piston dans l'air, disque tiré dans l'eau, palette sur pivot, vilebrequin ;
+  - (e) corps libres.
+
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone), et leurs unions et différences (corps composés,
