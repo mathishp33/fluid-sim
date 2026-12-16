@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-11 ; le détail des corrections de l'audit numérique (constats A1 à P7, N1 à
+tâches à venir dans TODO.md. Mis à jour le 2026-12-16 ; le détail des corrections de l'audit numérique (constats A1 à P7, N1 à
 N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ## 1. Défauts connus
@@ -69,6 +69,9 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ### GPU (f32)
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.
+- **Température en f32 : 3e-5 K de résolution vers 293 K.** La conduction d'écarts de l'ordre de 1e-4 K se fait à quelques pas de
+  résolution près : dans deux couches d'eau et d'huile à peine chauffées par la viscosité, la rangée d'huile contre l'interface
+  prend 4.5 à 9 % de chaleur de moins qu'au CPU (`gpu_two_layer_heat_spread`, sans conduction ±3 %). Piste : conduire T − T_ref.
 - **Corps libres** (et mécanismes libres) : pas encore sur le GPU (une scène qui en a un se calcule sur le CPU). Les corps fixes et
   à mouvement imposé y sont (2026-12-16) ; leur force relue est celle de la fin du pas, à un ordre dt de celle du CPU
   (SOLID.md § 8).
@@ -80,16 +83,6 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
-- **Chocs : quantité de mouvement et énergie non conservées à leur traversée** (mesuré le 2026-12-16, `sod_shock_tube_probe`).
-  - Tube de Sod en 400, 800 et 1600 mailles : plateau de pression à −0.69, −0.72 et −0.73 %, choc 1.1 % trop rapide,
-    quantité de mouvement 0.7 à 0.9 % au-dessus de l'impulsion des parois, énergie totale +4e-4. Les écarts ne diminuent pas en
-    raffinant : le schéma converge vers une mauvaise solution faible.
-  - Cause : la projection divise le gradient de pression par `rho_mix` = Σ m / V (V : volume des masses à la pression du début
-    de la projection), alors que la quantité de mouvement est transportée avec la masse Σ m. À un choc, V s'écarte de 1 d'une
-    quantité qui ne dépend pas de dx, et la force de pression y agit comme V ∇p.
-  - Essai (code remis) : avec `rho_mix` = Σ m, le tube de Sod est exact (plateau 0.00 %, choc à 0.1 mm, quantité de mouvement
-    exacte, énergie à 3e-16). La correction, à faire avec ses précautions (mailles loin de la fermeture), est l'étape S1 de
-    FORLATER.md. Elle touche les explosions, la balistique et les moteurs, et peut-être l'écart de la réserve ci-dessous.
 - **Son amorti** : pour une onde sonore, le schéma est exactement un Euler implicite (mesuré à 4 chiffres,
   `acoustic_standing_wave_probe`) : 9 % d'amplitude perdue par période à c dt/dx = 1 sur 200 mailles par longueur d'onde, 61 % à
   c dt/dx = 10. Le son perdu devient de la chaleur (énergie totale à 1e-15). Schéma sans perte proposé : FORLATER.md A1.
@@ -119,6 +112,31 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le 2026-12-16), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Chocs : une seule masse de face (2026-12-16)
+- **Quantité de mouvement et énergie non conservées à la traversée d'un choc** (numérique, FORLATER.md S1) : tube de Sod en 400,
+  800 et 1600 mailles, plateau de pression à −0.69, −0.72 et −0.73 %, choc 1.1 % trop rapide, quantité de mouvement 0.7 à 0.9 %
+  au-dessus de l'impulsion des parois, énergie totale +4e-4. Les écarts ne diminuaient pas en raffinant : le schéma convergeait
+  vers une mauvaise solution faible.
+  - Cause : la quantité de mouvement est transportée avec la masse de la face, Σ m (`advect_momentum`), mais la projection et les
+    forces divisaient par `rho_mix` = Σ m / V (V : volume des masses à la pression du début de la projection). Hors des chocs,
+    V − 1 est d'ordre dt² ; à un choc, dt ∇·u ne dépend pas de dx, et la force de pression y agissait comme V ∇p.
+  - Remède : `rho_mix` = Σ m, rapportée à la place que les corps laissent au fluide (`fluid_room`), sur le CPU (`refresh_props`)
+    et le GPU (`k_refresh`) : un schéma décalé à correction de pression conservatif (Herbin, Kheriji & Latché 2014).
+  - Résultat, 400 mailles : plateau à 2e-5, ρ derrière le choc à 1e-4, choc à 0.1 mm de la solution exacte, quantité de
+    mouvement à 7e-16, masse à 1e-14, énergie totale à 3e-16 ; à pas libre ((|u| + c) dt/dx jusqu'à 1.2), plateau à +0.02 %.
+    L'onde sonore ne change pas (acoustique linéaire).
+- Deux essais GPU, à la limite du f32, revus en même temps :
+  - **série de pas** (`gpu_step_batch_equals_single_steps`) : le temps d'une série s'additionnait en f32 sur le GPU (jusqu'à ½ ulp
+    par pas), quand les pas un par un s'ajoutent en f64 sur l'hôte. Avec S1, le pas varie un peu d'un pas à l'autre et la somme
+    f32 n'était plus exacte (2e-8 relatif). Somme compensée (`k_batch_acc`, reste dans `D_B_TLO`) ;
+  - **deux couches cisaillées** (`gpu_shears_two_viscous_layers_like_the_cpu`) : la chaleur de l'huile au GPU s'écartait de
+    −1.0 à −2.4 % de celle du CPU selon une perturbation de 1e-6 des vitesses des parois (−0.5 à −2.2 % avant S1 : l'essai
+    passait par chance). Cause : la conduction entre les couches, à 1e-4 K d'écart, en température f32 (§ 1, GPU). L'essai, qui
+    vise la chaleur visqueuse, coupe la conduction : huile −0.99 %, eau −0.18 % ;
+  - l'outil `clone_sim` des essais GPU ne recopiait pas les parois mobiles (`no_slip`).
+- Essais : `a_shock_tube_conserves_momentum_and_energy_and_matches_the_exact_solution` (nouveau), `sod_shock_tube_probe` (sonde) ;
+  diagnostics ignorés `gpu_two_layer_heat_spread`, `gpu_two_layer_heat_one_step`.
 
 ### Corps libres : pendule qui gagnait de l'amplitude (2026-12-16)
 - **Pendule libre sur un pivot qui remontait plus haut qu'il n'était parti** (numérique, `move_bodies`) : bras d'acier de

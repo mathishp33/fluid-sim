@@ -3,7 +3,7 @@
 Ce que vaut le simulateur, chiffres à l'appui : chaque ligne compare une grandeur calculée à une valeur de référence (solution
 exacte, corrélation, expérience publiée, bilan). Les chiffres viennent des essais de `cargo test --release` (solveur multiphasique
 CPU f64, sauf mention), dont le nom est donné quand il aide à les refaire ; le détail est dans MULTIPHASE.md, GRANULAIRE.md et
-SOLID.md. Mis à jour le 2026-12-10 (corrections de l'audit numérique, AUDIT.md § 12).
+SOLID.md. Mis à jour le 2026-12-16 (tube de Sod : masse de face unique).
 
 Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'arrondi près ; un pourcentage = écart relatif à la
 référence ; « sous-résolu » = résultat connu pour dépendre de la maille (voir la colonne « Conditions »).
@@ -31,7 +31,7 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 | Tirage d'une cheminée : colonne d'air de 12 × 60 cm, chauffée à 400 K dans le bas, évents en bas et en haut | ½ ρ_a u_e² + ρ_a u_e (u_s − u_e) = 0.6197 Pa (u_e = 0.918, u_s = 1.020 m/s) | tirage g ∫ (ρ_a − ρ) dz = 0.6224 Pa | −0.4 % | régime établi en 2 s : pression dynamique de l'entrée et accélération de l'air qui se dilate, l'air chaud sort en jet ; CPU et GPU au même chiffre ; `a_chimney_draws_as_much_as_its_draft`, `experiences/cheminee.exp` |
 | Erreur de remplissage de l'eau pure (barrage)                      | ≤ 0.28 %                            | 0                                                                  | —             | même calcul                                                                                         |
 | Onde sonore stationnaire (mode 1, tube d'air fermé de 1 m, 100 mailles) : amplitude gardée par période | 0.9902, 0.9060, 0.3900 à c dt/dx = 0.1, 1, 10 | Euler implicite (1 + a²)^(−π/a), a = ω dt : 0.9902, 0.9061, 0.3902 | 4 chiffres | le schéma est un Euler implicite pour le son ; fréquence 171.510 Hz à c dt/dx = 1 (grille : 171.564) ; énergie totale à 1e-15 (`acoustic_standing_wave_probe`, FORLATER.md) |
-| Tube à choc de Sod (1 bar / 0.1 bar), plateau de pression et choc | −0.73 % ; choc 1.1 % trop rapide | solution exacte du problème de Riemann : 30316 Pa, 505.7 m/s | ne diminue pas en raffinant | 400 à 1600 mailles, (\|u\| + c) dt/dx = 0.5 ; quantité de mouvement +0.7 %, énergie +4e-4 ; avec une seule masse de face (essai) : exact, énergie à 3e-16 (`sod_shock_tube_probe`, BUGFIXES.md § 1) |
+| Tube à choc de Sod (1 bar / 0.1 bar), plateau de pression et choc | plateau à 2e-5 près ; choc à 0.7781 m | solution exacte du problème de Riemann : 30316 Pa, choc à 0.7782 m (505.7 m/s) | 1e-4 (ρ derrière le choc) ; choc à une maille | 400 mailles, (\|u\| + c) dt/dx = 0.5 ; quantité de mouvement à 7e-16, masse à 1e-14, énergie à 3e-16. Avant la masse de face unique (S1, 2026-12-16) : plateau −0.73 %, choc 1.1 % trop rapide, quantité de mouvement +0.7 %, sans converger en raffinant (`a_shock_tube_conserves_momentum_and_energy_and_matches_the_exact_solution`, BUGFIXES.md § 2) |
 | Masse d'eau d'un barrage, d'une éclaboussure                       | conservée                           | —                                                                  | exact         |                                                                                                     |
 
 ### Viscosité contre les parois (parois adhérentes et mobiles des bords)

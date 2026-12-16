@@ -556,6 +556,7 @@ const D_DTBURN: u32 = 66u;   // borne du pas des poudres (k_burn_dt ; 0 ou 3e38 
 const D_NEWTON_DP: u32 = 67u; // |δp| max de l'itération de Newton (rapporté au bruit d'arrondi, k_newton_dp)
 const D_SK_MOVED: u32 = 68u;  // la pression de contact des lits perméables a bougé (k_sk_final) : encore une itération
 const D_PSHIFT: u32 = 69u;    // recentrage de la pression relative (écrit par l'hôte avant k_shift_p, recenter_pressure)
+const D_B_TLO: u32 = 70u;     // série de pas : reste d'arrondi de D_B_TSUM (somme compensée, k_batch_acc)
 const D_PBIN: u32 = 72u;      // pressions relatives extrêmes par classe de masse volumique : min (NPB), puis max (NPB) ; k_pref_final
 const NPB: u32 = 8u;          // classes de masse volumique de la référence de pression (facteur 4 par classe, rho_bin)
 const D_LEN: u32 = 88u;

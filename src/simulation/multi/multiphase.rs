@@ -912,7 +912,11 @@ impl MultiphaseSim {
                             }
                         }
                     }
-                    *rho_mix.at(c) = rho * inv;
+                    // masse volumique de la projection et des forces : Σ m, la masse que transporte la quantité de mouvement
+                    // (`advect_momentum`), rapportée à la place que les corps laissent au fluide — et non Σ m / Σ (m/ρ) : là où la
+                    // fermeture n'est pas tenue (choc, V − 1 de l'ordre de dt ∇·u), la force de pression agissait comme V ∇p, sans
+                    // conserver ni la quantité de mouvement ni l'énergie (tube de Sod : choc 1.1 % trop rapide ; FORLATER.md, S1)
+                    *rho_mix.at(c) = rho / this.fluid_room(c);
                     if with_mu {
                         *mu_cell.at(c) = mu;
                     }

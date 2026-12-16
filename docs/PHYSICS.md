@@ -218,6 +218,11 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
   - On corrige f = err0 − dt ∇·uⁿ, l'erreur qui restera après l'advection du pas, et non err0 lui-même.
   - Raison : la vitesse uⁿ porte déjà la correction décidée au pas précédent. Corriger err0 la refaisait, et l'on obtenait un
     oscillateur neutre de période 6 pas : rupture de barrage avec ε jusqu'à 45 % dans l'eau pure et des pressions de 93 bar.
+- **Masse volumique de la projection** : `rho_mix` = Σ m, la masse que transporte la quantité de mouvement, rapportée à la place que
+  les corps laissent au fluide — et non Σ m / V. Le schéma est alors un schéma décalé à correction de pression conservatif (Herbin,
+  Kheriji & Latché 2014) : quantité de mouvement et énergie sont conservées à la traversée d'un choc, et le tube de Sod est exact.
+  Avec Σ m / V, la force de pression agissait comme V ∇p là où la fermeture n'est pas tenue (choc : V − 1 ne dépend pas de dx) :
+  choc 1.1 % trop rapide (FORLATER.md S1).
 - **κ_eff et l'échauffement dT/dp** de la fermeture sont ceux que réalisera le modèle d'énergie e(T) (§ 2) : la fin du pas ne
   contredit pas la projection. La forme thermodynamique κ_T − T β²/(ρ c_p) supposait un échauffement isentropique que e(T) ne
   produit pas : l'écart revenait chaque pas dans err0 (AUDIT.md C5).

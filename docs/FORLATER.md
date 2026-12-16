@@ -39,7 +39,7 @@ générique plus bas reste pour mémoire ; le § 6 dit ce qui s'en applique ici.
 - Garder 90 % d'une onde après 10 périodes demanderait a ≤ 0.0034, soit près de 1900 pas par période. Il faut un schéma en temps
   qui ne dissipe pas (A1).
 
-**Un choc** (tube de Sod : 1 bar et 1.2 kg/m³ contre 0.1 bar et 0.15 kg/m³, 0.55 ms, (|u| + c) dt/dx = 0.5) :
+**Un choc, avant S1** (tube de Sod : 1 bar et 1.2 kg/m³ contre 0.1 bar et 0.15 kg/m³, 0.55 ms, (|u| + c) dt/dx = 0.5) :
 
 | mailles | plateau p (exact 30316 Pa) | choc (exact 0.7782 m) | quantité de mouvement / impulsion des parois | énergie totale |
 |---------|----------------------------|-----------------------|----------------------------------------------|----------------|
@@ -53,14 +53,17 @@ générique plus bas reste pour mémoire ; le § 6 dit ce qui s'en applique ici.
     `rho_mix` = Σ m / V, où V est le volume des masses à la pression du début de la projection.
   - Hors des chocs, V − 1 reste petit (second ordre en dt ∇·u à pas constant). À un choc, dt ∇·u ne dépend pas de dx : la force
     de pression y agit comme V ∇p, et ni la quantité de mouvement ni l'énergie ne sont conservées localement.
-- **Essai** (code remis ensuite) : `rho_mix` = Σ m.
-  - À 400 mailles : plateau à 0.00 %, choc à 0.7781 m, ρ derrière le choc à 0.01 % (Rankine–Hugoniot).
-  - Quantité de mouvement exacte, énergie totale à 3e-16.
+- **Corrigé (S1, 2026-12-16)** : `rho_mix` = Σ m, rapportée à la place que laissent les corps, sur le CPU et le GPU.
+  - À 400 mailles : plateau à 2e-5, choc à 0.1 mm de la solution exacte, ρ derrière le choc à 1e-4 (Rankine–Hugoniot) ; à 800
+    mailles, choc à 0.7782 m.
+  - Quantité de mouvement à 7e-16, masse à 1e-14, énergie totale à 3e-16
+    (`a_shock_tube_conserves_momentum_and_energy_and_matches_the_exact_solution`).
   - Le schéma devient un schéma décalé à correction de pression conservatif, de la famille de Herbin, Kheriji & Latché (2014) et
     Herbin, Latché & Nguyen (2018) : quand ses solutions convergent, c'est vers une solution faible des équations d'Euler
     (théorème de type Lax–Wendroff).
 - Pas libre du solveur, borné par l'advection seule : le premier pas est refait trois fois (nombre de Courant), puis (|u| + c) dt/dx
-  monte à 1.2, plateau à −0.86 %. À (|u| + c) dt/dx = 2 : plateau à −0.96 %, et le travail de pression est déjà écrêté.
+  monte à 1.2. Plateau à +0.02 % (−0.86 % avant S1), choc à 0.7779 m. À (|u| + c) dt/dx = 2, avant S1 : plateau à −0.96 %, et le
+  travail de pression est déjà écrêté.
 
 **Limites qu'un choc fort ou un écoulement rapide rencontreront** (pas encore essayées) :
 - Vitesses : `speed_limit` = 1000 m/s (`state_is_sane`), un écoulement d'air à Mach 3 est refusé.
@@ -93,14 +96,13 @@ Riemann est déjà dans les essais).
 
 ### 3. Étapes : Ma > 1
 
-- **S1 — Une seule masse de face.** À faire en premier : cela corrige aussi les explosions, la balistique et les moteurs
-  d'aujourd'hui.
+- **S1 — Une seule masse de face. Fait le 2026-12-16** (§ 1 ; BUGFIXES.md § 2).
   - La projection (matrice, vitesses de face, forces divisées par ρ_f) et l'énergie cinétique prennent la masse Σ m (divisée par la
-    place que laissent les corps), celle du transport de la quantité de mouvement.
-  - À surveiller : les mailles loin de la fermeture (V ≪ 1 : cavités, maille qu'un piston vient de libérer), où Σ m est petite et la
-    face légère ; un liquide dont la correction de fermeture est étalée sur plusieurs pas (V − 1 jusqu'à 0.1, vapeur qui naît).
-  - Mesurer sur la suite complète (pistons, moteurs, corps), puis faire le miroir GPU (masse volumique du `refresh`).
-  - Validation : Sod comme essai, avec plateau à 0.1 %, choc à une maille, quantité de mouvement et énergie à 1e-12.
+    place que laissent les corps), celle du transport de la quantité de mouvement ; CPU (`refresh_props`) et GPU (`k_refresh`).
+  - Suite complète : rien n'a bougé hors des chocs, cavités, pistons et vapeur qui naît compris. Deux essais GPU à la limite du
+    f32 ont été revus (somme des pas d'une série, conduction entre deux couches à 1e-4 K d'écart).
+  - Validation : Sod en essai, plateau et ρ derrière le choc à 1e-4, choc à une maille, quantité de mouvement, masse et énergie à
+    1e-12.
 - **S2 — Borne acoustique du pas**, en option : dt ≤ C_ac dx/(|u| + c), c tiré de κ_eff dans chaque maille (relevé à la
   projection).
 - **S3 — Chocs forts.**
@@ -173,7 +175,7 @@ Riemann est déjà dans les essais).
 
 ### 5. Ordre proposé
 
-1. S1 (une masse de face), avec Sod en essai. Utile tout de suite : explosions, balistique, moteurs.
+1. S1 (une masse de face), avec Sod en essai : fait le 2026-12-16.
 2. S2 / A2 (borne acoustique), puis les tubes de Lax et de Mach 3 en essais.
 3. A1, A3, A4 (schéma θ, bord à impédance, spectre et WAV), et A5.
 4. S3, S4 (chocs forts, bords supersoniques), puis S5 (dièdre, marche, tuyère, jet).
@@ -188,7 +190,7 @@ Riemann est déjà dans les essais).
   - § 7, combustion : espèces, cinétique, sous-pas raides, radicaux ;
   - § 8.4, parois chaudes : conduction dans les solides, rayonnement ;
   - § 10, la validation : MESURES.md.
-- § 1.1–1.2 (énergie totale, conservation) : le transport l'est déjà ; il manque S1.
+- § 1.1–1.2 (énergie totale, conservation) : faits avec S1 (transport et projection conservatifs).
 - § 3 (Godunov, solveurs de Riemann, WENO) : voie B, écartée (§ 2) ; MUSCL existe.
 - § 5 (CFL acoustique, schémas en temps) : S2, A1.
 - § 9.3 (bords compressibles) : S4, A3.

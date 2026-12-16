@@ -178,6 +178,8 @@ pub(crate) fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
     let mut c = MultiphaseSim::new(s.nx, s.ny, s.dx, s.reg.clone(), s.ambient_phase);
     c.gravity = s.gravity;
     c.bc = s.bc;
+    // parois adhérentes mobiles (vitesse tangentielle de chaque bord)
+    c.no_slip = s.no_slip;
     c.t_ambient = s.t_ambient;
     c.mass = s.mass.clone();
     c.alpha = s.alpha.clone();
@@ -2133,7 +2135,15 @@ fn gpu_shears_two_viscous_layers_like_the_cpu() {
     // Couette à deux couches en viscosité implicite : moyenne harmonique des nœuds partagée au nœud (flow.wgsl `k_visc_xy`,
     // friction.wgsl `fr_node_mv_in`) ; le profil exact linéaire par morceaux, comme le CPU (AUDIT.md B3)
     use super::mp_friction::tests::{layer_heat, two_layer_channel, two_layer_profile_error};
-    let mk = || two_layer_channel(true, 20.0);
+    // sans conduction (μ constantes : le profil n'en dépend pas) : l'échauffement visqueux n'écarte les deux couches que de ~1e-4 K,
+    // quelques pas de la température f32 du GPU (3e-5 K vers 293 K), et la conduction de l'une à l'autre y est arrondie — la rangée
+    // d'huile contre l'interface prenait 4.5 à 9 % de chaleur de moins qu'au CPU sur douze tirages, sans conduction ±3 %
+    // (`gpu_two_layer_heat_spread`). L'essai vise la chaleur visqueuse déposée dans chaque couche
+    let mk = || {
+        let mut s = two_layer_channel(true, 20.0);
+        s.conduction = false;
+        s
+    };
     let Some((mut cpu, mut gs, mut g)) = compare("deux couches cisaillées", &mk, 0.03) else { return };
     let (ec, eg) = (two_layer_profile_error(&cpu, 20.0), two_layer_profile_error(&gs, 20.0));
     eprintln!(" écart au profil exact : CPU {ec:.2e} ΔU, GPU {eg:.2e} ΔU ; pas CPU {} GPU {}", cpu.step_count, gs.step_count);
@@ -2149,6 +2159,81 @@ fn gpu_shears_two_viscous_layers_like_the_cpu() {
     let ((cw, ch), (gw, gh)) = (heat(&cpu), heat(&gs));
     eprintln!(" chaleur visqueuse : CPU eau {cw:.4e} huile {ch:.4e} J/m ; GPU eau {gw:.4e} huile {gh:.4e} J/m");
     assert!((gw / cw - 1.0).abs() < 0.01 && (gh / ch - 1.0).abs() < 0.02, "GPU {gw} {gh} / CPU {cw} {ch}");
+}
+
+/// diagnostic : dispersion de la chaleur des deux couches sur le GPU sous des perturbations sans effet physique (vitesses des parois
+/// × (1 + k·1e-6) : 2e-6 relatif sur la chaleur) — la part de l'arrondi f32 dans l'écart au CPU, par couche et par rangée.
+/// `MP_K` tirages (6) ; `MP_NOCOND`, `MP_NOKIN` : sans conduction, sans chaleur cinétique
+#[test]
+#[ignore]
+fn gpu_two_layer_heat_spread() {
+    use super::mp_friction::tests::{layer_heat, two_layer_channel};
+    let nk: usize = std::env::var("MP_K").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    for k in 0..nk {
+        let f = 1.0 + k as f64 * 1e-6;
+        let mk = || {
+            let mut s = two_layer_channel(true, 20.0);
+            s.no_slip[2] = s.no_slip[2].map(|u| u * f);
+            s.no_slip[3] = s.no_slip[3].map(|u| u * f);
+            if std::env::var("MP_NOCOND").is_ok() {
+                s.conduction = false;
+            }
+            if std::env::var("MP_NOKIN").is_ok() {
+                s.kinetic_heat = false;
+            }
+            s
+        };
+        let mut cpu = mk();
+        cpu.run(0.3);
+        let mut gs = mk();
+        let Some(mut g) = gpu_or_skip(&gs) else { return };
+        g.download(&mut gs);
+        let h0 = (layer_heat(&gs, 20, 60, 0, 4), layer_heat(&gs, 20, 60, 4, 8));
+        run_gpu(&mut g, &mut gs, 0.3, 50000);
+        let heat = |s: &MultiphaseSim| (layer_heat(s, 20, 60, 0, 4), layer_heat(s, 20, 60, 4, 8));
+        let ((cw, ch), (gw, gh)) = (heat(&cpu), heat(&gs));
+        let rows: Vec<String> =
+            (0..8).map(|j| format!("{:+.4}", layer_heat(&gs, 20, 60, j, j + 1) / layer_heat(&cpu, 20, 60, j, j + 1) - 1.0)).collect();
+        eprintln!(
+            "k {k} : eau GPU/CPU {:+.3} % huile {:+.3} % ; départ GPU {:.3e} {:.3e} J/m ; rangées {}",
+            100.0 * (gw / cw - 1.0),
+            100.0 * (gh / ch - 1.0),
+            h0.0,
+            h0.1,
+            rows.join(" ")
+        );
+    }
+}
+
+/// diagnostic : chaleur de `MP_N` pas (1) par rangée, GPU contre CPU depuis le même état (canal à deux couches mené `MP_WARM` pas
+/// (150) sur le CPU). Sur un seul pas, le GPU ne verse rien : la chaleur visqueuse d'un pas est rendue au suivant (`k_vheat_apply`)
+#[test]
+#[ignore]
+fn gpu_two_layer_heat_one_step() {
+    use super::mp_friction::tests::{layer_heat, two_layer_channel};
+    let warm: usize = std::env::var("MP_WARM").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let mut cpu = two_layer_channel(true, 20.0);
+    for _ in 0..warm {
+        cpu.step();
+    }
+    let Some(mut g) = gpu_or_skip(&cpu) else { return };
+    let mut gs = clone_sim(&cpu);
+    g.upload(&gs);
+    g.download(&mut gs);
+    let rows = |s: &MultiphaseSim| -> Vec<f64> { (0..8).map(|j| layer_heat(s, 20, 60, j, j + 1)).collect() };
+    let (c0, g0) = (rows(&cpu), rows(&gs));
+    let n: usize = std::env::var("MP_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    for _ in 0..n {
+        cpu.step();
+        g.step(&mut gs);
+    }
+    g.download(&mut gs);
+    let (c1, g1) = (rows(&cpu), rows(&gs));
+    eprintln!("dt CPU {:.4e} GPU {:.4e}", cpu.last_dt, gs.last_dt);
+    for j in 0..8 {
+        let (dc, dg) = (c1[j] - c0[j], g1[j] - g0[j]);
+        eprintln!(" rangée {j} : chaleur du pas CPU {dc:.5e} GPU {dg:.5e} J/m ({:+.3} %) ; départ GPU − CPU {:.3e}", 100.0 * (dg / dc - 1.0), g0[j] - c0[j]);
+    }
 }
 
 #[test]

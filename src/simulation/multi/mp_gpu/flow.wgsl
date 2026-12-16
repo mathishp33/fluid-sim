@@ -36,7 +36,8 @@ fn k_refresh(@builtin(global_invocation_id) g: vec3<u32>) {
         S[O_alpha + k * n + c] = a;
         if (a > 0.0) { let tk = ptemp(k, c); mu += a * mu_k(k, tk); kc += a * cond_k(k, tk); }
     }
-    S[O_rho_mix + c] = mt * inv;
+    // Σ m rapportée à la place du fluide : la masse que transporte la quantité de mouvement (miroir de refresh_props, S1)
+    S[O_rho_mix + c] = mt / fluid_room(c);
     S[O_mu_cell + c] = mu;
     S[O_k_cell + c] = kc;
 }
@@ -2208,7 +2209,14 @@ fn k_sanity_final(@builtin(local_invocation_id) l: vec3<u32>) {
 fn k_batch_acc() {
     D[D_B_BAD] = max(D[D_B_BAD], D[D_BAD]);
     D[D_B_REDO] = max(D[D_B_REDO], D[D_REDO]);
-    D[D_B_TSUM] += D[D_DT];
+    // temps de la série en somme compensée (TwoSum, comme epsg_add) : en f32 seule, chaque ajout perdait jusqu'à ½ ulp de la somme
+    // (3e-8 relatif), quand les pas un par un s'ajoutent en f64 sur l'hôte ; D_B_TLO garde ce reste, l'hôte ajoute les deux
+    let a = D[D_B_TSUM];
+    let q = D[D_DT];
+    let s = a + q;
+    let bb = s - a;
+    D[D_B_TSUM] = s;
+    D[D_B_TLO] += (a - (s - bb)) + (q - bb);
     D[D_B_NSTEPS] += 1.0;
     D[D_B_SUBC] = max(D[D_B_SUBC], D[D_SUB_C]);
     D[D_B_NSUBS] = max(D[D_B_NSUBS], D[D_NSUB_S_MAX]);

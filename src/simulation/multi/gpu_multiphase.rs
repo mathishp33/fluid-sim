@@ -90,6 +90,8 @@ const D_NSUB_S_MAX: usize = 31;
 const SP_BUDGET_MAX: usize = super::mp_species::SPECIES_NSUB_MAX + 2;
 const D_PCG_UNCONV: usize = 48;
 const D_B_TSUM: usize = 50;
+/// reste d'arrondi de la somme des pas d'une série (somme compensée, `k_batch_acc`)
+const D_B_TLO: usize = 70;
 const D_B_BAD: usize = 52;
 const D_B_REDO: usize = 53;
 const D_B_SUBC: usize = 54;
@@ -2657,7 +2659,7 @@ impl MultiphaseGpu {
         }
         let d = read_buffer(&self.device, &self.d_read);
         self.host_stale = true;
-        let tsum = d[D_B_TSUM] as f64;
+        let tsum = d[D_B_TSUM] as f64 + d[D_B_TLO] as f64;
         if d[D_B_BAD] > 0.5 || d[D_B_REDO] > 0.5 || !tsum.is_finite() {
             // série refusée : retour à l'instantané, puis pas à pas (budgets relevés / retours arrière par `step`)
             if d[D_B_REDO] > 0.5 {
