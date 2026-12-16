@@ -55,7 +55,7 @@ const D_FR_UNCONV: usize = 65;
 const SLOT_A: usize = 2048;
 const SLOT_A_SP: usize = 512;
 const SLOT_BYTES: u64 = 256;
-const PARAMS_WORDS: usize = 84;
+const PARAMS_WORDS: usize = 88;
 /// groupes de travail des copies d'instantané du prédicteur-correcteur (boucle à pas SNAP_STRIDE = 1024 × 64 dans k_pc_save / k_pc_restore)
 const PC_GROUPS: u32 = 1024;
 
@@ -118,6 +118,10 @@ const F_FUS: u32 = 32768;
 const F_IGRAV: u32 = 65536;
 const F_KH: u32 = 131072;
 const F_BODY: u32 = 262144;
+// corps en mouvement imposé (découpage hybride, SOLID.md § 8)
+const F_MOVING: u32 = 524288;
+/// Coupure du plan d'un pas : corps en mouvement, le CPU les déplace entre les deux soumissions (`move_bodies_mid_step`)
+const SYNC_OP: &str = "sync";
 
 const PH_STRIDE: usize = 36;
 const SOL_STRIDE: usize = 8;
@@ -170,11 +174,18 @@ pub fn gpu_unsupported_reason(sim: &MultiphaseSim) -> Option<String> {
     if dests.len() > TP_CAP {
         return Some(format!("plus de {TP_CAP} destinations de téléporteurs"));
     }
-    // corps rigides : les corps FIXES se calculent sur le GPU (place du fluide, ouverture des faces, échange de chaleur ; force du
-    // fluide évaluée à la relecture), pas encore ceux qui bougent
-    if sim.has_moving_bodies() {
-        let k = sim.bodies.iter().filter(|b| b.is_moving()).count();
-        return Some(format!("{k} corps rigide(s) en mouvement : les solides mobiles se calculent sur le CPU pour l'instant (docs/SOLID.md)"));
+    // corps rigides : les corps fixes et ceux à mouvement imposé (loi, pièce d'un mécanisme mené) se calculent sur le GPU — le CPU
+    // déplace ceux-ci au milieu de chaque pas (découpage hybride, SOLID.md § 8) —, pas encore les corps ni les mécanismes libres, que
+    // la projection pousse
+    if sim.has_free_bodies() {
+        let k = sim.bodies.iter().filter(|b| b.is_free()).count();
+        return Some(format!("{k} corps rigide(s) libre(s) : les corps poussés par l'écoulement se calculent sur le CPU pour l'instant (docs/SOLID.md)"));
+    }
+    if let Some(m) = sim.mechanisms.iter().find(|m| m.driven.is_none()) {
+        return Some(format!("mécanisme libre « {} » : il se calcule sur le CPU pour l'instant (docs/SOLID.md)", m.name));
+    }
+    if sim.has_moving_bodies() && sim.predictor_corrector {
+        return Some("corps en mouvement et prédicteur-correcteur : ils se calculent sur le CPU pour l'instant".into());
     }
     if !sim.smooth_solids.is_empty() {
         return Some(format!("{} solide(s) lisse(s) : leurs bords coupés se calculent sur le CPU pour l'instant", sim.smooth_solids.len()));
@@ -312,6 +323,9 @@ pub struct MultiphaseGpu {
     cond_budget: usize,
     sp_budget: usize,
     base: Baselines,
+    /// corps en mouvement : fluide qu'ils ont porté à travers les faces suivies pendant l'essai en cours du pas (`count_transfer`,
+    /// compté sur le CPU au milieu du pas), ajouté à `base.flux_acc` si le pas est accepté
+    body_flux: Vec<f64>,
     /// l'état CPU (`sim`) est en retard sur le GPU (pas effectués depuis la dernière relecture)
     host_stale: bool,
     /// facteur appliqué à `closure_relax` pendant les retours arrière (0.25 par essai, comme `MultiphaseSim::step`)
@@ -320,7 +334,7 @@ pub struct MultiphaseGpu {
     /// GPU à la fin de chaque pas accepté (k_pref_final, D_PREF) et relue après chaque pas ou série
     p_ref: f64,
     pub last: GpuStepInfo,
-    /// corps rigides fixes prévus à la création (température, tables de l'échange de chaleur T_BH) et plus grand nombre d'entrées d'un
+    /// corps rigides prévus à la création (température, tables de l'échange de chaleur T_BH) et plus grand nombre d'entrées d'un
     /// corps (BH_EMAX) : un envoi qui en demande plus reconstruit le solveur (`bodies_fit`)
     nb_cap: usize,
     bh_emax: usize,
@@ -344,9 +358,13 @@ impl MultiphaseGpu {
         let groups = sim.reg.miscible_groups();
         let ng = groups.len();
         let npc = sim.reg.changes.len();
-        // corps rigides fixes : tables de l'échange de chaleur (k_body_heat), à leur taille de la création (`bodies_fit`)
+        // corps rigides : tables de l'échange de chaleur (k_body_heat), à leur taille de la création (`bodies_fit`)
         let nb = sim.bodies.len();
         let (bh, bh_emax) = body_heat_tables(sim, nb);
+        // (corps en mouvement : tables refaites à chaque pas, avec de la marge — le bord d'un corps qui tourne ou avance ne touche pas
+        // toujours autant de mailles)
+        let moving = sim.has_moving_bodies();
+        let (bh_len, bh_emax) = if moving { (2 * bh.len() + 64, 2 * bh_emax + 16) } else { (bh.len(), bh_emax) };
         let nre = sim.reg.reactions.len();
         let nfus = sim.reg.fusions.len();
         let npmax = np.max(1);
@@ -382,8 +400,20 @@ impl MultiphaseGpu {
         for name in ["acc_on", "acc_x", "acc_y", "sp_r", "sp_x", "sp_y", "ss_on", "ss_x", "ss_y", "th_kind", "th_val", "heat_t", "ovl"] {
             sl.add(name, n);
         }
-        // corps rigides fixes : place laissée au fluide (voir common.wgsl)
+        // corps rigides : place laissée au fluide (voir common.wgsl)
         sl.add("room", n);
+        // corps en mouvement : leur vitesse normale aux faces, puis, envoyés au milieu de chaque pas (`move_bodies_mid_step`), les
+        // débits du fluide qu'ils portent et, par maille, la place prise sans que les faces la voient passer, l'écart de la place rendue
+        // pendant le pas à celle prévue, celle qu'ils rendront par seconde. Tailles 1 sans corps en mouvement à la création : le
+        // solveur est recréé s'il en apparaît (`bodies_fit`)
+        let (mfu, mfv, mcl) = if moving { (nfu, nfv, n) } else { (1, 1, 1) };
+        sl.add("bvu", mfu);
+        sl.add("bvv", mfv);
+        sl.add("bcu", mfu);
+        sl.add("bcv", mfv);
+        for name in ["bunseen", "broom", "brate"] {
+            sl.add(name, mcl);
+        }
         // faces suivies par les mesures de débit (`watch_faces`) : emplacement + 1, 0 pour aucune
         sl.add("fw_u", nfu);
         sl.add("fw_v", nfv);
@@ -442,6 +472,9 @@ impl MultiphaseGpu {
         for name in ["Vn", "Vs", "Fy", "vst"] {
             sl.add(name, nfv);
         }
+        // corps en mouvement : débit collé aux corps au début du pas (k_body_mix)
+        sl.add("atu", mfu);
+        sl.add("atv", mfv);
         for name in ["w1", "w2", "w3", "w4"] {
             sl.add(name, n);
         }
@@ -540,7 +573,7 @@ impl MultiphaseGpu {
         tl.add("KC", nrev.max(1) * KC_N);
         tl.add("TP", n.max(1) * 2); // paires (source, groupe) : toutes les sources possibles
         tl.add("FU", nfus.max(1) * FU_STRIDE);
-        tl.add("BH", bh.len());
+        tl.add("BH", bh_len);
 
         // ---------------------------------------------------------------- source WGSL
         let mut header = String::from("// ---- constantes générées par gpu_multiphase.rs ----\n");
@@ -748,6 +781,7 @@ impl MultiphaseGpu {
             cond_budget: 8,
             sp_budget: 8,
             base: Baselines::default(),
+            body_flux: vec![],
             host_stale: false,
             relax_scale: 1.0,
             p_ref: P0,
@@ -1058,7 +1092,7 @@ impl MultiphaseGpu {
         let (o_sson, o_ssx, o_ssy) = (o("ss_on"), o("ss_x"), o("ss_y"));
         self.has_accel = false;
         self.has_thermal = false;
-        // corps rigides fixes : place laissée au fluide (voir common.wgsl) ; température de chaque corps (partie persistante)
+        // corps rigides : place laissée au fluide (voir common.wgsl) ; température de chaque corps (partie persistante)
         {
             // (fractions à jour quand les propriétaires des mailles le sont, comme sur le CPU : sinon recalculées depuis les corps)
             let frac: Vec<f64> = if !sim.has_bodies() {
@@ -1071,6 +1105,16 @@ impl MultiphaseGpu {
             let o_room = o("room");
             for c in 0..n {
                 s[o_room + c] = frac.get(c).map_or(1.0, |&f| body_room_f32(f));
+            }
+            // corps en mouvement : leur vitesse aux faces (renvoyée ensuite au milieu de chaque pas)
+            if sim.has_moving_bodies() && self.sl.len("bvu") == (nx + 1) * ny {
+                let (o_bu, o_bv) = (o("bvu"), o("bvv"));
+                for (f, &x) in sim.body_vel_u.iter().enumerate().take((nx + 1) * ny) {
+                    s[o_bu + f] = x as f32;
+                }
+                for (f, &x) in sim.body_vel_v.iter().enumerate().take(nx * (ny + 1)) {
+                    s[o_bv + f] = x as f32;
+                }
             }
             let o_bt = o("btemp");
             for (k, b) in sim.bodies.iter().enumerate().take(self.nb_cap) {
@@ -1459,7 +1503,7 @@ impl MultiphaseGpu {
         sim.radiated = self.base.radiated;
         sim.chem_heat = self.base.chem_heat;
         sim.reacted.clone_from(&self.base.reacted);
-        // corps rigides fixes : température (échange de chaleur), force du fluide évaluée sur l'état relu
+        // corps rigides (fixes ou à mouvement imposé) : température (échange de chaleur), force du fluide évaluée sur l'état relu
         if !sim.bodies.is_empty() {
             let o_bt = o("btemp");
             for (k, b) in sim.bodies.iter_mut().enumerate().take(self.nb_cap) {
@@ -1477,6 +1521,10 @@ impl MultiphaseGpu {
             return true;
         }
         if sim.bodies.len() > self.nb_cap {
+            return false;
+        }
+        // (corps en mouvement : leurs tableaux de faces et de mailles, de taille 1 s'il n'y en avait pas à la création)
+        if sim.has_moving_bodies() && self.sl.len("bvu") != (self.nx + 1) * self.ny {
             return false;
         }
         let (bh, emax) = body_heat_tables(sim, self.nb_cap);
@@ -1544,6 +1592,9 @@ impl MultiphaseGpu {
         }
         if sim.has_bodies() {
             flags |= F_BODY;
+        }
+        if sim.has_moving_bodies() {
+            flags |= F_MOVING;
         }
         if sim.has_friction() {
             flags |= F_FRIC;
@@ -1630,6 +1681,8 @@ impl MultiphaseGpu {
             w[72 + s] = slide.is_some() as u32;
             w[76 + s] = f(slide.unwrap_or(0.0));
         }
+        // corps en mouvement : vitesse maximale de leur surface (pas de temps, miroir de choose_dt)
+        w[84] = f(if sim.has_moving_bodies() { sim.body_surface_speed() } else { 0.0 });
         w
     }
 
@@ -1755,6 +1808,12 @@ impl MultiphaseGpu {
         if self.has_accel {
             v.push(face("k_accel"));
         }
+        // corps en mouvement : U devient la vitesse du mélange fluide + corps (viscosité, quantité de mouvement), débit collé aux corps
+        // (transport des masses) — k_body_mix, miroir de mixture_velocity et body_attached_flux
+        let moving = sim.has_moving_bodies();
+        if moving {
+            v.push(face("k_body_mix"));
+        }
         if sim.viscous {
             v.push(cell("k_visc_diag"));
             v.push(Op { k: "k_visc_xy", wg: wg((nx + 1) * (ny + 1)), slot: 0 });
@@ -1798,6 +1857,15 @@ impl MultiphaseGpu {
         // corps fixes : glissement des faces coupées au moins à moitié ouvertes (miroir de cut_face_slip, après u_adv)
         if sim.has_bodies() {
             v.push(face("k_cut_slip"));
+        }
+        // corps en mouvement : le CPU les déplace ici, entre les deux soumissions du pas (`move_bodies_mid_step`) ; puis débits déduits
+        // des vitesses du mélange avec leur nouvelle position (k_body_unmix), propriétés refaites sur l'état où ils ont porté du fluide
+        // (miroir de step_raw : move_bodies — carry_fluid finit par refresh —, puis mixture_to_flux ; le glissement des faces coupées,
+        // ajouté plus haut, s'ajoute après sur le CPU)
+        if moving {
+            v.push(Op { k: SYNC_OP, wg: 0, slot: 0 });
+            v.push(face("k_body_unmix"));
+            v.push(cell("k_refresh"));
         }
         // percolation : transport du fluide par les flux de Darcy de la dernière projection (miroir de percolate)
         let perc = percolation_possible(sim);
@@ -1886,7 +1954,7 @@ impl MultiphaseGpu {
         if !chem && self.nre > 0 {
             v.push(cell("k_heat_zero"));
         }
-        // corps rigides fixes : chaleur échangée avec le fluide qui les borde (miroir de exchange_body_heat, après la chimie)
+        // corps rigides : chaleur échangée avec le fluide qui les borde (miroir de exchange_body_heat, après la chimie)
         if sim.conduction && self.nb_cap > 0 && sim.has_bodies() {
             v.push(one("k_body_heat"));
         }
@@ -2066,14 +2134,16 @@ impl MultiphaseGpu {
     }
 
     fn encode(&mut self, enc: &mut wgpu::CommandEncoder, ops: &[Op]) {
-        for op in ops {
+        // (la coupure des corps en mouvement n'est pas un noyau : `step` la fait ; les diagnostics qui exécutent un plan entier la
+        // sautent, sans déplacer les corps)
+        for op in ops.iter().filter(|o| o.k != SYNC_OP) {
             self.pipeline(op.k);
         }
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("multiphase"), timestamp_writes: None });
         pass.set_bind_group(0, &self.bg0, &[]);
         let mut cur: &str = "";
         let mut cur_slot = u32::MAX;
-        for op in ops {
+        for op in ops.iter().filter(|o| o.k != SYNC_OP) {
             if op.k != cur {
                 pass.set_pipeline(&self.pipelines[op.k]);
                 cur = op.k;
@@ -2100,39 +2170,35 @@ impl MultiphaseGpu {
         let mut dt_try = f64::NAN;
         let (mut tries, mut redos) = (0usize, 0usize);
         let mut restore = false;
+        // corps en mouvement : leur état au début du pas ; le CPU les déplace au milieu du pas, un pas refait les y remet
+        let bodies0 = if sim.has_moving_bodies() { Some(self.moving_bodies_start(sim)) } else { None };
         loop {
+            self.body_flux.clear();
+            if restore {
+                if let Some(b) = &bodies0 {
+                    b.restore(sim);
+                    self.upload_body_geometry(sim);
+                }
+            }
             self.relax_scale = 0.25f64.powi(tries as i32);
             let p = self.params(sim, dt_cap);
             self.relax_scale = 1.0;
             self.queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&p));
             let ops = self.plan_step(sim);
             let n_ops = ops.len();
-            let (ps, pl) = ((self.pers.0 * 4) as u64, (self.pers.1 * 4) as u64);
-            // un pas très long (budgets élevés) est soumis en plusieurs tampons de commandes de ≤ MAX_BATCH_OPS lancements
-            // (diagnostic MP_GPU_SYNC : un lancement par tampon, attente après chacun, nom affiché avant)
-            let chunks: Vec<&[Op]> = ops.chunks(if sync_debug() { 1 } else { max_batch_ops() }).collect();
-            let last_chunk = chunks.len() - 1;
-            for (ci, ch) in chunks.iter().enumerate() {
-                let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("multiphase step") });
-                if ci == 0 {
-                    if restore {
-                        enc.copy_buffer_to_buffer(&self.snap_s, 0, &self.s_buf, ps, pl);
-                        enc.copy_buffer_to_buffer(&self.snap_d, 0, &self.d_buf, 0, (D_LEN * 4) as u64);
+            // corps en mouvement : deux soumissions, les corps avancent sur le CPU entre elles, du pas que la première a choisi
+            let mut mid_failed = false;
+            match ops.iter().position(|o| o.k == SYNC_OP) {
+                None => self.submit_step_ops(&ops, Some(restore), true),
+                Some(cut) => {
+                    self.submit_step_ops(&ops[..cut], Some(restore), true);
+                    let dt = read_buffer(&self.device, &self.d_read)[D_DT] as f64;
+                    if dt.is_finite() && dt > 0.0 {
+                        self.move_bodies_mid_step(sim, dt);
+                        self.submit_step_ops(&ops[cut + 1..], None, true);
                     } else {
-                        enc.copy_buffer_to_buffer(&self.s_buf, ps, &self.snap_s, 0, pl);
-                        enc.copy_buffer_to_buffer(&self.d_buf, 0, &self.snap_d, 0, (D_LEN * 4) as u64);
+                        mid_failed = true;
                     }
-                }
-                self.encode(&mut enc, ch);
-                if ci == last_chunk {
-                    enc.copy_buffer_to_buffer(&self.d_buf, 0, &self.d_read, 0, (D_LEN * 4) as u64);
-                }
-                if sync_debug() {
-                    eprintln!("[gpu sync] {}", ch[0].k);
-                }
-                self.queue.submit(Some(enc.finish()));
-                if sync_debug() {
-                    self.device.poll(wgpu::Maintain::Wait);
                 }
             }
             let d = read_buffer(&self.device, &self.d_read);
@@ -2144,21 +2210,21 @@ impl MultiphaseGpu {
             // Newton non convergé dans son budget (saut de pression brutal : combustion en vase clos, choc) : le même pas, refait avec
             // le plafond du CPU, plutôt qu'une pression non convergée acceptée — le budget adaptatif (itérations du pas précédent + 1)
             // ne prévoit pas un tel saut (poudre noire : p +73 % en un pas, 4 itérations, le GPU s'arrêtait à 3 avec 0.4 K d'écart)
-            if d[D_NEWTON_DONE] < 0.5 && self.newton_budget < super::mp_pressure::NEWTON_MAX && redos < 3 {
+            if !mid_failed && d[D_NEWTON_DONE] < 0.5 && self.newton_budget < super::mp_pressure::NEWTON_MAX && redos < 3 {
                 redos += 1;
                 self.newton_budget = super::mp_pressure::NEWTON_MAX;
                 restore = true;
                 continue;
             }
             // budgets de sous-pas insuffisants : on refait le même pas avec un budget suffisant (pas un retour arrière physique)
-            if d[D_REDO] > 0.5 && redos < 3 {
+            if !mid_failed && d[D_REDO] > 0.5 && redos < 3 {
                 redos += 1;
                 self.cond_budget = self.cond_budget.max((d[D_SUB_C] as f64 * 1.25).ceil() as usize + 2).min(2000);
                 self.sp_budget = self.sp_budget.max((d[D_NSUB_S_MAX] as f64 * 1.25).ceil() as usize + 2).min(SP_BUDGET_MAX);
                 restore = true;
                 continue;
             }
-            if d[D_BAD] > 0.5 || !dt.is_finite() {
+            if d[D_BAD] > 0.5 || !dt.is_finite() || mid_failed {
                 if tries < 5 {
                     tries += 1;
                     sim.rollbacks += 1;
@@ -2168,10 +2234,15 @@ impl MultiphaseGpu {
                     continue;
                 }
                 // rien ne passe : état d'avant le pas restauré, simulation arrêtée
+                let (ps, pl) = ((self.pers.0 * 4) as u64, (self.pers.1 * 4) as u64);
                 let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("restore") });
                 enc.copy_buffer_to_buffer(&self.snap_s, 0, &self.s_buf, ps, pl);
                 enc.copy_buffer_to_buffer(&self.snap_d, 0, &self.d_buf, 0, (D_LEN * 4) as u64);
                 self.queue.submit(Some(enc.finish()));
+                if let Some(b) = &bodies0 {
+                    b.restore(sim);
+                    self.upload_body_geometry(sim);
+                }
                 sim.diverged = true;
                 sim.profile.secs[P_GPU] += clk.elapsed().as_secs_f64();
                 return 0.0;
@@ -2182,6 +2253,9 @@ impl MultiphaseGpu {
             sim.time += dt;
             sim.last_dt = dt;
             sim.step_count += 1;
+            for (a, q) in self.base.flux_acc.iter_mut().zip(&self.body_flux) {
+                *a += q;
+            }
             sim.last_pressure_iters = d[D_PCG_IT] as usize;
             sim.last_newton_iters = newton;
             sim.dt_chem = if d[D_DTCHEM] < 1e37 { d[D_DTCHEM] as f64 } else { f64::INFINITY };
@@ -2203,6 +2277,234 @@ impl MultiphaseGpu {
             sim.profile.secs[P_GPU] += clk.elapsed().as_secs_f64();
             sim.profile.steps += 1;
             return if tries > 0 { sim.last_dt } else { dt };
+        }
+    }
+
+    /// Soumet une partie du plan d'un pas en tampons de commandes d'au plus MAX_BATCH_OPS lancements (un pas très long, budgets
+    /// élevés, en fait plusieurs ; diagnostic MP_GPU_SYNC : un lancement par tampon, attente après chacun, nom affiché avant).
+    /// `snap` : début du pas, instantané de l'état persistant et de D pris (Some(false)) ou rendu (Some(true)) avant le premier
+    /// lancement ; `read_d` : D copié pour la relecture après le dernier.
+    fn submit_step_ops(&mut self, ops: &[Op], snap: Option<bool>, read_d: bool) {
+        let (ps, pl) = ((self.pers.0 * 4) as u64, (self.pers.1 * 4) as u64);
+        let mut chunks: Vec<&[Op]> = ops.chunks(if sync_debug() { 1 } else { max_batch_ops() }).collect();
+        if chunks.is_empty() {
+            chunks.push(&ops[..0]);
+        }
+        let last_chunk = chunks.len() - 1;
+        for (ci, ch) in chunks.iter().enumerate() {
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("multiphase step") });
+            if ci == 0 {
+                match snap {
+                    Some(true) => {
+                        enc.copy_buffer_to_buffer(&self.snap_s, 0, &self.s_buf, ps, pl);
+                        enc.copy_buffer_to_buffer(&self.snap_d, 0, &self.d_buf, 0, (D_LEN * 4) as u64);
+                    }
+                    Some(false) => {
+                        enc.copy_buffer_to_buffer(&self.s_buf, ps, &self.snap_s, 0, pl);
+                        enc.copy_buffer_to_buffer(&self.d_buf, 0, &self.snap_d, 0, (D_LEN * 4) as u64);
+                    }
+                    None => {}
+                }
+            }
+            self.encode(&mut enc, ch);
+            if ci == last_chunk && read_d {
+                enc.copy_buffer_to_buffer(&self.d_buf, 0, &self.d_read, 0, (D_LEN * 4) as u64);
+            }
+            if sync_debug() {
+                eprintln!("[gpu sync] {}", ch.first().map_or("", |o| o.k));
+            }
+            self.queue.submit(Some(enc.finish()));
+            if sync_debug() {
+                self.device.poll(wgpu::Maintain::Wait);
+            }
+        }
+    }
+
+    /// Corps en mouvement : leur état au début d'un pas (corps, mécanismes, ressorts de contact), que `MovingBodiesStart::restore`
+    /// remet pour un pas refait. Leur géométrie (place, vitesses aux faces) est d'abord mise à jour si elle ne l'est pas, et envoyée.
+    fn moving_bodies_start(&mut self, sim: &mut MultiphaseSim) -> MovingBodiesStart {
+        let (n, nfu) = (self.nx * self.ny, (self.nx + 1) * self.ny);
+        if sim.body_owner.len() != n || sim.body_vel_u.len() != nfu {
+            sim.update_body_fractions();
+            self.upload_body_geometry(sim);
+        }
+        MovingBodiesStart { bodies: sim.bodies.clone(), mechanisms: sim.mechanisms.clone(), springs: sim.contact_springs.clone() }
+    }
+
+    /// Corps en mouvement : envoie leur place (`room`), leur vitesse aux faces et les tables de l'échange de chaleur, depuis leur
+    /// position courante dans `sim`.
+    fn upload_body_geometry(&mut self, sim: &MultiphaseSim) {
+        let (nx, ny) = (self.nx, self.ny);
+        let n = nx * ny;
+        let (nfu, nfv) = ((nx + 1) * ny, nx * (ny + 1));
+        let room: Vec<f32> = (0..n).map(|c| sim.body_frac.get(c).map_or(1.0, |&f| body_room_f32(f))).collect();
+        self.write_slice("room", &room);
+        if self.sl.len("bvu") == nfu {
+            let vu: Vec<f32> = (0..nfu).map(|f| sim.body_vel_u.get(f).map_or(0.0, |&x| x as f32)).collect();
+            let vv: Vec<f32> = (0..nfv).map(|f| sim.body_vel_v.get(f).map_or(0.0, |&x| x as f32)).collect();
+            self.write_slice("bvu", &vu);
+            self.write_slice("bvv", &vv);
+        }
+        if self.nb_cap > 0 {
+            // (place prévue à la création avec de la marge — le double ; un bord qui la dépasse quand même est tronqué : ses mailles
+            // en trop n'échangent pas de chaleur pendant le pas, et `k_body_heat` ne lit rien hors de la table. Le solveur est
+            // recréé au prochain envoi, `bodies_fit`)
+            let (mut bh, emax) = body_heat_tables(sim, self.nb_cap);
+            let cap = self.tl.len("BH");
+            if bh.len() > cap || emax > self.bh_emax {
+                trace(&format!("corps en mouvement : table de chaleur tronquée ({} > {cap} ou {emax} > {})", bh.len(), self.bh_emax));
+                for k in 0..sim.bodies.len().min(self.nb_cap) {
+                    let fit = cap.saturating_sub(bh[4 * k] as usize) / 2;
+                    bh[4 * k + 1] = (bh[4 * k + 1] as usize).min(fit).min(self.bh_emax) as f32;
+                }
+            }
+            let m = bh.len().min(cap);
+            self.queue.write_buffer(&self.t_buf, (self.tl.o("BH") * 4) as u64, bytemuck::cast_slice(&bh[..m]));
+        }
+    }
+
+    /// écrit `vals` au début de la tranche `name` du tampon d'état S (au plus sa longueur)
+    fn write_slice(&self, name: &str, vals: &[f32]) {
+        let len = vals.len().min(self.sl.len(name));
+        self.queue.write_buffer(&self.s_buf, (self.sl.o(name) * 4) as u64, bytemuck::cast_slice(&vals[..len]));
+    }
+
+    /// Corps en mouvement (découpage hybride, SOLID.md § 8), entre les deux soumissions du pas, `dt` choisi par la première :
+    /// relit l'état transporté (masses, énergies, pression, températures), déplace les corps sur le CPU (`move_bodies` : lois,
+    /// mécanismes, fractions, fluide porté) et renvoie au GPU leur place, leur vitesse aux faces, les débits du fluide porté, la place
+    /// que les faces n'ont pas vue passer, l'écart de la place rendue pendant le pas à celle que la projection précédente avait
+    /// prévue, celle qu'ils rendront par seconde (miroir de step_raw), et l'état des mailles où ils ont porté du fluide — les autres
+    /// gardent leurs valeurs f32.
+    fn move_bodies_mid_step(&mut self, sim: &mut MultiphaseSim, dt: f64) {
+        let (nx, ny, np) = (self.nx, self.ny, self.np);
+        let n = nx * ny;
+        let (nfu, nfv) = ((nx + 1) * ny, nx * (ny + 1));
+        // 1. état transporté (partie persistante, accumulateurs intacts), converti comme par `download`
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bodies read") });
+        enc.copy_buffer_to_buffer(&self.s_buf, (self.pers.0 * 4) as u64, &self.s_read, 0, (self.pers.1 * 4) as u64);
+        self.queue.submit(Some(enc.finish()));
+        let mut data = read_buffer(&self.device, &self.s_read);
+        let base = self.pers.0;
+        let o = |sl: &Layout, name: &str| sl.o(name) - base;
+        let h0: Vec<f64> = sim.reg.phases.iter().map(|p| p.e_int(T_STD)).collect();
+        let sl = &self.sl;
+        let (o_m, o_e, o_p, o_t, o_a) = (o(sl, "mass"), o(sl, "eps"), o(sl, "prel"), o(sl, "temp"), o(sl, "alpha"));
+        let (o_eg, o_tg, o_rho) = (o(sl, "epsg"), o(sl, "tg"), o(sl, "rho_mix"));
+        let p_ref = self.p_ref;
+        for c in 0..n {
+            let mut ch = 0.0;
+            for k in 0..np {
+                let m = data[o_m + k * n + c] as f64;
+                sim.mass[k][c] = m;
+                sim.alpha[k][c] = data[o_a + k * n + c] as f64;
+                ch += m * h0[k];
+            }
+            let eps = data[o_e + c] as f64;
+            sim.e[c] = if sim.is_solid(c) { eps + sim.reg.solids[sim.solid[c] as usize].rho_cp() * T_STD } else { eps + ch };
+            let mut esum = 0.0;
+            for (g, members) in sim.groups.iter().enumerate() {
+                let chg: f64 = members.iter().map(|&k| sim.mass[k][c] * h0[k]).sum();
+                sim.eg[g][c] = if sim.is_solid(c) { 0.0 } else { data[o_eg + g * n + c] as f64 + chg };
+                sim.tg[g][c] = data[o_tg + g * n + c] as f64;
+                esum += sim.eg[g][c];
+            }
+            if !sim.is_solid(c) {
+                sim.e[c] = esum;
+            }
+            sim.p[c] = data[o_p + c] as f64 + p_ref;
+            sim.temp[c] = data[o_t + c] as f64;
+            sim.rho_mix[c] = data[o_rho + c] as f64;
+        }
+        let (m0, e0, eg0, p0) = (sim.mass.clone(), sim.e.clone(), sim.eg.clone(), sim.p.clone());
+        // 2. position du début du pas : débit collé aux corps, place prévue par la projection précédente
+        let attached = sim.body_attached_flux();
+        let planned = sim.body_planned_room(sim.last_dt);
+        // 3. les corps avancent et portent le fluide qui avance avec eux ; ce qu'ils portent à travers les faces suivies
+        // (`count_transfer`) s'ajoutera aux compteurs si le pas est accepté (`sim.flux_acc` est réécrit à chaque relecture)
+        let fl0 = sim.flux_acc.clone();
+        let carried = sim.move_bodies(sim.time, sim.time + dt);
+        self.body_flux = sim.flux_acc.iter().zip(&fl0).map(|(a, b)| a - b).collect();
+        sim.flux_acc = fl0;
+        // 4. place qu'ils ont rendue au fluide pendant le pas moins celle prévue ; place qu'ils rendront par seconde, à leur position
+        // et leur vitesse de fin de pas (projection et travail de pression)
+        let body_room: Vec<f32> = (0..n)
+            .map(|c| {
+                let Some(plan) = &planned else { return 0.0 };
+                if sim.is_solid(c) || sim.pinned(c) {
+                    return 0.0;
+                }
+                let (i, j) = (c % nx, c / nx);
+                let mut real = 0.0;
+                if let Some((eu, ev)) = &attached {
+                    real -= dt * sim.divergence_of(eu, ev, i, j);
+                }
+                if let Some((cu, cv, unseen)) = &carried {
+                    real += dt * sim.divergence_of(cu, cv, i, j) - unseen[c];
+                }
+                (real - plan[c]) as f32
+            })
+            .collect();
+        let extra = sim.body_mixture_extra();
+        let overlap = sim.body_overlap_source();
+        let rate: Vec<f32> = (0..n)
+            .map(|c| {
+                if (extra.is_none() && overlap.is_none()) || sim.is_solid(c) || sim.pinned(c) || sim.body_trace(c) {
+                    return 0.0;
+                }
+                sim.body_room_rate(c, dt, extra.as_ref(), overlap.as_deref()) as f32
+            })
+            .collect();
+        // 5. envoi
+        self.upload_body_geometry(sim);
+        let to32 = |v: &[f64], len: usize| -> Vec<f32> { (0..len).map(|i| v.get(i).map_or(0.0, |&x| x as f32)).collect() };
+        let none: Vec<f64> = vec![];
+        let (cu, cv, unseen) = match &carried {
+            Some((a, b, u)) => (a, b, u),
+            None => (&none, &none, &none),
+        };
+        self.write_slice("bcu", &to32(cu, nfu));
+        self.write_slice("bcv", &to32(cv, nfv));
+        self.write_slice("bunseen", &to32(unseen, n));
+        self.write_slice("broom", &body_room);
+        self.write_slice("brate", &rate);
+        // mailles où les corps ont porté du fluide, converties comme par `upload`
+        let ngr = sim.groups.len();
+        let mut touched = false;
+        for c in 0..n {
+            let changed = sim.p[c] != p0[c]
+                || sim.e[c] != e0[c]
+                || (0..np).any(|k| sim.mass[k][c] != m0[k][c])
+                || (0..ngr).any(|g| sim.eg[g][c] != eg0[g][c]);
+            if !changed {
+                continue;
+            }
+            touched = true;
+            let mut ch = 0.0;
+            for k in 0..np {
+                let m = sim.mass[k][c];
+                data[o_m + k * n + c] = m as f32;
+                data[o_a + k * n + c] = sim.alpha[k][c] as f32;
+                ch += m * h0[k];
+            }
+            data[o_e + c] = if sim.is_solid(c) { (sim.e[c] - sim.reg.solids[sim.solid[c] as usize].rho_cp() * T_STD) as f32 } else { (sim.e[c] - ch) as f32 };
+            if !sim.is_solid(c) && ngr > 0 {
+                let (mut egn, mut tgn) = ([0.0f64; MAX_PHASES], [0.0f64; MAX_PHASES]);
+                sim.sync_calc(c, &mut egn[..ngr], &mut tgn[..ngr], true);
+                for (g, members) in sim.groups.iter().enumerate() {
+                    let chg: f64 = members.iter().map(|&k| sim.mass[k][c] * h0[k]).sum();
+                    data[o_eg + g * n + c] = (egn[g] - chg) as f32;
+                    data[o_tg + g * n + c] = tgn[g] as f32;
+                }
+            }
+            data[o_p + c] = (sim.p[c] - p_ref) as f32;
+            data[o_t + c] = sim.temp[c] as f32;
+            data[o_rho + c] = sim.rho_mix[c] as f32;
+        }
+        if touched {
+            for name in ["mass", "alpha", "eps", "epsg", "tg", "prel", "temp", "rho_mix"] {
+                let (off, len) = (o(&self.sl, name), self.sl.len(name));
+                self.queue.write_buffer(&self.s_buf, ((base + off) * 4) as u64, bytemuck::cast_slice(&data[off..off + len]));
+            }
         }
     }
 
@@ -2309,6 +2611,16 @@ impl MultiphaseGpu {
         trace(&format!("step_batch {k}"));
         if k <= 1 || sim.diverged {
             return self.step(sim);
+        }
+        // corps en mouvement : chaque pas se synchronise avec le CPU qui les déplace, pas à pas
+        if sim.has_moving_bodies() {
+            let t0 = sim.time;
+            for _ in 0..k {
+                if self.step(sim) == 0.0 {
+                    break;
+                }
+            }
+            return sim.time - t0;
         }
         let clk = Instant::now();
         let p = self.params(sim, sim.dt_max);
@@ -2644,6 +2956,23 @@ fn trace(what: &str) {
 fn sync_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("MP_GPU_SYNC").is_ok())
+}
+
+/// Corps en mouvement au début d'un pas GPU (découpage hybride, SOLID.md § 8) : le CPU les déplace au milieu du pas ; un pas refait
+/// (retour arrière, budget) les remet là
+struct MovingBodiesStart {
+    bodies: Vec<super::mp_bodies::RigidBody>,
+    mechanisms: Vec<super::mp_mechanism::Mechanism>,
+    springs: Vec<super::mp_contacts::ContactSpring>,
+}
+impl MovingBodiesStart {
+    fn restore(&self, sim: &mut MultiphaseSim) {
+        sim.bodies.clone_from(&self.bodies);
+        sim.mechanisms.clone_from(&self.mechanisms);
+        sim.contact_springs.clone_from(&self.springs);
+        // (fractions et vitesses aux faces : fonction exacte de la position des corps)
+        sim.update_body_fractions();
+    }
 }
 
 /// Place du fluide d'une maille envoyée au GPU (O_room, voir common.wgsl) depuis la fraction de corps α : 1 sans corps, 1 − α (< 1 dès

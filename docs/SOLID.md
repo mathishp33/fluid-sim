@@ -12,11 +12,11 @@ Document de conception (2026-11-24), puis journal de ce qui a été fait (§ 8).
   - étape 2, mouvement IMPOSÉ : piston, palette, batteur à vagues ;
   - étape 3, corps LIBRES : flotteur, clapet, pendule, corps qui coule ;
   - étape 4, CONTACTS : rebonds, frottement, empilements ;
-  - étape 5 en partie : la CHALEUR des corps (une température par corps), les corps FIXES sur le GPU ;
+  - étape 5 en partie : la CHALEUR des corps (une température par corps), les corps FIXES et à mouvement IMPOSÉ sur le GPU ;
   - puis les mécanismes (bielle-manivelle, roues, engrenages, pièces en formules), les groupes de contact, le bilan de volume des
     mailles balayées et le glissement des faces coupées.
 - **Code** : `mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`, `mp_mechanism.rs`.
-- **Reste** : le GPU pour les corps qui bougent (étape 5, § 7). Une scène qui en a un se calcule sur le CPU.
+- **Reste** : le GPU pour les corps LIBRES et les mécanismes libres (étape 5, § 7). Une scène qui en a un se calcule sur le CPU.
 - **Comment lire ce document.** Les §§ 1 à 6 posent le problème et la méthode. Là où la mise en œuvre s'en est écartée, le § 6.2
   le dit (« Ce que l'étape n a changé »).
 - **Ailleurs** : les chiffres au § 7 et dans MESURES.md, les défauts qui restent dans BUGFIXES.md § 1, l'architecture d'ensemble
@@ -396,7 +396,7 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
 | 2 (faite)         | mouvement imposé : vitesse et rotation constantes, oscillation sinusoïdale, pivot ; fluide balayé déplacé, travail p·dV, entraînement                                                                                                        | piston dans un tube d'air fermé : γ = 1.4014 par la pression et 1.3990 par la température (attendu : 1.40), masse de gaz à 2e-7 ; disque tiré dans l'eau : la pression d'une sonde saute de 1.5 Pa au plus quand il traverse les mailles, masse d'eau à 2e-16 ; palette sur pivot : eau brassée à 0.11 m/s près des bouts (ω r = 0.11) ; lois intégrées exactement (une oscillation revient pile à son départ)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | 3 (faite)         | mouvement libre + masque de DDL et pivot ; couplage monolithique pression–corps ; force du fluide sur tout corps (mesurable)                                                                                                                 | corps de la densité de l'eau immobile (2 µm en 1 s, force du fluide = poids à 6 chiffres) ; chute dans l'air : vitesse à 0.1 % ; masse ajoutée d'un disque lâché dans l'eau : C_a = 0.91 au premier pas, puis 0.95 à 1.02 jusqu'au 40e (1 attendu ; 1.15 au 40e avant le 2026-12-04), d'un disque accéléré : 0.95 après 1.42 au premier pas ; flotteurs : tirant d'eau à 0.7 mm près (bois 0.6, liège 0.24), oscillation qui s'amortit ; pendule dans l'air : période à 0.03 % ; clapet flottant redressé à la verticale ; traînée d'un disque FIXE à Re 20 / 40 : −3 % / −1 % de Dennis & Chang (1970) ; disque TIRÉ à Re 20 : C_D 1.96 dans un domaine de 45 × 15 diamètres, 2.09 et 2.17 à 10 et 20 mailles par diamètre dans un canal de 10 diamètres, qui relève la traînée d'environ 0.13 (Dennis & Chang : 2.05) ; disque qui suit le courant : force < 0.001 ½ρU²d ; disque qui sédimente dans l'huile : vitesse limite à +3.7 %, sans dérive (bilan de volume refait le 2026-12-03, glissement des faces coupées le 2026-12-04 ; avant : C_D 2.68 et 1.61, ±10 ½ρU²d, −23 %) |
 | 4 (faite)         | contacts contre les bords, les solides fixes et les autres corps ; ressort par contact, peau de contact ; restitution et frottement par corps                                                                                                | rebond d'un disque d'acier dans l'air : e = 0.803 (0.8 visé) ; choc frontal de deux disques : restitution 0.777 (0.8), quantité de mouvement à 0.1 % ; disque posé au fond d'une cuve d'eau : 2.6e-6 m/s ; bloc lâché penché sur une étagère solide : à plat (0.00°), immobile ; petit bloc lâché sur un grand : empilement immobile (1e-5 m/s) et à plat ; aucun pas refait. Pas fait : rebond dans un liquide selon le nombre de Stokes (Gondret et al. 2002, sphères)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| 5 (en partie)     | chaleur des corps (une température par corps), GPU, protocole                                                                                                                                                                                | corps chaud aligné sur la grille et même carré en mailles solides d'acier, dans l'eau sans pesanteur : refroidissements identiques à 0.4 % près pendant 10 s, énergie conservée à 3e-4 de la chaleur échangée ; disque d'acier à 80 °C dans l'eau sous la pesanteur : l'eau chauffée monte, énergie à 3e-5. corps fixes sur le GPU : accord CPU / GPU à l'arrondi f32 près (§ 8) ; corps qui bougent sur le GPU : à faire                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| 5 (en partie)     | chaleur des corps (une température par corps), GPU, protocole                                                                                                                                                                                | corps chaud aligné sur la grille et même carré en mailles solides d'acier, dans l'eau sans pesanteur : refroidissements identiques à 0.4 % près pendant 10 s, énergie conservée à 3e-4 de la chaleur échangée ; disque d'acier à 80 °C dans l'eau sous la pesanteur : l'eau chauffée monte, énergie à 3e-5. corps fixes et à mouvement imposé sur le GPU : accord CPU / GPU à l'arrondi f32 près (§ 8) ; corps libres sur le GPU : à faire                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | plus tard         | fonte d'un bloc de glace, combustion d'une bûche, liaisons, butées, ressorts, formes non convexes                                                                                                                                            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ## 8. Journal de ce qui est fait (2026-11-24 → 12-16)
@@ -421,7 +421,8 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
 4. **Rendu** : la part de chaque maille couverte par un corps prend la couleur de son matériau (ou de sa température), bords
    lissés par la fraction. Les infos de maille donnent la fraction.
 5. **GPU** : `gpu_unsupported_reason` refuse les scènes avec des corps (calcul sur le CPU, la raison est affichée). Depuis le
-   2026-12-16, seulement celles qui ont un corps en mouvement (§ 8, « Corps fixes sur le GPU »).
+   2026-12-16, seulement celles qui ont un corps libre ou un mécanisme libre (§ 8, « Corps fixes sur le GPU » et « Corps à
+   mouvement imposé sur le GPU »).
 
 **Écart au plan d'origine.** Le point « un seul endroit qui dit si une face est fermée et à quelle vitesse » n'a pas été fait : il
 ne sert pas le domaine fictif retenu au § 9. Dans un corps, les faces restent ouvertes et portent sa vitesse rigide ; c'est la
@@ -982,7 +983,7 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
     3e-6 N/m ;
   - scènes sans corps : inchangées (essais GPU existants).
 
-**Corps qui bougent sur le GPU : découpage hybride (choisi le 2026-12-16, à faire).**
+**Corps qui bougent sur le GPU : découpage hybride (choisi le 2026-12-16 ; corps libres à faire).**
 - Principe : le CPU garde la géométrie et la mécanique des corps, le GPU garde le fluide, avec une synchronisation par pas, au
   moment où les corps avancent.
 - Pourquoi ce partage :
@@ -1019,15 +1020,77 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
     dans le gradient conjugué (`BODY_NEWTON_SYMMETRIC`) : à comparer ;
   - les contacts restent sur le CPU.
 - Coût attendu : une relecture et un envoi par pas, de la taille de la bande (quelques centaines de mailles), au lieu des séries
-  de 8 pas sans synchronisation. À mesurer contre le CPU, sur `obstacles.exp` avec un corps tiré.
+  de 8 pas sans synchronisation. Mesuré dans l'entrée suivante (la première version relit tout l'état, pas la bande).
 - Débits comptés à travers une ligne : le fluide porté (`count_transfer`) est compté sur le CPU, à reporter sur les compteurs du
   GPU.
-- Ordre de travail :
+- Ordre de travail ((a) à (d) faits le 2026-12-16, entrée suivante) :
   - (a) V aux faces sur le GPU, et les noyaux de w, A V, (1 − A) V, du retour au débit et du glissement avec V ;
   - (b) pas en deux soumissions, bande relue et renvoyée, `move_bodies` sur le CPU ;
   - (c) projection et travail de pression ;
   - (d) essais d'accord CPU / GPU : piston dans l'air, disque tiré dans l'eau, palette sur pivot, vilebrequin ;
   - (e) corps libres.
+
+**Corps à mouvement imposé sur le GPU (fait le 2026-12-16).**
+- `gpu_unsupported_reason` ne refuse plus que les corps libres, les mécanismes libres et le prédicteur-correcteur avec des corps
+  en mouvement. Un corps à vitesse, rotation, oscillation ou loi imposée, ou mené par un mécanisme, se calcule sur le GPU avec le
+  découpage hybride de l'entrée précédente, étapes (a) à (d).
+- GPU, première soumission (miroirs de `step_raw`) :
+  - V aux faces (`bvu`, `bvv`, statiques, envoyés avec la géométrie) ; après les forces, `k_body_mix` passe à la vitesse du
+    mélange, w = u + (1 − A) V, et garde le débit collé A V (`atu`, `atv`) ;
+  - transport des masses avec u − A V (`adv_u`, `adv_v`), de la quantité de mouvement avec w (sans l'énergie cinétique perdue
+    par le transport, comme sur le CPU) ; glissement des faces coupées avec V, (1 − A)(u/A − V) ;
+  - pas de temps : la vitesse de surface des corps (paramètre `body_speed`) ; avec la viscosité implicite, la borne de viscosité
+    explicite des mailles voisines d'un corps (`moving_visc_bound`), comme `choose_dt`.
+- Milieu du pas (`move_bodies_mid_step`) :
+  - relecture de dt et de la partie persistante de l'état, convertie comme par `download` ;
+  - `move_bodies` tel quel sur le CPU (cinématique, mécanismes, fractions, fluide porté) ; place rendue par les corps moins la
+    place prévue (`body_room`), place rendue par seconde (`body_room_rate`) ;
+  - envoi de `room`, de V aux faces, de la table des mailles du bord, des débits portés et de la place que les faces n'ont pas vue
+    passer ; les mailles où les corps ont porté du fluide sont reconverties comme par `upload` et renvoyées.
+- GPU, seconde soumission :
+  - `k_body_unmix` revient au débit avec la nouvelle position, u = w − (1 − A') V' ;
+  - second membre de la projection : divergence des débits portés moins celle du débit collé, place rendue par seconde, place
+    non vue ; vitesse de face a x + a (1 − a) V dans la projection et dans le frottement implicite ;
+  - travail de pression avec la place balayée et la pression d'avant la projection (`p_start`).
+- Pas refait (filet de sécurité, budgets) : corps, mécanismes et ressorts de contact remis à leur état du début du pas,
+  géométrie renvoyée.
+- Table des mailles du bord (échange de chaleur) : refaite à chaque pas, dans le double de la place qu'elle prenait à la
+  création. Un bord qui la dépasse quand même est tronqué (ses mailles en trop n'échangent pas de chaleur pendant le pas) sans
+  que `k_body_heat` lise hors de la table ; le solveur est recréé au prochain envoi (`bodies_fit`).
+- Débits suivis : ce que les corps portent à travers une ligne est compté sur le CPU (`count_transfer`), puis ajouté aux
+  compteurs du GPU quand le pas est accepté. Sans ce report, la relecture suivante l'effaçait, et le débit intégré ne redonnait
+  plus la masse passée.
+- Validations (`mp_gpu_tests.rs`) :
+  - accord d'un pas (rupture de barrage en 60 × 40 traversée par une palette qui tourne sur son pivot dans l'eau, un disque tiré
+    dans l'air et un bloc qui oscille au pied du mur ; 20 pas CPU, puis 3 pas depuis le même état) : masses à 8e-7 près,
+    températures à 6e-4 K, pression à 0.02 Pa, vitesses à 5e-6 m/s ;
+  - la même rupture pendant 0.3 s (127 pas) : centre de masse de l'eau à 3e-7 m de celui du CPU, énergie cinétique à 8e-6
+    près ; les mailles couvertes gardent leur seule trace de fluide (1e-6) ;
+  - piston à 5 cm/s dans un tube d'air fermé (2 s) : γ = 1.4022 par la pression (CPU 1.4020), 1.4007 par la température
+    (1.4006) ; masse du gaz comprimé tenue à 3.5e-7 ;
+  - disque tiré à 10 cm/s dans l'eau (1 s) : force de l'eau sur le disque (−0.5273, 27.755) N/m sur les deux, énergie cinétique
+    à 3e-6 près, eau dans le disque ≤ 1e-3 ;
+  - palette sur pivot dans l'eau (90°/s, 1 s) : énergie cinétique à 1e-4 près, masse d'eau à 3e-8 ;
+  - disque poussé à 30 cm/s à travers une ligne de débit (`mp_experiment_tests.rs`) : débit intégré égal à la masse passée à
+    8e-7 kg/m près ; au pas de 0.5 ms, plus grand écart de masse 0.6398 kg/m (CPU 0.6408). Au pas libre, le GPU ne relève
+    qu'en fin de série de pas (10 relevés au lieu de 32) et en voit le maximum plus bas.
+- Force relue : elle est recalculée sur l'état de la fin du pas (`refresh_fixed_body_forces`), pour les corps à mouvement imposé
+  aussi. Sur le CPU seul, au pas de 1 ms (roue de `agitateur.exp` à 120 tr/min, 0.5 s), ce calcul suit le couple de la
+  projection à 0.01 N près en moyenne (écart-type 0.24 N), pour un couple qui saute de 1.5 N d'un pas à l'autre (pointes à
+  14 N quand une pale traverse les mailles). Relevé toutes les 5 ms, ce bruit fait des écarts-types de 0.8 à 1.6 N selon les
+  pointes attrapées, sur le CPU comme sur le GPU : le couple se moyenne sur des tours entiers.
+- Coût (Radeon intégrée contre 8 fils CPU ; `obstacles.exp` dont le disque oscille à 0.1 m/s, période 1 s) :
+  - 120 × 80, 2 s : 95.9 s sur le GPU (4403 pas, 22 ms/pas), 99.9 s sur le CPU (4235 pas, 24 ms/pas) ; les deux corps fixes :
+    58.5 s sur le GPU (14 ms/pas) ;
+  - le milieu du pas coûte ~3.7 ms au CPU (relecture 1.0, conversion 0.6, `move_bodies` 1.1, place 0.3, renvoi 0.4), et le
+    GPU attend pendant ce temps ;
+  - 240 × 160, 0.25 s : 56.9 s (931 pas, 61 ms/pas) sur le GPU, 63.1 s sur le CPU (934 pas, 68 ms/pas) ;
+  - petite grille (`agitateur.exp`, 60 × 50) : le GPU est ~35 % plus lent que le CPU (8.9 s contre 6.7 s à 120 tr/min).
+- Écart au plan : toute la partie persistante est relue et les tranches touchées sont renvoyées entières, au lieu d'une bande
+  de mailles autour des corps. La bande demande que le CPU ne garde hors d'elle que des mailles qu'il ne touchera pas, or le
+  `refresh` de `carry_fluid` et la recherche des mailles à remplir parcourent tout le domaine : à faire, avec ce coût pour
+  référence.
+- Reste : les corps libres, étape (e).
 
 ## 9. Choix (validés le 2026-11-24)
 

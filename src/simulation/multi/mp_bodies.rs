@@ -2757,10 +2757,10 @@ impl super::multiphase::MultiphaseSim {
     /// totale p + σ'), écart hydrostatique et frottement (`BodyCoupling::force`), la pression des mailles cachées dans un autre corps
     /// d'abord mise à jour (`refresh_hidden_pressure`). Pour le calcul GPU, dont la projection ne la donne pas : appelée à chaque
     /// relecture. Masses volumiques et vitesses de la fin du pas plutôt que du milieu de la projection : l'écart au CPU est d'un ordre
-    /// dt. Rien pour des corps qui bougent (le GPU ne les calcule pas).
+    /// dt. Corps fixes et à mouvement imposé (relevé) ; rien pour des corps libres (le GPU ne les calcule pas).
     pub(crate) fn refresh_fixed_body_forces(&mut self, dt: f64) {
         let n = self.nx * self.ny;
-        if self.bodies.is_empty() || self.has_moving_bodies() || self.p.len() != n {
+        if self.bodies.is_empty() || self.has_free_bodies() || self.p.len() != n {
             return;
         }
         if self.body_owner.len() != n {

@@ -1494,7 +1494,7 @@ simuler 0.2 s
     if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
         return;
     }
-    for (text, sign, cpu_max, what) in [(dam, 1.0, m_max, "barrage"), (sand, -1.0, s_max, "sédimentation")] {
+    for (text, sign, cpu_max, what) in [(dam, 1.0, m_max, "barrage"), (sand, -1.0, s_max, "sédimentation"), (body, 1.0, b_max, "corps poussé")] {
         let mut g = Runner::new(proto(text), Path::new("."), None, Some(true)).unwrap();
         assert!(g.gpu.is_some(), "{}", g.log.join("\n"));
         run_to_end(&mut g);

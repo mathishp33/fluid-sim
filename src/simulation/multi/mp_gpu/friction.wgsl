@@ -338,13 +338,14 @@ fn k_fr_uf(@builtin(global_invocation_id) g: vec3<u32>) {
     let f = g.x;
     if (f >= nfuv()) { return; }
     var us = 0.0; var dp = 0.0; var fixed = false;
-    // corps fixes : vitesse de face que donnerait la projection, A (u* − dt ∇p / ρ_f), A l'ouverture (miroir de
+    // corps : vitesse de face que donnerait la projection, A (u* − dt ∇p / ρ_f), A l'ouverture (miroir de
     // apply_implicit_viscosity, face_velocities)
-    var op = 1.0;
+    var op = 1.0; var vb = 0.0;
     if (f < nfu()) {
         us = S[O_Us + f];
         let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
         op = open_u(i, j);
+        vb = body_vu(f);
         if (fr_unknown(f)) { dp = ptot(cidx(i, j)) - ptot(cidx(i - 1u, j)); }
         let solid_side = (i > 0u && fr_blocked(cidx(i - 1u, j))) || (i < P.nx && fr_blocked(cidx(i, j)));
         fixed = (i == 0u && P.bc_l == 0u) || (i == P.nx && P.bc_r == 0u) || (i > 0u && i < P.nx && !fr_unknown(f)) || solid_side;
@@ -353,11 +354,13 @@ fn k_fr_uf(@builtin(global_invocation_id) g: vec3<u32>) {
         us = S[O_Vs + fv];
         let i = fv % P.nx; let j = fv / P.nx;
         op = open_v(i, j);
+        vb = body_vv(fv);
         if (fr_unknown(f)) { dp = ptot(cidx(i, j)) - ptot(cidx(i, j - 1u)); }
         let solid_side = (j > 0u && fr_blocked(cidx(i, j - 1u))) || (j < P.ny && fr_blocked(cidx(i, j)));
         fixed = (j == 0u && P.bc_b == 0u) || (j == P.ny && P.bc_t == 0u) || (j > 0u && j < P.ny && !fr_unknown(f)) || solid_side;
     }
-    let w = select(us, op * (us - D[D_DT] / fr_rho(f) * dp / P.dx), fr_unknown(f));
+    // (corps en mouvement : + A (1 − A) V, `body_blend`)
+    let w = select(us, body_blend(op, us - D[D_DT] / fr_rho(f) * dp / P.dx, vb), fr_unknown(f));
     S[O_fr_uf + f] = select(w, 0.0, fixed);
 }
 // r = F(u_f), z = r / diag, p = z, x = 0 ; sommes partielles r·z (quantité 0) et r·r (quantité 1)

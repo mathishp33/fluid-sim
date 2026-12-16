@@ -69,8 +69,13 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ### GPU (f32)
 - **Fermeture connue à ~1e-7 près** (masses en f32) : vapeur bruitée de ~1 % dans une cellule presque pleine de liquide.
-- **Corps rigides qui bougent** : pas encore sur le GPU (une scène qui en a un se calcule sur le CPU). Les corps fixes y sont
-  (2026-12-16) ; leur force relue est celle de la fin du pas, à un ordre dt de celle du CPU (SOLID.md § 8).
+- **Corps libres** (et mécanismes libres) : pas encore sur le GPU (une scène qui en a un se calcule sur le CPU). Les corps fixes et
+  à mouvement imposé y sont (2026-12-16) ; leur force relue est celle de la fin du pas, à un ordre dt de celle du CPU
+  (SOLID.md § 8).
+- **Corps en mouvement sur le GPU : une synchronisation par pas.** Au milieu de chaque pas, le CPU relit tout l'état, déplace les
+  corps et renvoie ce qu'ils ont changé (~3.7 ms en 120 × 80), pendant que le GPU attend : le GPU n'est que 4 % plus rapide que
+  le CPU en 120 × 80 (10 % en 240 × 160), et plus lent sur une petite grille. Une bande de mailles autour des corps est à faire
+  (SOLID.md § 8).
 - **Garde-fous numériques** (planchers, écrêtages, chimie tronquée, pas refaits par cause) : comptés sur le CPU seulement ; le
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 

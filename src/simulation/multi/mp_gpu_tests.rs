@@ -232,8 +232,10 @@ pub(crate) fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
     c.phase_change = s.phase_change;
     c.surface_tension = s.surface_tension;
     c.viscous = s.viscous;
-    // corps rigides (fractions, propriétaires et contours recalculés depuis leur position)
+    // corps rigides (fractions, propriétaires et contours recalculés depuis leur position), mécanismes, ressorts de contact
     c.bodies = s.bodies.clone();
+    c.mechanisms = s.mechanisms.clone();
+    c.contact_springs = s.contact_springs.clone();
     if !c.bodies.is_empty() {
         c.update_body_fractions();
     }
@@ -2237,13 +2239,143 @@ fn fixed_bodies_scene() -> MultiphaseSim {
     )
 }
 
+/// Rupture de barrage traversée par des corps à mouvement imposé : une palette qui tourne sur son pivot dans la colonne d'eau, un
+/// disque tiré dans l'air vers l'eau, un bloc qui oscille au pied du mur de droite — mailles couvertes en partie, faces à demi
+/// ouvertes, fluide porté, place balayée.
+fn moving_bodies_scene() -> MultiphaseSim {
+    body_scene(
+        "départ scénario \"Rupture de barrage\" grille 60 x 40 maille 1 cm
+         corps rect (0.03, 0.09) (0.11, 0.11) \"acier\" pivot (0.07, 0.1) rotation 60 tr/min
+         corps disque (0.3, 0.06) rayon 2 cm \"acier\" vitesse (-0.2, 0) m/s
+         corps rect (0.5, 0) (0.53, 0.06) \"acier\" oscillation (0.1, 0) m/s période 0.5 s
+",
+    )
+}
+
 #[test]
-fn gpu_accepts_fixed_bodies_but_not_moving_ones() {
+fn gpu_accepts_fixed_and_imposed_bodies_but_not_free_ones() {
     use super::gpu_multiphase::gpu_unsupported_reason;
     assert_eq!(gpu_unsupported_reason(&fixed_bodies_scene()), None);
+    assert_eq!(gpu_unsupported_reason(&moving_bodies_scene()), None);
     let free = body_scene("départ scénario \"cuve vide\" grille 20 x 20 maille 1 cm\ncorps disque (0.1, 0.1) rayon 2 cm \"acier\" libre\n");
     let why = gpu_unsupported_reason(&free);
-    assert!(why.as_deref().is_some_and(|w| w.contains("en mouvement")), "{why:?}");
+    assert!(why.as_deref().is_some_and(|w| w.contains("libre")), "{why:?}");
+    let mut pc = moving_bodies_scene();
+    pc.predictor_corrector = true;
+    assert!(gpu_unsupported_reason(&pc).is_some(), "prédicteur-correcteur et corps en mouvement acceptés");
+}
+
+#[test]
+fn gpu_matches_cpu_one_step_around_moving_bodies() {
+    // (chaque pas repart de l'état du CPU : corps, place, fluide ; le CPU les déplace au milieu du pas GPU comme dans son propre pas)
+    one_step_agreement("corps en mouvement", moving_bodies_scene(), 20, 3, 2e-5, 0.02);
+}
+
+#[test]
+fn gpu_breaks_a_dam_around_moving_bodies_like_the_cpu() {
+    let Some((cpu, gs, _)) = compare("barrage autour de corps en mouvement", &moving_bodies_scene, 0.3) else { return };
+    let (a, b) = (metrics(&cpu), metrics(&gs));
+    let w = liquid_with_most_mass(&cpu);
+    for k in 0..a.mass.len() {
+        assert!(rel(a.mass[k], b.mass[k]) < 1e-3, "masse phase {k} : {} vs {}", a.mass[k], b.mass[k]);
+    }
+    eprintln!(" centre de masse de l'eau à {:.2e} m du CPU ; énergie cinétique à {:.2e}", com_dist(&a, &b, w), rel(a.kinetic, b.kinetic));
+    assert!(com_dist(&a, &b, w) < 2e-3, "centre de masse de l'eau : CPU {:?} GPU {:?}", a.com[w], b.com[w]);
+    assert!(rel(a.kinetic, b.kinetic) < 0.05, "énergie cinétique {} vs {}", a.kinetic, b.kinetic);
+    let worst = (0..gs.nx * gs.ny)
+        .filter(|&c| !gs.is_solid(c) && gs.body_trace(c))
+        .map(|c| gs.cell_volume(c, gs.p[c]) - gs.body_volume(c))
+        .fold(0.0f64, f64::max);
+    eprintln!(" fluide des mailles couvertes : au plus {worst:.2e} de maille");
+    assert!(worst < 1e-3, "fluide entré dans un corps : {worst}");
+}
+
+/// Piston poussé à 5 cm/s dans un tube d'air fermé à droite (miroir de `a_piston_compresses_the_air_like_an_adiabat`) : le gaz
+/// comprimé suit l'adiabatique sur le GPU comme sur le CPU — pression et température, sans fuite autour du piston.
+#[test]
+fn gpu_compresses_air_with_a_piston_like_the_cpu() {
+    let mk = || {
+        body_scene(
+            "départ scénario \"cuve vide\" grille 40 x 10 maille 1 cm
+             gravité (0, 0)
+             bord haut mur
+             bord gauche ouvert
+             corps rect (0.02, 0) (0.06, 0.1) \"acier\" vitesse (0.05, 0) m/s
+",
+        )
+    };
+    let s0 = mk();
+    let air = s0.ambient_phase;
+    let right = |s: &MultiphaseSim, i0: usize| -> Vec<usize> { (0..s.ny).flat_map(|j| (i0..s.nx).map(move |i| j * s.nx + i)).collect() };
+    let gas_mass = |s: &MultiphaseSim, i0: usize| right(s, i0).iter().map(|&c| s.mass[air][c]).sum::<f64>();
+    let (m0, p0, t0) = (gas_mass(&s0, 6), s0.p[s0.idx(30, 5)], s0.temp[s0.idx(30, 5)]);
+    let Some((cpu, gs, _)) = compare("piston dans un tube d'air", &mk, 2.0) else { return };
+    let gamma = |s: &MultiphaseSim| -> (f64, f64, f64) {
+        let cs = right(s, 18);
+        let n = cs.len() as f64;
+        let p = cs.iter().map(|&c| s.p[c]).sum::<f64>() / n;
+        let t = cs.iter().map(|&c| s.temp[c]).sum::<f64>() / n;
+        // (longueur du gaz : du bord droit du piston au fond du tube)
+        let r = (0.34 / (0.4 - (s.bodies[0].pos[0] + 0.02))).ln();
+        ((p / p0).ln() / r, 1.0 + (t / t0).ln() / r, gas_mass(s, 16) / m0 - 1.0)
+    };
+    let (gpc, gtc, dmc) = gamma(&cpu);
+    let (gpg, gtg, dmg) = gamma(&gs);
+    eprintln!(" γ par la pression : CPU {gpc:.4} GPU {gpg:.4} ; par la température : CPU {gtc:.4} GPU {gtg:.4} ; masse du gaz : {dmc:.1e} / {dmg:.1e}");
+    assert!((gpg - 1.4).abs() < 0.02 && (gtg - 1.4).abs() < 0.02, "GPU : pas l'adiabatique ({gpg} / {gtg})");
+    assert!((gpg - gpc).abs() < 3e-3 && (gtg - gtc).abs() < 3e-3, "γ : CPU {gpc} / {gtc}, GPU {gpg} / {gtg}");
+    assert!(dmg.abs() < 1e-3, "fuite autour du piston (GPU) : {dmg}");
+}
+
+/// Disque tiré à 10 cm/s dans de l'eau au repos (miroir de `a_disc_towed_through_still_water_pushes_it_aside_without_pressure_jumps`) :
+/// même écoulement autour de lui sur le GPU, l'eau reste hors du disque, même force de l'eau sur le disque.
+#[test]
+fn gpu_tows_a_disc_through_still_water_like_the_cpu() {
+    let mk = || {
+        body_scene(
+            "départ scénario \"cuve vide\" grille 50 x 30 maille 1 cm
+             remplir rect (0, 0) (0.5, 0.25) avec \"eau\" à 20 °C
+             corps disque (0.1, 0.12) rayon 3 cm \"acier\" vitesse (0.1, 0) m/s
+",
+        )
+    };
+    let s0 = mk();
+    let eau = s0.reg.phases.iter().position(|p| p.name == "eau").unwrap();
+    let Some((cpu, gs, _)) = compare("disque tiré dans l'eau", &mk, 1.0) else { return };
+    let (a, b) = (metrics(&cpu), metrics(&gs));
+    let dm = gs.total_mass(eau) / s0.total_mass(eau) - 1.0;
+    let inside = (0..gs.nx * gs.ny).filter(|&c| gs.body_frac[c] >= 1.0 - super::mp_bodies::FLUID_TRACE).map(|c| gs.mass[eau][c]).fold(0.0, f64::max);
+    let (fc, fg) = (cpu.body_force[0], gs.body_force[0]);
+    eprintln!(
+        " disque en x = {:.4} (CPU {:.4}) ; masse d'eau à {dm:.1e} ; eau dans le disque ≤ {inside:.2e} ; énergie cinétique CPU {:.4e} GPU {:.4e} ; force CPU {fc:?} GPU {fg:?}",
+        gs.bodies[0].pos[0], cpu.bodies[0].pos[0], a.kinetic, b.kinetic
+    );
+    assert!(dm.abs() < 1e-5, "masse d'eau (GPU) {dm}");
+    assert!(inside < 5e-2, "eau restée dans le disque : {inside}");
+    assert!(rel(a.kinetic, b.kinetic) < 0.05, "énergie cinétique {} vs {}", a.kinetic, b.kinetic);
+    assert!((fg[0] - fc[0]).abs() < 0.1 * fc[0].abs().max(0.01 * fc[1].abs()), "traînée : CPU {} GPU {}", fc[0], fg[0]);
+}
+
+/// Palette qui tourne sur son pivot dans l'eau (miroir de `a_paddle_spinning_on_its_pivot_stirs_the_water`) : l'eau est brassée de
+/// même sur le GPU.
+#[test]
+fn gpu_stirs_water_with_a_paddle_on_its_pivot_like_the_cpu() {
+    let mk = || {
+        body_scene(
+            "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm
+             remplir rect (0, 0) (0.4, 0.35) avec \"eau\" à 20 °C
+             corps rect (0.12, 0.19) (0.28, 0.21) \"acier\" pivot (0.2, 0.2) rotation 90
+",
+        )
+    };
+    let s0 = mk();
+    let eau = s0.reg.phases.iter().position(|p| p.name == "eau").unwrap();
+    let Some((cpu, gs, _)) = compare("palette sur pivot", &mk, 1.0) else { return };
+    let (a, b) = (metrics(&cpu), metrics(&gs));
+    let dm = gs.total_mass(eau) / s0.total_mass(eau) - 1.0;
+    eprintln!(" angle CPU {:.4} GPU {:.4} ; masse d'eau à {dm:.1e} ; énergie cinétique CPU {:.4e} GPU {:.4e}", cpu.bodies[0].angle, gs.bodies[0].angle, a.kinetic, b.kinetic);
+    assert!(dm.abs() < 1e-5, "masse d'eau (GPU) {dm}");
+    assert!(rel(a.kinetic, b.kinetic) < 0.05, "énergie cinétique {} vs {}", a.kinetic, b.kinetic);
 }
 
 #[test]

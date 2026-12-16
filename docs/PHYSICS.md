@@ -365,8 +365,13 @@ Détails : SOLID.md § 6.
 - **Mécanismes** (`mp_mechanism.rs`) : des corps menés, dont la pose découle de l'angle d'un arbre, et une équation de Lagrange à
   un degré de liberté.
 - **Sur le GPU, les corps fixes** : la place du fluide de chaque maille y est un tableau statique, codé pour garder la précision
-  f32 dans les mailles presque couvertes, et la température d'un corps tient en deux f32. Les corps qui bougent restent sur le
-  CPU (SOLID.md § 8).
+  f32 dans les mailles presque couvertes, et la température d'un corps tient en deux f32.
+- **Sur le GPU, les corps à mouvement imposé** : découpage hybride. Le CPU garde la géométrie, la mécanique et le fluide porté
+  des corps, le GPU le fluide. À chaque pas, le GPU s'arrête après le transport ; le CPU relit l'état, déplace les corps
+  (`move_bodies`) et renvoie la place du fluide, la vitesse des corps aux faces et les mailles qu'ils ont touchées ; puis le GPU
+  finit le pas. La géométrie exacte (découpage des polygones, aires balayées) n'existe ainsi qu'une fois : ce qu'elle change au
+  fluide passe au GPU par deux grandeurs par face, la vitesse du corps et l'ouverture. Les corps libres restent sur le CPU
+  (SOLID.md § 8).
 - **Pourquoi.** C'est ce qui change le moins le solveur, sans maillage mobile ni intégrale de surface à part, et c'est stable
   quelle que soit la densité du corps.
 - **Solides lisses** (`mp_ib.rs`) : une méthode à part, une frontière immergée par forçage direct, pour des parois fixes qui
@@ -399,7 +404,7 @@ Détails : SOLID.md § 6.
   - Environ 256 octets sont relus par pas.
   - L'image est rendue sur place.
   - L'état complet n'est relu que sur demande : statistiques, outils, sauvegarde.
-- **Ce que le GPU ne fait pas** (corps rigides qui bougent, solides lisses, plus de phases qu'il n'en gère) : la scène se calcule
+- **Ce que le GPU ne fait pas** (corps rigides libres, solides lisses, plus de phases qu'il n'en gère) : la scène se calcule
   sur le CPU, et la fenêtre dit pourquoi (`gpu_unsupported_reason`).
 - **Pourquoi.** Une seule physique, deux exécutions. Les essais d'accord CPU / GPU (`mp_gpu_tests.rs`) valident l'une par l'autre,
   et le GPU va jusqu'à vingt fois plus vite sur les grandes grilles (MESURES.md § 7).

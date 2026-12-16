@@ -187,6 +187,12 @@ Corps fixes sur le GPU (2026-12-16) : `experiences/obstacles.exp` (rupture de ba
 88.9 s sur 8 fils CPU (4195 pas, 21 ms/pas), 58.5 s sur la Radeon intégrée (4236 pas, 14 ms/pas) ; mêmes relevés à quelques %
 près (eau au-delà du muret au bout de 2 s : 11.26 et 11.39 kg/m).
 
+Corps à mouvement imposé sur le GPU (2026-12-16) : la même scène, le disque oscillant (0.1 m/s, période 1 s), 99.9 s sur 8 fils
+CPU (4235 pas, 24 ms/pas), 95.9 s sur la Radeon intégrée (4403 pas, 22 ms/pas) ; eau au-delà du muret au bout de 2 s : 11.05 et
+11.08 kg/m. La synchronisation du milieu de chaque pas (~3.7 ms de CPU, GPU à l'arrêt ; SOLID.md § 8) mange presque tout le
+gain. En 240 × 160 (0.25 s) : 63.1 s sur le CPU (934 pas, 68 ms/pas), 56.9 s sur le GPU (931 pas, 61 ms/pas), eau au-delà du
+muret 1.1536 et 1.1538 kg/m. En 60 × 50 (`agitateur.exp`, 120 tr/min) : 6.7 s sur le CPU, 8.9 s sur le GPU.
+
 ## À mesurer
 
 - Rebond d'une sphère dans un liquide selon le nombre de Stokes (Gondret et al. 2002).

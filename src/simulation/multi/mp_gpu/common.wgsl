@@ -28,6 +28,7 @@ struct Params {
     ns_l: u32, ns_r: u32, ns_b: u32, ns_t: u32,   // paroi adhérente (non-glissement) de chaque côté (1), sinon glissement libre (0)
     uw_l: f32, uw_r: f32, uw_b: f32, uw_t: f32,   // sa vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut)
     pblo_l: f32, pblo_r: f32, pblo_b: f32, pblo_t: f32,   // reste de la pression des bords ouverts : p − pb_* (pb_rel)
+    body_speed: f32, bres0: f32, bres1: f32, bres2: f32,   // corps en mouvement : vitesse maximale de leur surface (pas de temps) ; réserve
 };
 // drapeaux (Params.flags)
 const F_ST: u32 = 1u;        // tension de surface
@@ -48,7 +49,8 @@ const F_PERC: u32 = 16384u;  // percolation : lits de grains perméables (deux p
 const F_FUS: u32 = 32768u;   // gel / fusion actifs (paires de fusion, changement de phase coché)
 const F_IGRAV: u32 = 65536u; // pesanteur aux interfaces liquide–gaz (pesanteur non nulle et au moins un liquide ; AUDIT.md N3)
 const F_KH: u32 = 131072u;   // énergie cinétique du schéma rendue à l'énergie interne (mp_kinetic.rs)
-const F_BODY: u32 = 262144u; // corps rigides fixes (mp_bodies.rs) : place du fluide O_room, échange de chaleur T_BH
+const F_BODY: u32 = 262144u; // corps rigides (mp_bodies.rs) : place du fluide O_room, échange de chaleur T_BH
+const F_MOVING: u32 = 524288u; // corps en mouvement imposé : leur vitesse aux faces O_bvu / O_bvv (SOLID.md § 8, découpage hybride)
 
 // paramètres par lancement (décalage dynamique, groupe 1)
 struct Disp { a: u32, b: u32, c: u32, d: u32 };
@@ -187,6 +189,13 @@ fn open_v(i: u32, j: u32) -> f32 {
     if (j >= P.ny) { return opening1(cidx(i, P.ny - 1u)); }
     return opening(cidx(i, j - 1u), cidx(i, j));
 }
+// ----- corps en MOUVEMENT (drapeau F_MOVING ; miroir de mp_bodies.rs, SOLID.md § 8). Le CPU les déplace au milieu du pas et envoie
+// leur vitesse normale V à chaque face (O_bvu, O_bvv : `body_vel_u`, `body_vel_v`, 0 hors des corps) avec la nouvelle place O_room
+fn body_vu(f: u32) -> f32 { if (!has(F_MOVING)) { return 0.0; } return S[O_bvu + f]; }
+fn body_vv(f: u32) -> f32 { if (!has(F_MOVING)) { return 0.0; } return S[O_bvv + f]; }
+// vitesse de face que donne la projection à la face d'ouverture a, x la vitesse du fluide : a x ; corps en mouvement : + a (1 − a) V,
+// le fluide d'une face en partie couverte prend la vitesse du mélange (miroir de face_velocities)
+fn body_blend(a: f32, x: f32, vb: f32) -> f32 { if (!has(F_MOVING)) { return a * x; } return a * x + a * (1.0 - a) * vb; }
 fn alpha(k: u32, c: u32) -> f32 { return S[O_alpha + k * ncell() + c]; }
 
 // ----- tables des phases (T_PH + k * PH_STRIDE) -----
