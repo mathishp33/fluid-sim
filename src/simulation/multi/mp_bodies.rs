@@ -2753,6 +2753,37 @@ impl super::multiphase::MultiphaseSim {
         self.bodies.iter().map(|b| b.vel[0].hypot(b.vel[1]) + b.omega.abs() * b.shape.radius()).fold(0.0, f64::max)
     }
 
+    /// Force du fluide sur des corps FIXES évaluée sur l'état courant, comme la projection la donne à sa fin : −Σ J_m p_m (pression
+    /// totale p + σ'), écart hydrostatique et frottement (`BodyCoupling::force`), la pression des mailles cachées dans un autre corps
+    /// d'abord mise à jour (`refresh_hidden_pressure`). Pour le calcul GPU, dont la projection ne la donne pas : appelée à chaque
+    /// relecture. Masses volumiques et vitesses de la fin du pas plutôt que du milieu de la projection : l'écart au CPU est d'un ordre
+    /// dt. Rien pour des corps qui bougent (le GPU ne les calcule pas).
+    pub(crate) fn refresh_fixed_body_forces(&mut self, dt: f64) {
+        let n = self.nx * self.ny;
+        if self.bodies.is_empty() || self.has_moving_bodies() || self.p.len() != n {
+            return;
+        }
+        if self.body_owner.len() != n {
+            self.update_body_fractions();
+        }
+        if self.bodies.len() > 1 {
+            self.refresh_hidden_pressure();
+        }
+        let pt: Vec<f64> = if self.sigma.len() == n { self.p.iter().zip(&self.sigma).map(|(a, b)| a + b).collect() } else { self.p.clone() };
+        let nb = self.bodies.len();
+        let (mut forces, mut visc) = (vec![[0.0; 3]; nb], vec![[0.0; 3]; nb]);
+        for c in &self.body_couplings(dt) {
+            let b = &self.bodies[c.body];
+            let v = [b.vel[0], b.vel[1], b.omega];
+            forces[c.body] = c.force(&pt, v);
+            visc[c.body] = std::array::from_fn(|r| c.fu[r] - (0..3).map(|q| c.d[r][q] * v[q]).sum::<f64>());
+        }
+        self.body_force = forces;
+        self.body_force_visc = visc;
+        self.body_contact = vec![[0.0; 3]; nb];
+        self.body_applied = vec![[0.0; 3]; nb];
+    }
+
     /// Couplage de chaque corps avec la projection de ce pas (SOLID.md § 6.2, étape 3) ; `us`, `vs` : vitesses prédites, avant la
     /// pression.
     /// * Pression : chaque morceau du bord du corps compte pour la maille du côté du fluide (`push_target`) : force −Σ_m p_m J_m, plus

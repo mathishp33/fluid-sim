@@ -117,6 +117,7 @@ const F_PERC: u32 = 16384;
 const F_FUS: u32 = 32768;
 const F_IGRAV: u32 = 65536;
 const F_KH: u32 = 131072;
+const F_BODY: u32 = 262144;
 
 const PH_STRIDE: usize = 36;
 const SOL_STRIDE: usize = 8;
@@ -169,8 +170,11 @@ pub fn gpu_unsupported_reason(sim: &MultiphaseSim) -> Option<String> {
     if dests.len() > TP_CAP {
         return Some(format!("plus de {TP_CAP} destinations de téléporteurs"));
     }
-    if sim.has_bodies() {
-        return Some(format!("{} corps rigide(s) : les solides mobiles se calculent sur le CPU pour l'instant (docs/SOLID.md)", sim.bodies.len()));
+    // corps rigides : les corps FIXES se calculent sur le GPU (place du fluide, ouverture des faces, échange de chaleur ; force du
+    // fluide évaluée à la relecture), pas encore ceux qui bougent
+    if sim.has_moving_bodies() {
+        let k = sim.bodies.iter().filter(|b| b.is_moving()).count();
+        return Some(format!("{k} corps rigide(s) en mouvement : les solides mobiles se calculent sur le CPU pour l'instant (docs/SOLID.md)"));
     }
     if !sim.smooth_solids.is_empty() {
         return Some(format!("{} solide(s) lisse(s) : leurs bords coupés se calculent sur le CPU pour l'instant", sim.smooth_solids.len()));
@@ -257,6 +261,8 @@ pub struct MultiphaseGpu {
     d_read: wgpu::Buffer,
     s_read: wgpu::Buffer,
     r_read: wgpu::Buffer,
+    /// température des corps relue pour l'image (`render`)
+    b_read: wgpu::Buffer,
     bg0: wgpu::BindGroup,
     bg1: wgpu::BindGroup,
     pl: wgpu::PipelineLayout,
@@ -314,6 +320,10 @@ pub struct MultiphaseGpu {
     /// GPU à la fin de chaque pas accepté (k_pref_final, D_PREF) et relue après chaque pas ou série
     p_ref: f64,
     pub last: GpuStepInfo,
+    /// corps rigides fixes prévus à la création (température, tables de l'échange de chaleur T_BH) et plus grand nombre d'entrées d'un
+    /// corps (BH_EMAX) : un envoi qui en demande plus reconstruit le solveur (`bodies_fit`)
+    nb_cap: usize,
+    bh_emax: usize,
 }
 
 fn wg(count: usize) -> u32 {
@@ -334,6 +344,9 @@ impl MultiphaseGpu {
         let groups = sim.reg.miscible_groups();
         let ng = groups.len();
         let npc = sim.reg.changes.len();
+        // corps rigides fixes : tables de l'échange de chaleur (k_body_heat), à leur taille de la création (`bodies_fit`)
+        let nb = sim.bodies.len();
+        let (bh, bh_emax) = body_heat_tables(sim, nb);
         let nre = sim.reg.reactions.len();
         let nfus = sim.reg.fusions.len();
         let npmax = np.max(1);
@@ -369,6 +382,8 @@ impl MultiphaseGpu {
         for name in ["acc_on", "acc_x", "acc_y", "sp_r", "sp_x", "sp_y", "ss_on", "ss_x", "ss_y", "th_kind", "th_val", "heat_t", "ovl"] {
             sl.add(name, n);
         }
+        // corps rigides fixes : place laissée au fluide (voir common.wgsl)
+        sl.add("room", n);
         // faces suivies par les mesures de débit (`watch_faces`) : emplacement + 1, 0 pour aucune
         sl.add("fw_u", nfu);
         sl.add("fw_v", nfv);
@@ -399,6 +414,9 @@ impl MultiphaseGpu {
         sl.add("tpmix", TP_CAP * (np + 2));
         // surfusion : avancée du front de dendrites par paire de fusion (miroir de `fusion_front`)
         sl.add("fu_phi", nfus.max(1) * n);
+        // température de chaque corps (échange de chaleur, k_body_heat), en deux f32 : T = haut [k] + bas [nb + k]. En un seul f32
+        // (pas de 3e-5 K vers 330 K), un corps qui perd 2e-3 K par pas en perdait 1 à 3 % sur un arrondi qui se répète d'un pas à l'autre
+        sl.add("btemp", 2 * nb);
         let acc_start = sl.total;
         sl.add("bflux", np * n);
         sl.add("acc_ein", n);
@@ -427,6 +445,9 @@ impl MultiphaseGpu {
         for name in ["w1", "w2", "w3", "w4"] {
             sl.add(name, n);
         }
+        // échange de chaleur des corps : température de chaque nœud (maille, groupe) après les corps précédents, mailles touchées
+        sl.add("bh_tn", if nb > 0 { ng.max(1) * n } else { 1 });
+        sl.add("bh_mark", if nb > 0 { n } else { 1 });
         sl.add("w5", (nx + 1) * (ny + 1));
         // dissipation visqueuse (AUDIT.md D4) : part de chaque nœud, chaleur Φ de chaque maille pendant le pas
         sl.add("w6", (nx + 1) * (ny + 1));
@@ -519,6 +540,7 @@ impl MultiphaseGpu {
         tl.add("KC", nrev.max(1) * KC_N);
         tl.add("TP", n.max(1) * 2); // paires (source, groupe) : toutes les sources possibles
         tl.add("FU", nfus.max(1) * FU_STRIDE);
+        tl.add("BH", bh.len());
 
         // ---------------------------------------------------------------- source WGSL
         let mut header = String::from("// ---- constantes générées par gpu_multiphase.rs ----\n");
@@ -529,6 +551,7 @@ impl MultiphaseGpu {
             header += &format!("const T_{name}: u32 = {off}u;\n");
         }
         header += &format!("const PERS_START: u32 = {pers_start}u;\nconst PERS_LEN: u32 = {}u;\n", pers_end - pers_start);
+        header += &format!("const BH_NB: u32 = {nb}u;\nconst BH_EMAX: u32 = {bh_emax}u;\n");
         header += &format!(
             "const NPMAX: u32 = {npmax}u;\nconst NREMAX: u32 = {}u;\nconst NWG: u32 = {nwg}u;\nconst PH_STRIDE: u32 = {PH_STRIDE}u;\nconst SOL_STRIDE: u32 = {SOL_STRIDE}u;\n\
              const PC_STRIDE: u32 = {PC_STRIDE}u;\nconst GRP_STRIDE: u32 = {}u;\nconst LEV_STRIDE: u32 = {LEV_STRIDE}u;\nconst RX_STRIDE: u32 = {RX_STRIDE}u;\n\
@@ -612,6 +635,7 @@ impl MultiphaseGpu {
         let d_read = mk("D readback", (D_LEN * 4) as u64, rd);
         let s_read = mk("S readback", (pers_len * 4) as u64, rd);
         let r_read = mk("R readback", (n * 4) as u64, rd);
+        let b_read = mk("bodies readback", (nb * 4) as u64, rd);
         queue.write_buffer(&slot_buf, 0, bytemuck::cast_slice(&slots));
 
         let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
@@ -683,6 +707,7 @@ impl MultiphaseGpu {
             d_read,
             s_read,
             r_read,
+            b_read,
             bg0,
             bg1,
             pl,
@@ -727,6 +752,8 @@ impl MultiphaseGpu {
             relax_scale: 1.0,
             p_ref: P0,
             last: GpuStepInfo::default(),
+            nb_cap: nb,
+            bh_emax,
         };
         let _ = (&g.r_buf, &g.slot_buf, g.ng, g.nwg);
         g.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -762,6 +789,16 @@ impl MultiphaseGpu {
     pub fn upload(&mut self, sim: &MultiphaseSim) {
         let _io = gpu_io();
         trace("upload");
+        // corps ajoutés depuis la création (tables plus grandes que la place prévue) : solveur reconstruit (il fait l'envoi)
+        if !self.bodies_fit(sim) {
+            match Self::try_new(sim) {
+                Ok(g) => {
+                    *self = g;
+                    return;
+                }
+                Err(e) => trace(&format!("reconstruction pour les corps impossible : {e}")),
+            }
+        }
         // (avant toute valeur relative : évents, pressions, bords ouverts de `params`)
         self.p_ref = reference_pressure(sim);
         let p_ref = self.p_ref;
@@ -1001,6 +1038,13 @@ impl MultiphaseGpu {
         self.ntd = dests.len();
         self.slots_of_dest = dests.clone();
         self.has_extras = sim.has_extras();
+        // échange de chaleur des corps fixes (k_body_heat) : tables, tronquées à la place prévue (voir plus haut)
+        {
+            let (bh, _) = body_heat_tables(sim, self.nb_cap);
+            let o_bh = self.tl.o("BH");
+            let m = bh.len().min(self.tl.len("BH"));
+            t[o_bh..o_bh + m].copy_from_slice(&bh[..m]);
+        }
         self.queue.write_buffer(&self.t_buf, 0, bytemuck::cast_slice(&t));
 
         // ---------------- statique + persistant
@@ -1014,6 +1058,27 @@ impl MultiphaseGpu {
         let (o_sson, o_ssx, o_ssy) = (o("ss_on"), o("ss_x"), o("ss_y"));
         self.has_accel = false;
         self.has_thermal = false;
+        // corps rigides fixes : place laissée au fluide (voir common.wgsl) ; température de chaque corps (partie persistante)
+        {
+            // (fractions à jour quand les propriétaires des mailles le sont, comme sur le CPU : sinon recalculées depuis les corps)
+            let frac: Vec<f64> = if !sim.has_bodies() {
+                vec![]
+            } else if sim.body_frac.len() == n && sim.body_owner.len() == n {
+                sim.body_frac.clone()
+            } else {
+                super::mp_bodies::body_fractions_shared(&sim.bodies, nx, ny, sim.dx).0
+            };
+            let o_room = o("room");
+            for c in 0..n {
+                s[o_room + c] = frac.get(c).map_or(1.0, |&f| body_room_f32(f));
+            }
+            let o_bt = o("btemp");
+            for (k, b) in sim.bodies.iter().enumerate().take(self.nb_cap) {
+                let hi = b.temp as f32;
+                s[o_bt + k] = hi;
+                s[o_bt + self.nb_cap + k] = (b.temp - hi as f64) as f32;
+            }
+        }
         let mut ovl = vec![0u32; n];
         for c in 0..n {
             s[o_solid + c] = sim.solid[c] as f32;
@@ -1394,7 +1459,28 @@ impl MultiphaseGpu {
         sim.radiated = self.base.radiated;
         sim.chem_heat = self.base.chem_heat;
         sim.reacted.clone_from(&self.base.reacted);
+        // corps rigides fixes : température (échange de chaleur), force du fluide évaluée sur l'état relu
+        if !sim.bodies.is_empty() {
+            let o_bt = o("btemp");
+            for (k, b) in sim.bodies.iter_mut().enumerate().take(self.nb_cap) {
+                b.temp = data[o_bt + k] as f64 + data[o_bt + self.nb_cap + k] as f64;
+            }
+            let dt = sim.last_dt;
+            sim.refresh_fixed_body_forces(dt);
+        }
         self.host_stale = false;
+    }
+
+    /// Les corps de `sim` tiennent-ils dans la place prévue à la création (nombre, tables de l'échange de chaleur) ?
+    fn bodies_fit(&self, sim: &MultiphaseSim) -> bool {
+        if sim.bodies.is_empty() {
+            return true;
+        }
+        if sim.bodies.len() > self.nb_cap {
+            return false;
+        }
+        let (bh, emax) = body_heat_tables(sim, self.nb_cap);
+        bh.len() <= self.tl.len("BH") && emax <= self.bh_emax
     }
 
     // ================================================================ paramètres
@@ -1455,6 +1541,9 @@ impl MultiphaseGpu {
         }
         if sim.kinetic_heat {
             flags |= F_KH;
+        }
+        if sim.has_bodies() {
+            flags |= F_BODY;
         }
         if sim.has_friction() {
             flags |= F_FRIC;
@@ -1706,6 +1795,10 @@ impl MultiphaseGpu {
         if kh {
             v.push(face("k_kh_ua"));
         }
+        // corps fixes : glissement des faces coupées au moins à moitié ouvertes (miroir de cut_face_slip, après u_adv)
+        if sim.has_bodies() {
+            v.push(face("k_cut_slip"));
+        }
         // percolation : transport du fluide par les flux de Darcy de la dernière projection (miroir de percolate)
         let perc = percolation_possible(sim);
         if perc {
@@ -1792,6 +1885,10 @@ impl MultiphaseGpu {
         }
         if !chem && self.nre > 0 {
             v.push(cell("k_heat_zero"));
+        }
+        // corps rigides fixes : chaleur échangée avec le fluide qui les borde (miroir de exchange_body_heat, après la chimie)
+        if sim.conduction && self.nb_cap > 0 && sim.has_bodies() {
+            v.push(one("k_body_heat"));
         }
         if sim.radiation && self.has_radiators {
             v.push(cell("k_radiate"));
@@ -2335,6 +2432,11 @@ impl MultiphaseGpu {
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("render") });
         self.encode(&mut enc, &ops);
         enc.copy_buffer_to_buffer(&self.r_buf, 0, &self.r_read, 0, (n * 4) as u64);
+        // corps fixes : leur température, pour les peindre sur l'image (paint_bodies)
+        let nbt = sim.bodies.len().min(self.nb_cap);
+        if nbt > 0 {
+            enc.copy_buffer_to_buffer(&self.s_buf, (self.sl.o("btemp") * 4) as u64, &self.b_read, 0, (nbt * 4) as u64);
+        }
         self.queue.submit(Some(enc.finish()));
         let slice = self.r_read.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2349,6 +2451,10 @@ impl MultiphaseGpu {
             drop(data);
         }
         self.r_read.unmap();
+        if !sim.bodies.is_empty() {
+            let temps: Vec<f64> = if nbt > 0 { read_buffer(&self.device, &self.b_read)[..nbt].iter().map(|&t| t as f64).collect() } else { vec![] };
+            super::mp_view::paint_bodies(sim, o, out, Some(&temps));
+        }
         trace("render terminé");
     }
 }
@@ -2538,6 +2644,41 @@ fn trace(what: &str) {
 fn sync_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("MP_GPU_SYNC").is_ok())
+}
+
+/// Place du fluide d'une maille envoyée au GPU (O_room, voir common.wgsl) depuis la fraction de corps α : 1 sans corps, 1 − α (< 1 dès
+/// qu'un corps entre, même pour un α sous l'arrondi f32), −(1 − α) ≤ 0 pour une maille entièrement couverte (`body_trace`).
+fn body_room_f32(frac: f64) -> f32 {
+    if frac >= 1.0 - super::mp_bodies::FLUID_TRACE {
+        -((1.0 - frac).max(0.0) as f32)
+    } else if frac > 0.0 {
+        ((1.0 - frac) as f32).min(f32::from_bits(1.0f32.to_bits() - 1))
+    } else {
+        1.0
+    }
+}
+
+/// Tables de l'échange de chaleur des corps (T_BH, k_body_heat), pour `cap` corps au moins : par corps [début des entrées depuis T_BH,
+/// nombre, conductivité, capacité M c_p], puis les entrées (maille, longueur du bord dans la maille, `body_outline_cells`) ; et le plus
+/// grand nombre d'entrées d'un corps.
+fn body_heat_tables(sim: &MultiphaseSim, cap: usize) -> (Vec<f32>, usize) {
+    let nb = sim.bodies.len();
+    let head = 4 * cap.max(nb);
+    let mut t = vec![0f32; head];
+    let mut emax = 0;
+    for k in 0..nb {
+        let cells = sim.body_outline_cells(k);
+        t[4 * k] = t.len() as f32;
+        t[4 * k + 1] = cells.len() as f32;
+        t[4 * k + 2] = sim.reg.solids[sim.bodies[k].material].conductivity as f32;
+        t[4 * k + 3] = sim.body_heat_capacity(k) as f32;
+        emax = emax.max(cells.len());
+        for (c, l) in cells {
+            t.push(c as f32);
+            t.push(l as f32);
+        }
+    }
+    (t, emax)
 }
 
 /// Relit un buffer MAP_READ entier en f32 (attente bloquante).

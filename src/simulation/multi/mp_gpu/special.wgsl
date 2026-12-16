@@ -84,8 +84,9 @@ fn fill_mix_tp(c: u32, slot: u32, t: f32) {
     let pr = S[O_prel + c];
     let n = ncell();
     let b = O_tpmix + slot * (P.np + 2u);
+    let room = fluid_room(c);
     for (var k = 0u; k < P.np; k++) {
-        S[O_mass + k * n + c] = S[b + 2u + k] * rho_k(k, pr, t);
+        S[O_mass + k * n + c] = room * S[b + 2u + k] * rho_k(k, pr, t);
     }
     set_cell_temp(c, t);
 }

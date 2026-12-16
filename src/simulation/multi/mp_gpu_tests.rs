@@ -232,6 +232,11 @@ pub(crate) fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
     c.phase_change = s.phase_change;
     c.surface_tension = s.surface_tension;
     c.viscous = s.viscous;
+    // corps rigides (fractions, propriétaires et contours recalculés depuis leur position)
+    c.bodies = s.bodies.clone();
+    if !c.bodies.is_empty() {
+        c.update_body_fractions();
+    }
     c
 }
 
@@ -2210,4 +2215,154 @@ fn gpu_pressure_reference_minimises_the_density_weighted_spread() {
     let pref = reference_pressure(&s);
     eprintln!(" air {pa:.4} Pa, eau jusqu'à {:.4} Pa : p_ref {pref:.4}", s.p[s.idx(0, 0)]);
     assert!((pref - pa).abs() < 1.0, "p_ref {pref} loin de l'air {pa}");
+}
+
+// ---------------------------------------------------------------- corps rigides fixes (mp_bodies.rs, SOLID.md)
+
+/// scène d'un protocole (`départ …`, `corps …`)
+fn body_scene(text: &str) -> MultiphaseSim {
+    let p = super::mp_script::parse_all(text).unwrap_or_else(|e| panic!("{e:?}")).remove(0);
+    super::mp_experiment::initial_state(&p, std::path::Path::new(".")).unwrap_or_else(|e| panic!("{e}")).0
+}
+
+/// Rupture de barrage autour de trois corps fixes : un disque dans la colonne d'eau, un bloc incliné à son pied (bords obliques :
+/// mailles couvertes en partie ou entièrement, faces à demi ouvertes), un disque plus loin, dans l'air.
+fn fixed_bodies_scene() -> MultiphaseSim {
+    body_scene(
+        "départ scénario \"Rupture de barrage\" grille 60 x 40 maille 1 cm
+         corps disque (0.075, 0.1) rayon 2.5 cm \"verre\"
+         corps rect (0.16, 0) (0.2, 0.04) \"acier\" angle 20
+         corps disque (0.45, 0.04) rayon 2.5 cm \"verre\"
+",
+    )
+}
+
+#[test]
+fn gpu_accepts_fixed_bodies_but_not_moving_ones() {
+    use super::gpu_multiphase::gpu_unsupported_reason;
+    assert_eq!(gpu_unsupported_reason(&fixed_bodies_scene()), None);
+    let free = body_scene("départ scénario \"cuve vide\" grille 20 x 20 maille 1 cm\ncorps disque (0.1, 0.1) rayon 2 cm \"acier\" libre\n");
+    let why = gpu_unsupported_reason(&free);
+    assert!(why.as_deref().is_some_and(|w| w.contains("en mouvement")), "{why:?}");
+}
+
+#[test]
+fn gpu_matches_cpu_one_step_around_fixed_bodies() {
+    // (le barrage s'effondre autour du disque immergé dès le départ ; 20 pas : l'eau touche le pied du bloc incliné. Masses à 9e-7,
+    // T à 1.7e-3 K avec lavapipe ; sans le glissement des faces coupées, 0.37 K dans les mailles d'air couvertes au pied du bloc)
+    one_step_agreement("corps fixes", fixed_bodies_scene(), 20, 3, 2e-5, 0.02);
+}
+
+#[test]
+fn gpu_breaks_a_dam_around_fixed_bodies_like_the_cpu() {
+    let Some((cpu, gs, _)) = compare("barrage autour de corps fixes", &fixed_bodies_scene, 0.3) else { return };
+    let (a, b) = (metrics(&cpu), metrics(&gs));
+    let w = liquid_with_most_mass(&cpu);
+    for k in 0..a.mass.len() {
+        assert!(rel(a.mass[k], b.mass[k]) < 1e-3, "masse phase {k} : {} vs {}", a.mass[k], b.mass[k]);
+    }
+    // (accord à 1e-7 m et 1e-5 près avec lavapipe ; marge pour l'arrondi f32 d'autres pilotes)
+    assert!(com_dist(&a, &b, w) < 2e-3, "centre de masse de l'eau : CPU {:?} GPU {:?}", a.com[w], b.com[w]);
+    assert!(rel(a.kinetic, b.kinetic) < 0.05, "énergie cinétique {} vs {}", a.kinetic, b.kinetic);
+    // aucun fluide n'entre dans les corps : les mailles entièrement couvertes gardent leur seule trace
+    let worst = (0..gs.nx * gs.ny)
+        .filter(|&c| !gs.is_solid(c) && gs.body_trace(c))
+        .map(|c| gs.cell_volume(c, gs.p[c]) - gs.body_volume(c))
+        .fold(0.0f64, f64::max);
+    eprintln!(" fluide des mailles couvertes : au plus {worst:.2e} de maille");
+    assert!(worst < 1e-5, "fluide entré dans un corps : {worst}");
+}
+
+/// Corps d'acier chauds dans de l'eau à 20 °C, sans pesanteur : un bloc incliné (mailles couvertes en partie) à 80 °C et un disque à
+/// 60 °C. Ils refroidissent au même rythme sur le GPU (k_body_heat) que sur le CPU (exchange_body_heat) ; l'énergie (fluide et corps)
+/// se conserve ; l'image les peint à leur température relue sur le GPU.
+#[test]
+fn gpu_cools_hot_fixed_bodies_like_the_cpu() {
+    use super::mp_view::{render_rgba, MpDisplay, RenderOpts};
+    let mk = || {
+        body_scene(
+            "départ scénario \"cuve vide\" grille 40 x 20 maille 2 mm gravité 0
+             remplir rect (0, 0) (0.08, 0.036) avec \"eau\" à 20 °C
+             corps rect (0.016, 0.014) (0.03, 0.024) \"acier\" angle 30 à 80 °C
+             corps disque (0.055, 0.019) rayon 5 mm \"acier\" à 60 °C
+",
+        )
+    };
+    let s0 = mk();
+    let energy = |s: &MultiphaseSim| s.e.iter().map(|e| e * s.dx * s.dx).sum::<f64>() + (0..s.bodies.len()).map(|k| s.body_heat(k)).sum::<f64>();
+    let Some((cpu, gs, mut g)) = compare("corps chauds dans l'eau", &mk, 0.3) else { return };
+    for k in 0..2 {
+        let (t0, tc, tg) = (s0.bodies[k].temp, cpu.bodies[k].temp, gs.bodies[k].temp);
+        eprintln!(" corps {k} : {t0:.2} K → CPU {tc:.4} K, GPU {tg:.4} K");
+        assert!(tc < t0 - 0.5, "corps {k} : le CPU ne le refroidit pas ({t0} → {tc})");
+        assert!((tc - tg).abs() < 5e-3 * (t0 - tc), "corps {k} : CPU {tc} K, GPU {tg} K");
+    }
+    let (dh, de) = (gs.body_heat(0) + gs.body_heat(1) - s0.body_heat(0) - s0.body_heat(1), energy(&gs) - energy(&s0));
+    eprintln!(" GPU : chaleur cédée par les corps {:.4e} J/m, énergie totale à {:.2e} près", -dh, (de / dh).abs());
+    assert!((de / dh).abs() < 1e-3, "énergie GPU : {de} J/m pour {dh} cédés");
+    let w = (0..gs.nx * gs.ny).filter(|&c| !gs.is_solid(c)).map(|c| (cpu.temp[c] - gs.temp[c]).abs()).fold(0.0f64, f64::max);
+    eprintln!(" écart de température du fluide : {w:.3e} K");
+    assert!(w < 0.01, "température du fluide : écart {w} K");
+    // image (température) : le disque peint à la température du GPU, comme le CPU à la sienne
+    let o = RenderOpts { display: MpDisplay::Temperature, t_scale: 60.0, p_scale: 0.0, show_effects: false, solids_white: false };
+    let (mut a, mut b) = (vec![], vec![]);
+    render_rgba(&cpu, o, &mut a);
+    g.render(&gs, &o, &mut b);
+    let p = ((gs.ny - 1 - 9) * gs.nx + 27) * 4;
+    eprintln!(" pixel du centre du disque : CPU {:?} GPU {:?}", &a[p..p + 3], &b[p..p + 3]);
+    assert!((0..3).all(|q| (a[p + q] as i32 - b[p + q] as i32).abs() <= 3), "disque : CPU {:?} GPU {:?}", &a[p..p + 3], &b[p..p + 3]);
+}
+
+/// Disque fixe immergé dans de l'eau au repos : la force du fluide relue sur le GPU (évaluée à la relecture) est sa poussée
+/// d'Archimède, comme celle que donne la projection du CPU.
+#[test]
+fn gpu_reports_the_buoyancy_of_a_fixed_disc_like_the_cpu() {
+    let mk = || {
+        body_scene(
+            "départ scénario \"cuve vide\" grille 30 x 30 maille 1 cm
+             remplir rect (0, 0) (0.3, 0.2) avec \"eau\" à 20 °C
+             corps disque (0.15, 0.1) rayon 3 cm \"acier\"
+",
+        )
+    };
+    let Some((cpu, gs, _)) = compare("disque fixe immergé", &mk, 0.05) else { return };
+    let (fc, fg) = (cpu.body_force[0], gs.body_force[0]);
+    let water = (0..cpu.reg.phases.len()).find(|&k| cpu.reg.phases[k].name == "eau").unwrap();
+    let rho = cpu.reg.phases[water].rho(101325.0, 293.15);
+    let expect = rho * 9.81 * cpu.bodies[0].shape.area();
+    eprintln!(" force du fluide : CPU {fc:?}, GPU {fg:?} ; poussée attendue {expect:.4} N/m");
+    assert!((fg[1] - fc[1]).abs() < 0.01 * fc[1].abs(), "poussée : CPU {} GPU {}", fc[1], fg[1]);
+    assert!((fg[1] - expect).abs() < 0.03 * expect, "poussée GPU {} pour {expect} attendus", fg[1]);
+    assert!(fg[0].abs() < 0.01 * expect && fg[2].abs() < 1e-3 * expect, "force latérale ou couple : {fg:?}");
+}
+
+/// sonde : un pas CPU et GPU depuis le même état de la scène des corps fixes, état des mailles autour de la plus grande différence de T
+#[test]
+#[ignore]
+fn gpu_fixed_bodies_one_step_probe() {
+    let mut cpu = fixed_bodies_scene();
+    let warm: usize = std::env::var("PROBE_WARM").ok().and_then(|v| v.parse().ok()).unwrap_or(20);
+    for _ in 0..warm {
+        cpu.step();
+    }
+    let Some(mut g) = gpu_or_skip(&cpu) else { return };
+    let start = clone_sim(&cpu);
+    let mut gs = clone_sim(&cpu);
+    g.upload(&gs);
+    cpu.step();
+    g.step(&mut gs);
+    g.download(&mut gs);
+    let n = cpu.nx * cpu.ny;
+    let mut worst: Vec<(f64, usize)> = (0..n).map(|c| ((cpu.temp[c] - gs.temp[c]).abs(), c)).collect();
+    worst.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for &(d, c) in worst.iter().take(4) {
+        let (i, j) = (c % cpu.nx, c / cpu.nx);
+        eprintln!("== maille {c} ({i}, {j}) : écart T {d:.4} K, α_corps {:.6}, trace {}", cpu.body_frac[c], cpu.body_trace(c));
+        for (lab, s) in [("départ", &start), ("CPU", &cpu), ("GPU", &gs)] {
+            let m: Vec<String> = (0..s.mass.len()).map(|q| format!("{:.5e}", s.mass[q][c])).collect();
+            let tg: Vec<String> = (0..s.ngroups()).map(|q| format!("{:.4}", s.tg[q][c])).collect();
+            eprintln!("  {lab:<6} T {:.4} tg [{}] p {:.3} m [{}] u {:+.4e} {:+.4e} v {:+.4e} {:+.4e}", s.temp[c], tg.join(" "), s.p[c], m.join(" "),
+                s.u[s.uidx(i, j)], s.u[s.uidx(i + 1, j)], s.v[s.vidx(i, j)], s.v[s.vidx(i, j + 1)]);
+        }
+    }
 }

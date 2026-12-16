@@ -28,26 +28,12 @@ impl MultiphaseSim {
         // température des nœuds (maille, groupe) après l'échange avec les corps déjà traités
         let mut t_now: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
         for k in 0..self.bodies.len() {
-            let (kb, cap_b, tb, poly) = {
-                let b = &self.bodies[k];
-                let mat = &self.reg.solids[b.material];
-                (mat.conductivity, b.density(mat.rho) * b.shape.area() * mat.cp, b.temp, b.world_outline())
-            };
+            let (kb, cap_b, tb) = (self.reg.solids[self.bodies[k].material].conductivity, self.body_heat_capacity(k), self.bodies[k].temp);
             if !(cap_b > 0.0) {
                 continue;
             }
-            // longueur du bord dans chaque maille fluide (un morceau posé sur une ligne de la grille compte pour la maille extérieure)
-            let mut len: Vec<(usize, f64)> = vec![];
-            for (c, p, q) in outline_pieces(&poly, nx, ny, dx) {
-                if self.is_solid(c) {
-                    continue;
-                }
-                let l = (q[0] - p[0]).hypot(q[1] - p[1]);
-                match len.iter_mut().find(|e| e.0 == c) {
-                    Some(e) => e.1 += l,
-                    None => len.push((c, l)),
-                }
-            }
+            // longueur du bord dans chaque maille fluide
+            let len = self.body_outline_cells(k);
             // nœuds (maille, groupe) : conductance G vers le corps, capacité C, température
             let mut nodes: Vec<(usize, usize, f64, f64, f64)> = vec![];
             for (c, l) in len {
@@ -91,9 +77,31 @@ impl MultiphaseSim {
 
     /// énergie thermique du corps k par mètre de profondeur, M c_p T (J/m) : bilans
     pub(crate) fn body_heat(&self, k: usize) -> f64 {
+        self.body_heat_capacity(k) * self.bodies[k].temp
+    }
+
+    /// capacité calorifique du corps k par mètre de profondeur, M c_p (J/(m·K))
+    pub(crate) fn body_heat_capacity(&self, k: usize) -> f64 {
         let b = &self.bodies[k];
         let mat = &self.reg.solids[b.material];
-        b.density(mat.rho) * b.shape.area() * mat.cp * b.temp
+        b.density(mat.rho) * b.shape.area() * mat.cp
+    }
+
+    /// Longueur du bord du corps k dans chaque maille non solide qu'il traverse (un morceau posé sur une ligne de la grille compte pour
+    /// la maille extérieure), dans l'ordre où le bord les atteint : nœuds de `exchange_body_heat` (et de son miroir GPU, k_body_heat).
+    pub(crate) fn body_outline_cells(&self, k: usize) -> Vec<(usize, f64)> {
+        let mut len: Vec<(usize, f64)> = vec![];
+        for (c, p, q) in outline_pieces(&self.bodies[k].world_outline(), self.nx, self.ny, self.dx) {
+            if self.is_solid(c) {
+                continue;
+            }
+            let l = (q[0] - p[0]).hypot(q[1] - p[1]);
+            match len.iter_mut().find(|e| e.0 == c) {
+                Some(e) => e.1 += l,
+                None => len.push((c, l)),
+            }
+        }
+        len
     }
 }
 

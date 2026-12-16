@@ -20,7 +20,7 @@ première section.
 - Fermeture : l'erreur de remplissage n'est plus corrigée deux fois (barrage réaliste, flammes justes).
 - CPU parallèle (`mp_par.rs`) : résultat identique au bit près quel que soit le nombre de fils, réglage automatique du nombre de
   fils.
-- GPU résident (f32) : tout ce que fait le CPU (sauf les corps rigides), accord pas à pas à l'arrondi f32 près ; un seul
+- GPU résident (f32) : tout ce que fait le CPU (sauf les corps rigides qui bougent), accord pas à pas à l'arrondi f32 près ; un seul
   périphérique par processus (fuite de mémoire corrigée).
 - Audit numérique (2026-12-09) et ses corrections (2026-12-10, AUDIT.md § 12), CPU et GPU : flux de masse et d'énergie cohérents aux
   fronts thermiques, flux des bords, courbure par fonctions de hauteur, force capillaire de l'état transporté, viscosité
@@ -61,7 +61,7 @@ Voir GRANULAIRE.md.
 - Fluidisation des lits de 1 mm et plus ; lits de grains fins perméables à deux pressions (fluide des pores, contacts).
 - Jet de méthane dont la flamme tient à l'air libre (bords ouverts à pression hydrostatique, combustion au rythme du mélange).
 
-## Corps rigides et mécanismes (2026-11-24 → 12-04)
+## Corps rigides et mécanismes (2026-11-24 → 12-16)
 
 Voir SOLID.md.
 
@@ -74,6 +74,8 @@ Voir SOLID.md.
   saute-mouton à pas variable : un pendule libre ne perd que le travail de l'air, quel que soit le pas (2026-12-16).
 - Étape 4 : contacts (bords, solides fixes, autres corps ; restitution et frottement ; peau de contact).
 - Étape 5, chaleur : une température par corps, échangée avec le fluide qui le borde (option `à T`, mesure `corps n température`).
+- Étape 5, GPU : les corps FIXES se calculent sur le GPU (place du fluide, ouvertures des faces, glissement des faces coupées,
+  chaleur des corps, force relue), accord CPU / GPU à l'arrondi f32 près (2026-12-16) ; les corps qui bougent, sur le CPU.
 - Outil « Corps » de la fenêtre d'expérience : corps fixes, à mouvement imposé (vitesse, rotation, oscillation) ou libres
   (masse volumique propre, rebond, frottement, axes bloqués), pivot au milieu d'un côté, température.
 - Corps : lois en formules (variables t, x, y, vx, vy, ax, ay, angle, rotation, x0, y0) — `position | vitesse | accélération

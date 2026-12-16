@@ -1034,6 +1034,36 @@ pub fn color_scale(sim: &MultiphaseSim, o: RenderOpts, n: usize) -> Option<Color
     Some(ColorScale { caption, lo, hi, unit, log, colors })
 }
 
+/// Corps rigides (mp_bodies.rs) : la part de chaque maille qu'ils couvrent prend leur couleur (fraction exacte : bords lissés), image
+/// RGBA de `render_rgba` (et du rendu GPU). `temps` : température de chaque corps quand elle n'est pas celle de `sim` (GPU résident).
+pub(crate) fn paint_bodies(sim: &MultiphaseSim, o: &RenderOpts, out: &mut [u8], temps: Option<&[f64]>) {
+    let (nx, ny) = (sim.nx, sim.ny);
+    if out.len() < nx * ny * 4 {
+        return;
+    }
+    for (k, b) in sim.bodies.iter().enumerate() {
+        let col: [f32; 3] = if o.display == MpDisplay::Temperature {
+            let t = temps.and_then(|t| t.get(k).copied()).unwrap_or(b.temp);
+            temp_rgb((t - sim.t_ambient) / o.t_scale.max(1e-3))
+        } else if o.solids_white {
+            [1.0, 1.0, 1.0]
+        } else {
+            sim.reg.solids.get(b.material).map_or([0.8, 0.8, 0.8], |s| s.color)
+        };
+        let f = super::mp_bodies::body_fractions(std::slice::from_ref(b), nx, ny, sim.dx);
+        for (c, &a) in f.iter().enumerate() {
+            if a > 0.0 {
+                let (i, j) = (c % nx, c / nx);
+                let p = ((ny - 1 - j) * nx + i) * 4;
+                let a = a as f32;
+                for q in 0..3 {
+                    out[p + q] = ((1.0 - a) * out[p + q] as f32 + a * col[q].clamp(0.0, 1.0) * 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
 /// Rend la simulation en RGBA (nx×ny, ligne 0 = HAUT du domaine : l'axe y est inversé par rapport aux indices j).
 pub fn render_rgba(sim: &MultiphaseSim, o: RenderOpts, out: &mut Vec<u8>) {
     let (nx, ny) = (sim.nx, sim.ny);
@@ -1119,27 +1149,7 @@ pub fn render_rgba(sim: &MultiphaseSim, o: RenderOpts, out: &mut Vec<u8>) {
             out[p + 3] = 255;
         }
     }
-    // corps rigides (mp_bodies.rs) : la part de chaque maille qu'ils couvrent prend leur couleur (fraction exacte : bords lissés)
-    for b in &sim.bodies {
-        let col: [f32; 3] = if o.display == MpDisplay::Temperature {
-            temp_rgb((b.temp - sim.t_ambient) / o.t_scale.max(1e-3))
-        } else if o.solids_white {
-            [1.0, 1.0, 1.0]
-        } else {
-            sim.reg.solids.get(b.material).map_or([0.8, 0.8, 0.8], |s| s.color)
-        };
-        let f = super::mp_bodies::body_fractions(std::slice::from_ref(b), nx, ny, sim.dx);
-        for (c, &a) in f.iter().enumerate() {
-            if a > 0.0 {
-                let (i, j) = (c % nx, c / nx);
-                let p = ((ny - 1 - j) * nx + i) * 4;
-                let a = a as f32;
-                for q in 0..3 {
-                    out[p + q] = ((1.0 - a) * out[p + q] as f32 + a * col[q].clamp(0.0, 1.0) * 255.0) as u8;
-                }
-            }
-        }
-    }
+    paint_bodies(sim, &o, out, None);
     if o.show_effects {
         let mut put = |c: usize, rgb: [u8; 3]| {
             let (i, j) = (c % nx, c / nx);

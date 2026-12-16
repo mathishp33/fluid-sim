@@ -43,7 +43,8 @@ fn k_sp_dloc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocat
                 for (var q = 0u; q < cnt; q++) {
                     cm = max(cm, harm(mgc * S[O_dloc + q * n + c], mgb * sp_d(gmember(gi, q), bu)));
                 }
-                cs += cm;
+                // (corps fixes : part ouverte de la face, miroir de diffuse_species)
+                cs += opening(c, bu) * cm;
             }
             v[0] = cs / (mgc * P.dx * P.dx);
         }
@@ -89,6 +90,9 @@ fn sp_face(a: u32, b: u32, gi: u32, ds: f32, out: ptr<function, array<f32, NPMAX
     let mga = S[O_mgs + a]; let mgb = S[O_mgs + b];
     // faces d'une source : pas de diffusion (miroir de diffuse_species)
     if (is_solid(a) || is_solid(b) || is_source(a) || is_source(b) || mga <= 1e-12 || mgb <= 1e-12) { return -1.0e38; }
+    // corps fixes : diffusion par la part ouverte de la face (1 sans corps)
+    let op = opening(a, b);
+    if (op == 0.0) { return -1.0e38; }
     let cnt = gcount(gi);
     var jsum = 0.0;
     var cm = 0.0;
@@ -96,7 +100,7 @@ fn sp_face(a: u32, b: u32, gi: u32, ds: f32, out: ptr<function, array<f32, NPMAX
         // coefficient de face : moyenne harmonique de m·D (miroir de diffuse_species)
         let dk = harm(mga * S[O_dloc + q * n + a], mgb * S[O_dloc + q * n + b]);
         cm = max(cm, dk);
-        (*out)[q] = dk * (S[O_ys + q * n + a] - S[O_ys + q * n + b]) / (P.dx * P.dx) * ds;
+        (*out)[q] = op * (dk * (S[O_ys + q * n + a] - S[O_ys + q * n + b]) / (P.dx * P.dx) * ds);
         jsum += (*out)[q];
     }
     // positivité : la face n'emporte au plus que sa part coef/Σ_faces de la masse de l'espèce dans la donneuse
@@ -106,7 +110,7 @@ fn sp_face(a: u32, b: u32, gi: u32, ds: f32, out: ptr<function, array<f32, NPMAX
         (*out)[q] -= 0.5 * (S[O_ys + q * n + a] + S[O_ys + q * n + b]) * jsum;
         var don = b; if ((*out)[q] > 0.0) { don = a; }
         let csd = S[O_spcs + don];
-        var share = 0.0; if (csd > 0.0) { share = min(cm / csd, 1.0); }
+        var share = 0.0; if (csd > 0.0) { share = min(op * cm / csd, 1.0); }
         let avail = share * max(mass(k, don), 0.0);
         if (abs((*out)[q]) > avail) { sc = min(sc, avail / abs((*out)[q])); }
     }

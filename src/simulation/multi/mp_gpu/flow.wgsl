@@ -49,6 +49,32 @@ fn k_copy_un(@builtin(global_invocation_id) g: vec3<u32>) {
     if (f < nfv()) { S[O_Vn + f] = S[O_V + f]; }
 }
 
+// Corps fixes : glissement que garde le fluide des faces intérieures au moins à moitié ouvertes (½ ≤ A < 1) au bord d'un corps,
+// (1 − A) u/A avec u le débit du début du pas, ajouté au débit prédit après le transport (miroir de cut_face_slip). La projection
+// donne à ces faces A (u* − dt ∇p/ρ) : sans cet ajout, leur fluide perdait à chaque pas la part 1 − A de son glissement.
+@compute @workgroup_size(64)
+fn k_cut_slip(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu()) {
+        let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
+        if (i >= 1u && i < P.nx) {
+            let a = open_u(i, j);
+            if (a >= 0.5 && a < 1.0 && !is_solid(cidx(i - 1u, j)) && !is_solid(cidx(i, j))) {
+                S[O_Us + f] += (1.0 - a) * S[O_Un + f] / a;
+            }
+        }
+    }
+    if (f < nfv()) {
+        let i = f % P.nx; let j = f / P.nx;
+        if (j >= 1u && j < P.ny) {
+            let a = open_v(i, j);
+            if (a >= 0.5 && a < 1.0 && !is_solid(cidx(i, j - 1u)) && !is_solid(cidx(i, j))) {
+                S[O_Vs + f] += (1.0 - a) * S[O_Vn + f] / a;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- pas de temps (miroir de choose_dt)
 @compute @workgroup_size(64)
 fn k_red_dt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w: vec3<u32>) {
@@ -739,7 +765,8 @@ fn epsg_add(g: u32, c: u32, q: f32) -> f32 {
 fn k_vheat_apply(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (c >= ncell()) { return; }
-    let q = D[D_DT] * S[O_vheat + c] + S[O_hcarry + c];
+    // (maille couverte en partie par un corps fixe : au prorata de sa part fluide, miroir de add_viscous_heat)
+    let q = D[D_DT] * S[O_vheat + c] * body_free(c) + S[O_hcarry + c];
     S[O_vheat + c] = 0.0;
     S[O_hcarry + c] = 0.0;
     if (q == 0.0 || is_solid(c)) { return; }
@@ -798,7 +825,10 @@ fn k_adv_init(@builtin(global_invocation_id) g: vec3<u32>) {
     let i = g.x; let n = ncell();
     if (i < n) {
         var mt = 0.0;
-        for (var k = 0u; k < P.np; k++) { mt += mass(k, i); S[O_aw + k * n + i] = alpha(k, i); }
+        // corps fixes : α est la part de chaque phase dans le FLUIDE de la maille, le balayage compte en fractions de la MAILLE :
+        // α (1 − α_corps) (miroir de advect_mass_energy)
+        let room = fluid_room(i);
+        for (var k = 0u; k < P.np; k++) { mt += mass(k, i); S[O_aw + k * n + i] = alpha(k, i) * room; }
         S[O_mtot_old + i] = mt;
     }
     if (i < nfu()) { S[O_mfx + i] = 0.0; }
@@ -936,6 +966,18 @@ fn face_info(f: u32, dir: u32) -> FaceInfo {
 }
 fn nfaces_dir(dir: u32) -> u32 { if (dir == 0u) { return nfu(); } return nfv(); }
 
+// donneuse qu'un corps couvre en partie et que le balayage vide de plus de moitié (sa bande sortante dépasse la moitié de son fluide) :
+// son fluide part à SA température et à SA composition, sans reconstruction MUSCL (miroir de plic_sweep)
+fn drained(c: u32, dir: u32) -> bool {
+    if (!body_in(c) || is_solid(c)) { return false; }
+    let i = c % P.nx; let j = c / P.nx;
+    var ul = S[O_U + uidx(i, j)]; var uh = S[O_U + uidx(i + 1u, j)];
+    if (dir == 1u) { ul = S[O_V + vidx(i, j)]; uh = S[O_V + vidx(i, j + 1u)]; }
+    let band = min(max(-ul, 0.0) * dtv() / P.dx, 1.0) + min(max(uh, 0.0) * dtv() / P.dx, 1.0);
+    var fl = 0.0;
+    for (var k = 0u; k < P.np; k++) { fl += max(S[O_aw + k * ncell() + c], 0.0); }
+    return band > 0.5 * fl;
+}
 // flux de volume par phase à travers la face f (direction Q.a) ; donneuse / receveuse / fantôme / T reconstruite
 @compute @workgroup_size(64)
 fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
@@ -1070,7 +1112,7 @@ fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
     var uc = 0u; var rc = 0u;
     if (up >= 0 && r >= 0) {
         uc = u32(up); rc = u32(r);
-        if (!is_solid(uc) && !is_solid(rc)) {
+        if (!is_solid(uc) && !is_solid(rc) && !drained(dc, dir)) {
             let gd = single_g(dc);
             if (gd < 9999u && single_g(uc) == gd && single_g(rc) == gd) { musc = true; gs = gd; }
         }
@@ -1231,7 +1273,8 @@ fn k_err0(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (c >= ncell()) { return; }
     if (is_solid(c) || pinned(c)) { S[O_err0 + c] = 0.0; return; }
-    S[O_err0 + c] = cell_vol_at(c, S[O_prel + c]) - 1.0;
+    // (corps fixes : Σ m/ρ + α_corps − 1 = Σ m/ρ − place du fluide)
+    S[O_err0 + c] = cell_vol_at(c, S[O_prel + c]) - fluid_room(c);
 }
 
 // ---------------------------------------------------------------- quantité de mouvement conservative (Rudman)
@@ -1427,7 +1470,8 @@ fn k_kh_ua(@builtin(global_invocation_id) g: vec3<u32>) {
     if (f < nfu()) { S[O_kh_ua + f] = S[O_Us + f] - S[O_Fx + f]; }
     if (f < nfv()) { S[O_kh_va + f] = S[O_Vs + f] - S[O_Fy + f]; }
 }
-// dissipation des forces et de la projection, ½ ρ_f (u_{n+1} − u_a)² (miroir de projection_dissipation ; pas de corps sur le GPU)
+// dissipation des forces et de la projection, ½ ρ_f (u_{n+1} − u_a)² (miroir de projection_dissipation) ; faces bordées par une maille
+// où entre un corps exclues : leur vitesse y est imposée, le changement n'est pas une dissipation du schéma
 @compute @workgroup_size(64)
 fn k_kh_proj(@builtin(global_invocation_id) g: vec3<u32>) {
     let f = g.x;
@@ -1436,14 +1480,14 @@ fn k_kh_proj(@builtin(global_invocation_id) g: vec3<u32>) {
         let a = cidx(select(i, i - 1u, i > 0u), j); let b = cidx(min(i, P.nx - 1u), j);
         let rf = select(select(S[O_rho_mix + a], S[O_rho_mix + b], i == 0u), 0.5 * (S[O_rho_mix + a] + S[O_rho_mix + b]), i > 0u && i < P.nx);
         let du = S[O_U + f] - S[O_kh_ua + f];
-        S[O_kh_u + f] += 0.5 * rf * du * du;
+        if (!body_in(a) && !body_in(b)) { S[O_kh_u + f] += 0.5 * rf * du * du; }
     }
     if (f < nfv()) {
         let i = f % P.nx; let j = f / P.nx;
         let a = cidx(i, select(j, j - 1u, j > 0u)); let b = cidx(i, min(j, P.ny - 1u));
         let rf = select(select(S[O_rho_mix + a], S[O_rho_mix + b], j == 0u), 0.5 * (S[O_rho_mix + a] + S[O_rho_mix + b]), j > 0u && j < P.ny);
         let dv = S[O_V + f] - S[O_kh_va + f];
-        S[O_kh_v + f] += 0.5 * rf * dv * dv;
+        if (!body_in(a) && !body_in(b)) { S[O_kh_v + f] += 0.5 * rf * dv * dv; }
     }
 }
 // les quatre faces d'une maille (gauche, droite, bas, haut) : chaleur, voisine (existe ?), débit sortant vers elle
@@ -1619,7 +1663,8 @@ fn k_closure(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (c >= ncell() || newton_done()) { return; }
     if (is_solid(c)) { S[O_vol + c] = 1.0; S[O_kappa + c] = 1e-30; return; }
-    if (pinned(c)) { S[O_vol + c] = 1.0; S[O_kappa + c] = 1.0; return; }
+    // (maille épinglée ou entièrement couverte par un corps : δp = 0, miroir de solve_pressure)
+    if (pinned(c) || body_trace(c)) { S[O_vol + c] = fluid_room(c); S[O_kappa + c] = 1.0; return; }
     let n = ncell();
     var ts: array<f32, NPMAX>; var gam: array<f32, NPMAX>; var wp: array<f32, NPMAX>;
     for (var gq = 0u; gq < P.ng; gq++) { ts[gq] = S[O_tst + gq * n + c]; }
@@ -1658,14 +1703,14 @@ fn face_u(f: u32) -> f32 {
     if (i > 0u && i < P.nx) {
         let a = cidx(i - 1u, j); let b = cidx(i, j);
         if (is_solid(a) || is_solid(b)) { return 0.0; }
-        return us - dtv() / frho_x(i, j) * (ptot(b) - ptot(a)) / P.dx;
+        return open_u(i, j) * (us - dtv() / frho_x(i, j) * (ptot(b) - ptot(a)) / P.dx);
     }
     if (i == 0u) {
         let b = cidx(0u, j);
         if (P.bc_l == 1u && !is_solid(b)) {
             let pb = open_in(open_p(pb_rel(P.pb_l, P.pblo_l), P.rho_l, P.drho_l, 0.0, (f32(j) + 0.5) * P.dx), P.rho_l, S[O_U + f]);
             let po = open_out(pb, S[O_rho_mix + b], -us, -0.5 * (us + S[O_Us + f + 1u]));
-            return us - dtv() / S[O_rho_mix + b] * (ptot(b) - po) / (0.5 * P.dx);
+            return open_u(0u, j) * (us - dtv() / S[O_rho_mix + b] * (ptot(b) - po) / (0.5 * P.dx));
         }
         return 0.0;
     }
@@ -1673,7 +1718,7 @@ fn face_u(f: u32) -> f32 {
     if (P.bc_r == 1u && !is_solid(a)) {
         let pb = open_in(open_p(pb_rel(P.pb_r, P.pblo_r), P.rho_r, P.drho_r, f32(P.nx) * P.dx, (f32(j) + 0.5) * P.dx), P.rho_r, -S[O_U + f]);
         let po = open_out(pb, S[O_rho_mix + a], us, 0.5 * (us + S[O_Us + f - 1u]));
-        return us - dtv() / S[O_rho_mix + a] * (po - ptot(a)) / (0.5 * P.dx);
+        return open_u(P.nx, j) * (us - dtv() / S[O_rho_mix + a] * (po - ptot(a)) / (0.5 * P.dx));
     }
     return 0.0;
 }
@@ -1684,14 +1729,14 @@ fn face_v(f: u32) -> f32 {
     if (j > 0u && j < P.ny) {
         let a = cidx(i, j - 1u); let b = cidx(i, j);
         if (is_solid(a) || is_solid(b)) { return 0.0; }
-        return vs - dtv() / frho_y(i, j) * (ptot(b) - ptot(a)) / P.dx;
+        return open_v(i, j) * (vs - dtv() / frho_y(i, j) * (ptot(b) - ptot(a)) / P.dx);
     }
     if (j == 0u) {
         let b = cidx(i, 0u);
         if (P.bc_b == 1u && !is_solid(b)) {
             let pb = open_in(open_p(pb_rel(P.pb_b, P.pblo_b), P.rho_b, P.drho_b, (f32(i) + 0.5) * P.dx, 0.0), P.rho_b, S[O_V + f]);
             let po = open_out(pb, S[O_rho_mix + b], -vs, -0.5 * (vs + S[O_Vs + f + P.nx]));
-            return vs - dtv() / S[O_rho_mix + b] * (ptot(b) - po) / (0.5 * P.dx);
+            return open_v(i, 0u) * (vs - dtv() / S[O_rho_mix + b] * (ptot(b) - po) / (0.5 * P.dx));
         }
         return 0.0;
     }
@@ -1699,7 +1744,7 @@ fn face_v(f: u32) -> f32 {
     if (P.bc_t == 1u && !is_solid(a)) {
         let pb = open_in(open_p(pb_rel(P.pb_t, P.pblo_t), P.rho_t, P.drho_t, (f32(i) + 0.5) * P.dx, f32(P.ny) * P.dx), P.rho_t, -S[O_V + f]);
         let po = open_out(pb, S[O_rho_mix + a], vs, 0.5 * (vs + S[O_Vs + f - P.nx]));
-        return vs - dtv() / S[O_rho_mix + a] * (po - ptot(a)) / (0.5 * P.dx);
+        return open_v(i, P.ny) * (vs - dtv() / S[O_rho_mix + a] * (po - ptot(a)) / (0.5 * P.dx));
     }
     return 0.0;
 }
@@ -1720,7 +1765,7 @@ fn k_face_final(@builtin(global_invocation_id) g: vec3<u32>) {
 fn k_rhs(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (c >= ncell() || newton_done()) { return; }
-    if (is_solid(c) || pinned(c)) { S[O_rhs + c] = 0.0; return; }
+    if (is_solid(c) || pinned(c) || body_trace(c)) { S[O_rhs + c] = 0.0; return; }
     let i = c % P.nx; let j = c / P.nx;
     var dn = (S[O_Fx + uidx(i + 1u, j)] - S[O_Fx + uidx(i, j)] + S[O_Fy + vidx(i, j + 1u)] - S[O_Fy + vidx(i, j)]) / P.dx;
     var d0 = (S[O_Un + uidx(i + 1u, j)] - S[O_Un + uidx(i, j)] + S[O_Vn + vidx(i, j + 1u)] - S[O_Vn + vidx(i, j)]) / P.dx;
@@ -1737,7 +1782,7 @@ fn k_rhs(@builtin(global_invocation_id) g: vec3<u32>) {
     var liq = e0;
     if (abs(e0) > small) { liq = sign(e0) * max(small, r * abs(e0)); }
     let corr = ag * e0 + (1.0 - ag) * liq;
-    S[O_rhs + c] = (S[O_vol + c] - 1.0 - (S[O_err0 + c] - corr)) / dtv() - (dn - d0);
+    S[O_rhs + c] = (S[O_vol + c] - fluid_room(c) - (S[O_err0 + c] - corr)) / dtv() - (dn - d0);
 }
 // couplage : 0 aucun (solide, face imposée), 1 complet, 2 Dirichlet (voisin épinglé)
 fn link(a: u32, b: u32, fixed: bool) -> u32 {
@@ -1747,14 +1792,16 @@ fn link(a: u32, b: u32, fixed: bool) -> u32 {
 }
 // matrice de la correction de pression sous forme différence (mg.wgsl, AUDIT.md N4) : sd = part propre s de la diagonale (κ/dt,
 // couplages de Dirichlet : voisine épinglée ou solide d'une face poreuse, bord ouvert), sae / san = couplages vers les voisines
-// actives (écrits par la maille de l'ouest et du sud de chaque face) ; diagonale d = s + Σ a
+// actives (écrits par la maille de l'ouest et du sud de chaque face) ; diagonale d = s + Σ a. Corps fixes : couplage de chaque face
+// multiplié par son ouverture A (comme les vitesses de face), maille entièrement couverte hors de la résolution (miroir de
+// build_stencil)
 @compute @workgroup_size(64)
 fn k_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
     if (c >= ncell() || newton_done()) { return; }
     S[O_sae + c] = 0.0; S[O_san + c] = 0.0; S[O_sd + c] = 1.0;
     S[O_sact + c] = 0.0;
-    if (is_solid(c) || pinned(c)) { return; }
+    if (is_solid(c) || pinned(c) || body_trace(c)) { return; }
     S[O_sact + c] = 1.0;
     let i = c % P.nx; let j = c / P.nx;
     let dx2 = P.dx * P.dx;
@@ -1765,28 +1812,28 @@ fn k_stencil(@builtin(global_invocation_id) g: vec3<u32>) {
     if (i + 1u < P.nx) {
         let k = link(c, c + 1u, S[O_pfu_on + uidx(i + 1u, j)] > 0.5);
         let td = select(0.0, S[O_dcu + uidx(i + 1u, j)] / dx2, pc);
-        let t = dt / (frho_x(i + 1u, j) * dx2) + td;
+        let t = open_u(i + 1u, j) * dt / (frho_x(i + 1u, j) * dx2) + td;
         if (k == 1u) { S[O_sae + c] = t; } else if (k == 2u) { s += t; } else if (td > 0.0) { S[O_sae + c] = td; }
-    } else if (P.bc_r == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+    } else if (P.bc_r == 1u) { s += open_u(P.nx, j) * 2.0 * dt / (S[O_rho_mix + c] * dx2); }
     // (ouest et sud : le couplage est écrit par la voisine, sauf si elle est épinglée ou solide)
     if (i > 0u) {
         let k = link(c - 1u, c, S[O_pfu_on + uidx(i, j)] > 0.5);
         let td = select(0.0, S[O_dcu + uidx(i, j)] / dx2, pc);
-        if (k == 2u) { s += dt / (frho_x(i, j) * dx2) + td; }
+        if (k == 2u) { s += open_u(i, j) * dt / (frho_x(i, j) * dx2) + td; }
         else if (k == 0u && (is_solid(c - 1u) || pinned(c - 1u))) { s += td; }
-    } else if (P.bc_l == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+    } else if (P.bc_l == 1u) { s += open_u(0u, j) * 2.0 * dt / (S[O_rho_mix + c] * dx2); }
     if (j + 1u < P.ny) {
         let k = link(c, c + P.nx, S[O_pfv_on + vidx(i, j + 1u)] > 0.5);
         let td = select(0.0, S[O_dcv + vidx(i, j + 1u)] / dx2, pc);
-        let t = dt / (frho_y(i, j + 1u) * dx2) + td;
+        let t = open_v(i, j + 1u) * dt / (frho_y(i, j + 1u) * dx2) + td;
         if (k == 1u) { S[O_san + c] = t; } else if (k == 2u) { s += t; } else if (td > 0.0) { S[O_san + c] = td; }
-    } else if (P.bc_t == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+    } else if (P.bc_t == 1u) { s += open_v(i, P.ny) * 2.0 * dt / (S[O_rho_mix + c] * dx2); }
     if (j > 0u) {
         let k = link(c - P.nx, c, S[O_pfv_on + vidx(i, j)] > 0.5);
         let td = select(0.0, S[O_dcv + vidx(i, j)] / dx2, pc);
-        if (k == 2u) { s += dt / (frho_y(i, j) * dx2) + td; }
+        if (k == 2u) { s += open_v(i, j) * dt / (frho_y(i, j) * dx2) + td; }
         else if (k == 0u && (is_solid(c - P.nx) || pinned(c - P.nx))) { s += td; }
-    } else if (P.bc_b == 1u) { s += 2.0 * dt / (S[O_rho_mix + c] * dx2); }
+    } else if (P.bc_b == 1u) { s += open_v(i, 0u) * 2.0 * dt / (S[O_rho_mix + c] * dx2); }
     S[O_sd + c] = s;
 }
 // mise à jour de Newton d'une cellule contenant du gaz quand |δp| > 50 % de p : loi polytropique tangente au même κ
@@ -1817,7 +1864,7 @@ fn k_p_update(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invoca
     let c = g.x;
     var v: array<f32, 8>;
     v[0] = 0.0;
-    if (c < ncell() && !newton_done() && !is_solid(c) && !pinned(c)) {
+    if (c < ncell() && !newton_done() && !is_solid(c) && !pinned(c) && !body_trace(c)) {
         let p_old = S[O_prel + c];
         let dp = gas_newton_update(c, p_old, S[O_kappa + c], S[O_cx + c]);
         var pk = p_old + dp;
@@ -1858,7 +1905,8 @@ fn k_newton_check(@builtin(local_invocation_id) l: vec3<u32>) {
 @compute @workgroup_size(64)
 fn k_pressure_work(@builtin(global_invocation_id) g: vec3<u32>) {
     let c = g.x;
-    if (c >= ncell() || is_solid(c) || pinned(c)) { return; }
+    // (maille entièrement couverte par un corps : sa trace de fluide n'est pas résolue, miroir de pressure_work)
+    if (c >= ncell() || is_solid(c) || pinned(c) || body_trace(c)) { return; }
     let i = c % P.nx; let j = c / P.nx;
     let dt = dtv();
     // (+ divergence du flux de percolation : le fluide des pores se détend ou se comprime aussi)
@@ -1926,7 +1974,7 @@ fn k_fill_cav(@builtin(global_invocation_id) g: vec3<u32>) {
     let pr = S[O_prel + c];
     var t = S[O_temp + c];
     if (t == t && abs(t) < 1e30) { t = clamp(t, 150.0, 5000.0); } else { t = P.t_amb; }
-    let deficit = 1.0 - cell_vol_at(c, pr);
+    let deficit = fluid_room(c) - cell_vol_at(c, pr);
     if (deficit <= 1e-6) { return; }
     for (var k = 0u; k < P.np; k++) {
         let a = amb_alpha(k);

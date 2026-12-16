@@ -48,6 +48,7 @@ const F_PERC: u32 = 16384u;  // percolation : lits de grains perméables (deux p
 const F_FUS: u32 = 32768u;   // gel / fusion actifs (paires de fusion, changement de phase coché)
 const F_IGRAV: u32 = 65536u; // pesanteur aux interfaces liquide–gaz (pesanteur non nulle et au moins un liquide ; AUDIT.md N3)
 const F_KH: u32 = 131072u;   // énergie cinétique du schéma rendue à l'énergie interne (mp_kinetic.rs)
+const F_BODY: u32 = 262144u; // corps rigides fixes (mp_bodies.rs) : place du fluide O_room, échange de chaleur T_BH
 
 // paramètres par lancement (décalage dynamique, groupe 1)
 struct Disp { a: u32, b: u32, c: u32, d: u32 };
@@ -150,6 +151,42 @@ fn is_vent(c: u32) -> bool { return abs(S[O_vent_on + c] - 1.0) < 0.5; }
 fn is_source(c: u32) -> bool { return S[O_pin_kind + c] > 1.5 && abs(S[O_vent_on + c] - 1.0) > 0.5; }
 fn has(f: u32) -> bool { return (P.flags & f) != 0u; }
 fn mass(k: u32, c: u32) -> f32 { return S[O_mass + k * ncell() + c]; }
+
+// ----- corps rigides FIXES (miroir de mp_bodies.rs ; drapeau F_BODY). O_room : place que les corps laissent au fluide, 1 − α_corps
+// (1 sans corps, < 1 dès qu'un corps entre dans la maille) ; NÉGATIVE, −(1 − α_corps) ≤ 0, pour une maille entièrement couverte
+// (α_corps ≥ 1 − FLUID_TRACE, `body_trace` : sa pression n'est pas résolue, toutes ses faces sont fermées). Envoyée ainsi plutôt que
+// α_corps : la place d'une maille presque couverte garde ses 24 bits relatifs, et la fermeture compare le volume des fluides à elle,
+// Σ m/ρ − place. (Σ m/ρ + α_corps − 1 en f32 : erreur absolue 6e-8 quel que soit le fluide restant, d'où une pression de la trace
+// d'une maille couverte à 1 − 1e-5 fausse d'une centaine de pascals.)
+const FLUID_TRACE: f32 = 1e-6;   // mp_bodies::FLUID_TRACE
+fn body_trace(c: u32) -> bool { return has(F_BODY) && S[O_room + c] <= 0.0; }
+// un corps entre-t-il dans la maille (α_corps > 0) ?
+fn body_in(c: u32) -> bool { return has(F_BODY) && S[O_room + c] < 1.0; }
+// place du fluide, au moins la trace FLUID_TRACE (miroir de fluid_room, 1 − body_volume)
+fn fluid_room(c: u32) -> f32 { if (!has(F_BODY)) { return 1.0; } return max(S[O_room + c], FLUID_TRACE); }
+// 1 − α_corps borné à [0, 1] (chaleur visqueuse, miroir de add_viscous_heat)
+fn body_free(c: u32) -> f32 { if (!has(F_BODY)) { return 1.0; } return min(abs(S[O_room + c]), 1.0); }
+// ouverture d'une face entre deux mailles : 1 − max(α_a, α_b), 0 si l'une est couverte (miroir de opening) ; face de bord : celle
+// de sa seule maille (miroir de u_cells / v_cells)
+fn opening(a: u32, b: u32) -> f32 {
+    if (!has(F_BODY)) { return 1.0; }
+    let ra = S[O_room + a]; let rb = S[O_room + b];
+    return select(min(ra, rb), 0.0, ra <= 0.0 || rb <= 0.0);
+}
+fn opening1(a: u32) -> f32 { if (!has(F_BODY)) { return 1.0; } return max(S[O_room + a], 0.0); }
+// ouverture de la face u (i, j), entre les mailles (i − 1, j) et (i, j) (miroir de u_open), et de la face v (i, j) (v_open)
+fn open_u(i: u32, j: u32) -> f32 {
+    if (!has(F_BODY)) { return 1.0; }
+    if (i == 0u) { return opening1(cidx(0u, j)); }
+    if (i >= P.nx) { return opening1(cidx(P.nx - 1u, j)); }
+    return opening(cidx(i - 1u, j), cidx(i, j));
+}
+fn open_v(i: u32, j: u32) -> f32 {
+    if (!has(F_BODY)) { return 1.0; }
+    if (j == 0u) { return opening1(cidx(i, 0u)); }
+    if (j >= P.ny) { return opening1(cidx(i, P.ny - 1u)); }
+    return opening(cidx(i, j - 1u), cidx(i, j));
+}
 fn alpha(k: u32, c: u32) -> f32 { return S[O_alpha + k * ncell() + c]; }
 
 // ----- tables des phases (T_PH + k * PH_STRIDE) -----
@@ -375,14 +412,15 @@ fn cell_sync(c: u32) {
     }
 }
 
-// ----- remplissages (équilibre p, T) -----
+// ----- remplissages (équilibre p, T), dans la place que laissent les corps (miroir de fill_pure, fill_mixture) -----
 fn fill_alpha(c: u32, kk: u32, t: f32) {
     // phase pure kk
     let pr = S[O_prel + c];
     let n = ncell();
+    let room = fluid_room(c);
     for (var k = 0u; k < P.np; k++) {
         var m = 0.0;
-        if (k == kk) { m = rho_k(k, pr, t); }
+        if (k == kk) { m = room * rho_k(k, pr, t); }
         S[O_mass + k * n + c] = m;
     }
     set_cell_temp(c, t);
@@ -391,8 +429,9 @@ fn amb_alpha(k: u32) -> f32 { return T[T_AMB + k]; }
 fn fill_ambient(c: u32, t: f32) {
     let pr = S[O_prel + c];
     let n = ncell();
+    let room = fluid_room(c);
     for (var k = 0u; k < P.np; k++) {
-        S[O_mass + k * n + c] = amb_alpha(k) * rho_k(k, pr, t);
+        S[O_mass + k * n + c] = room * amb_alpha(k) * rho_k(k, pr, t);
     }
     set_cell_temp(c, t);
 }

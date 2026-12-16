@@ -94,6 +94,8 @@ fn cond_rate(c: u32) -> f32 {
             if (q == 0u) { ii += 1; } else if (q == 1u) { ii -= 1; } else if (q == 2u) { jj += 1; } else { jj -= 1; }
             let inside = ii >= 0 && jj >= 0 && ii < i32(P.nx) && jj < i32(P.ny);
             let b = cidx(u32(clamp(ii, 0, i32(P.nx) - 1)), u32(clamp(jj, 0, i32(P.ny) - 1)));
+            // corps fixes : la chaleur ne passe que par la part ouverte de la face (sauf entre deux solides, miroir de conduct)
+            let op = select(opening(c, b), 1.0, s >= 0 && is_solid(b));
             for (var h = 0u; h < P.ng; h++) {
                 let nb = select(vec2<f32>(0.0, 0.0), cond_ak(h, b), inside);
                 var kl = 0.0; if (na.y + nb.y > 0.0) { kl = 2.0 * na.y * nb.y / (na.y + nb.y); }
@@ -101,7 +103,7 @@ fn cond_rate(c: u32) -> f32 {
                 let kg0 = gmember(gq, 0u); let kh0 = gmember(h, 0u);
                 let fa = min(na.x / max(grain_amax(kg0), 1e-6), 1.0); let fb = min(nb.x / max(grain_amax(kh0), 1e-6), 1.0);
                 let kr = select(0.0, 2.0 * bed_rad_k(0.5 * (max(grain_d(kg0), 1e-6) + max(grain_d(kh0), 1e-6)), ta, tgrp(h, b), fa, fb), rad);
-                sum += kl * na.x * nb.x + kr;
+                sum += op * (kl * na.x * nb.x + kr);
             }
         }
         r = max(r, select(0.0, sum / (cap * P.dx * P.dx), on));
@@ -183,6 +185,7 @@ fn k_cond_step(@builtin(global_invocation_id) g: vec3<u32>) {
             let inside = ii >= 0 && jj >= 0 && ii < i32(P.nx) && jj < i32(P.ny);
             let b = cidx(u32(clamp(ii, 0, i32(P.nx) - 1)), u32(clamp(jj, 0, i32(P.ny) - 1)));
             var ngb = P.ng; if (is_solid(b)) { ngb = 1u; }
+            let op = select(opening(c, b), 1.0, s >= 0 && is_solid(b));
             for (var h = 0u; h < P.ng; h++) {
                 let ab = select(0.0, S[O_agc + ndx(h, b)], inside && h < ngb && S[O_agc + ndx(h, b)] > 0.0);
                 let kb = S[O_kc2 + ndx(h, b)];
@@ -192,7 +195,7 @@ fn k_cond_step(@builtin(global_invocation_id) g: vec3<u32>) {
                 let kg0 = gmember(gq, 0u); let kh0 = gmember(h, 0u);
                 let fa = min(aa / max(grain_amax(kg0), 1e-6), 1.0); let fb = min(ab / max(grain_amax(kh0), 1e-6), 1.0);
                 let kr = select(0.0, bed_rad_k(0.5 * (max(grain_d(kg0), 1e-6) + max(grain_d(kh0), 1e-6)), tcv, S[src + ndx(h, b)], fa, fb), rad);
-                de += (kl * aa * ab + kr) * (S[src + ndx(h, b)] - tcv) / dx2;
+                de += op * ((kl * aa * ab + kr) * (S[src + ndx(h, b)] - tcv) / dx2);
             }
         }
         if (gq < ngc) {
@@ -434,7 +437,8 @@ fn do_transfer(c: u32, q: u32, dm: f32, t_vap: f32, chi: f32) {
     S[O_acc_tr + q * n + c] += dm * P.dx * P.dx;
     cell_sync(c);
 }
-// volume de la cellule à la pression relative pr, températures de groupe courantes
+// volume des FLUIDES de la cellule à la pression relative pr, températures de groupe courantes (corps fixes : à comparer à la place
+// qu'ils laissent, fluid_room ; le CPU ajoute leur volume, cell_volume)
 fn cell_vol_at(c: u32, pr: f32) -> f32 {
     var v = 0.0;
     for (var k = 0u; k < P.np; k++) { let m = mass(k, c); if (m > 0.0) { v += m / rho_k(k, pr, ptemp(k, c)); } }
@@ -524,9 +528,9 @@ fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_in
                 let ps = psat_q(q, t);
                 if (S[O_clamped + c] > 0.5 && p <= 1.01 * ps) {
                     let vv = cell_vol_at(c, ps - p0());
-                    if (vv < 1.0) {
+                    if (vv < fluid_room(c)) {
                         let den = max(1.0 / rho_k(vap, ps - p0(), t) - 1.0 / rho_k(liq, ps - p0(), t), 1e-12);
-                        cavity = min((1.0 - vv) / den, ml - dm);
+                        cavity = min((fluid_room(c) - vv) / den, ml - dm);
                         // même débit volumique maximal que la vaporisation (miroir du CPU)
                         cavity = min(cavity, rate_cap / den);
                         let dvc = cavity * den;
@@ -542,7 +546,7 @@ fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_in
                 let dv_unit = max(1.0 / rho_k(vap, pe - p0(), t) - 1.0 / rho_k(liq, pe - p0(), t), 1e-12);
                 if (dm > 0.0) {
                     let by_volume = P.pc_vol_lim / dv_unit;
-                    let clo = max((1.0 - vv) / denom, 0.0);
+                    let clo = max((fluid_room(c) - vv) / denom, 0.0);
                     var lim = clo;
                     if (al > 0.98 && bulk) { lim = max(clo, by_volume); }
                     dm = min(dm, lim);
@@ -550,7 +554,7 @@ fn k_phase_change(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_in
                     let dv = dm * dv_unit;
                     if (dv > 1e-3) { dtp = min(dtp, 0.5 * P.pc_vol_lim * dt / dv); }
                 } else {
-                    dm = -min(-dm, max((vv - 1.0) / denom, 0.0));
+                    dm = -min(-dm, max((vv - fluid_room(c)) / denom, 0.0));
                     dm = -min(-dm, min(P.pc_vol_lim, rate_cap) / dv_unit);
                     let dv = -dm * dv_unit;
                     if (dv > 1e-3) { dtp = min(dtp, 0.5 * P.pc_vol_lim * dt / dv); }
@@ -725,4 +729,100 @@ fn k_radiate(@builtin(global_invocation_id) g: vec3<u32>) {
         }
     }
     if (touched) { cell_sync(c); }
+}
+
+// ---------------------------------------------------------------- chaleur des corps fixes (miroir de exchange_body_heat)
+// Une température par corps (S[O_btemp + k], capacité M c_p), échangée avec le fluide des mailles que traverse son bord. T_BH : par
+// corps [début des entrées (depuis T_BH), nombre, conductivité, capacité], puis les entrées (maille, longueur du bord dans la maille),
+// calculées à l'envoi (bord immobile). Conductance du morceau de bord L k_h / dx (k_h moyenne harmonique du corps et du fluide),
+// partagée entre les groupes au prorata de leur part du volume ouvert ; implicite, corps et nœuds ensemble. Les corps échangent l'un
+// après l'autre, chaque nœud partant de sa température après les corps précédents (O_bh_tn), comme le CPU. Un seul fil (quelques
+// centaines de nœuds) ; bornes de boucle constantes (BH_NB, BH_EMAX) et sélections, sans « continue » (lavapipe).
+fn bh_open(c: u32) -> f32 {
+    var open = 0.0;
+    for (var g = 0u; g < P.ng; g++) { open += select(0.0, group_alpha(g, c), group_mass(g, c) > 0.0); }
+    return open;
+}
+// (w, C) du nœud (c, g) : w = G dt / (1 + G dt / C) ; (0, 0) sans nœud
+fn bh_w(c: u32, g: u32, l: f32, open: f32, kb: f32, dt: f32, dx2: f32) -> vec2<f32> {
+    if (!(open > 0.0) || group_mass(g, c) <= 0.0) { return vec2<f32>(0.0, 0.0); }
+    let t = S[O_bh_tn + g * ncell() + c];
+    let kf = group_kcond(g, c);
+    var hk = 0.0;
+    if (kb + kf > 0.0) { hk = 2.0 * kb * kf / (kb + kf); }
+    let gc = l * (group_alpha(g, c) / open) * hk / P.dx;
+    let cc = group_cap_at(g, c, t) * dx2;
+    if (!(gc > 0.0 && cc > 0.0)) { return vec2<f32>(0.0, 0.0); }
+    return vec2<f32>(dt * gc / (1.0 + gc * dt / cc), cc);
+}
+@compute @workgroup_size(1)
+fn k_body_heat() {
+    let n = ncell();
+    let dt = dtv();
+    let dx2 = P.dx * P.dx;
+    // température de départ des nœuds du bord, marques effacées
+    for (var k = 0u; k < BH_NB; k++) {
+        let st = T_BH + u32(T[T_BH + 4u * k]); let cnt = u32(T[T_BH + 4u * k + 1u]);
+        for (var e = 0u; e < BH_EMAX; e++) {
+            if (e < cnt) {
+                let c = u32(T[st + 2u * e]);
+                S[O_bh_mark + c] = 0.0;
+                for (var g = 0u; g < P.ng; g++) { S[O_bh_tn + g * n + c] = tgrp(g, c); }
+            }
+        }
+    }
+    for (var k = 0u; k < BH_NB; k++) {
+        let h = T_BH + 4u * k;
+        let st = T_BH + u32(T[h]); let cnt = u32(T[h + 1u]);
+        let kb = T[h + 2u]; let capb = T[h + 3u];
+        let on = capb > 0.0;
+        // T_b' (C_b + Σ w) = C_b T_b + Σ w T ; chaque nœud reçoit ensuite w (T_b' − T). T_b = hi + lo (deux f32) ; l'écart
+        // T_b' − T_b = Σ w (T − T_b) / (C_b + Σ w), petit devant T_b, est calculé à part (T − hi exact) : C_b T_b + Σ w T, puis
+        // la division, en perdaient ~10 % à chaque pas
+        let hi = S[O_btemp + k]; let lo = S[O_btemp + BH_NB + k];
+        var num = 0.0; var den = capb; var nodes = 0u;
+        for (var e = 0u; e < BH_EMAX; e++) {
+            if (on && e < cnt) {
+                let c = u32(T[st + 2u * e]); let l = T[st + 2u * e + 1u];
+                let open = bh_open(c);
+                for (var g = 0u; g < P.ng; g++) {
+                    let w = bh_w(c, g, l, open, kb, dt, dx2);
+                    if (w.x > 0.0) { num += w.x * ((S[O_bh_tn + g * n + c] - hi) - lo); den += w.x; nodes += 1u; }
+                }
+            }
+        }
+        if (on && nodes > 0u) {
+            // T_b' − hi, puis (hi, lo) ← hi + (lo + écart) sans perte (somme exacte de Dekker, |hi| ≥ |lo + écart|)
+            let x = lo + num / den;
+            let s = hi + x;
+            for (var e = 0u; e < BH_EMAX; e++) {
+                if (e < cnt) {
+                    let c = u32(T[st + 2u * e]); let l = T[st + 2u * e + 1u];
+                    let open = bh_open(c);
+                    for (var g = 0u; g < P.ng; g++) {
+                        let w = bh_w(c, g, l, open, kb, dt, dx2);
+                        if (w.x > 0.0) {
+                            let t = S[O_bh_tn + g * n + c];
+                            let d = (hi - t) + x;
+                            S[O_epsg + g * n + c] += w.x * d / dx2;
+                            S[O_bh_tn + g * n + c] = t + w.x * d / w.y;
+                            S[O_bh_mark + c] = 1.0;
+                        }
+                    }
+                }
+            }
+            S[O_btemp + k] = s;
+            S[O_btemp + BH_NB + k] = x - (s - hi);
+        }
+    }
+    // mailles touchées : ε, T, T_g (miroir de sync_cells)
+    for (var k = 0u; k < BH_NB; k++) {
+        let st = T_BH + u32(T[T_BH + 4u * k]); let cnt = u32(T[T_BH + 4u * k + 1u]);
+        for (var e = 0u; e < BH_EMAX; e++) {
+            if (e < cnt) {
+                let c = u32(T[st + 2u * e]);
+                if (S[O_bh_mark + c] > 0.5) { S[O_bh_mark + c] = 0.0; cell_sync(c); }
+            }
+        }
+    }
 }

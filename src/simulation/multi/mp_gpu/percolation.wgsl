@@ -175,13 +175,14 @@ fn k_dc_faces(@builtin(global_invocation_id) g: vec3<u32>) {
     if (f < nfu()) {
         let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
         var r = vec2<f32>(0.0, 0.0);
-        if (i > 0u && i < P.nx) { r = dc_face(cidx(i - 1u, j), cidx(i, j), P.gx); }
+        // (corps fixes : la percolation passe par la part ouverte de la face, miroir de darcy_faces)
+        if (i > 0u && i < P.nx) { r = dc_face(cidx(i - 1u, j), cidx(i, j), P.gx) * opening(cidx(i - 1u, j), cidx(i, j)); }
         S[O_dcu + f] = r.x; S[O_ddu + f] = r.y;
     }
     if (f < nfv()) {
         let i = f % P.nx; let j = f / P.nx;
         var r = vec2<f32>(0.0, 0.0);
-        if (j > 0u && j < P.ny) { r = dc_face(cidx(i, j - 1u), cidx(i, j), P.gy); }
+        if (j > 0u && j < P.ny) { r = dc_face(cidx(i, j - 1u), cidx(i, j), P.gy) * opening(cidx(i, j - 1u), cidx(i, j)); }
         S[O_dcv + f] = r.x; S[O_ddv + f] = r.y;
     }
 }

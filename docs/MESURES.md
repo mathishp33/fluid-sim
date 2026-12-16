@@ -146,6 +146,9 @@ Le GPU refait les mêmes formules en f32 ; on compare un pas parti du même éta
 | Poudre noire, braséro, feu de bois         | au chiffre imprimé près                                                             | 0.2 % ; 0.04–0.3 % ; 0.1–3 %                                                |
 | Explosion H2 confinée                      | 2e-2 (une cellule qui s'enflamme franchit un seuil chimique d'un côté de l'arrondi) | ~1e-6 ailleurs                                                              |
 | Chauffage à 2000 °C, ébullition sur plaque | 5e-3 ; 5e-4 (bulles sous-maille à un seuil d'arrondi)                               | ordre de grandeur (le CPU contre lui-même, perturbé de 1e-9, varie autant)  |
+| Corps fixes, rupture de barrage            | masses 9e-7 ; T 2e-3 K ; p 0.05 Pa                                                  | 0.3 s : centre de masse de l'eau à 1e-7 m, énergie cinétique à 1.4e-5       |
+| Corps d'acier chauds dans l'eau            | —                                                                                   | 0.3 s : températures des corps à 1e-4 K, énergie conservée à 9e-5           |
+| Disque fixe immergé                        | —                                                                                   | poussée 27.6873 N/m des deux côtés (ρ g A = 27.6873)                        |
 
 ## 7. Vitesse de calcul
 
@@ -177,6 +180,10 @@ Pas du CPU avant → après les corrections de l'audit numérique (AUDIT.md § 1
 | Flamme de prémélange (méthane–air) | 1135 → 807 (−29 %) | 474 → 367 (−23 %) |
 | Effondrement d'une colonne de sable | 578 → 488 (−16 %) | 287 → 261 (−9 %) |
 | Feu de charbon sur grille | 1661 → 1110 (−33 %) | 737 → 537 (−27 %) |
+
+Corps fixes sur le GPU (2026-12-16) : `experiences/obstacles.exp` (rupture de barrage en 120 × 80 contre deux corps fixes, 2 s),
+88.9 s sur 8 fils CPU (4195 pas, 21 ms/pas), 58.5 s sur la Radeon intégrée (4236 pas, 14 ms/pas) ; mêmes relevés à quelques %
+près (eau au-delà du muret au bout de 2 s : 11.26 et 11.39 kg/m).
 
 ## À mesurer
 
