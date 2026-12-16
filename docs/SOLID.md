@@ -1092,6 +1092,84 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   référence.
 - Reste : les corps libres, étape (e).
 
+**Liaisons et ressorts (fait le 2026-12-16).** But : des mécanismes de toutes sortes entre corps libres — chaînes et boucles
+articulées, glissières, corps soudés, tiges sans masse, engrenages et courroies, ressorts, cordes, amortisseurs, rappels de
+torsion — et non plus les seuls mécanismes à un degré de liberté (`mécanisme`, corps menés par un angle).
+- Méthodes comparées :
+  - coordonnées réduites (un angle par articulation, équation de Lagrange du mécanisme) : exactes, mais à écrire pour chaque
+    topologie ; une boucle fermée (quadrilatère, bielle-manivelle libre) y devient une équation algébrique à tenir à part ;
+  - liaisons en ressorts raides (pénalité) : simples, mais le pas suit la raideur (le moindre écart à la liaison doit se
+    corriger en quelques pas), ou il faut un amortissement numérique ; écarté (stabilité et conservation d'abord) ;
+  - coordonnées maximales et multiplicateurs de Lagrange (Box2D, Bullet, ODE) : chaque corps garde ses trois mouvements,
+    chaque liaison les contraint par des équations C(x) = 0 ; chaînes et boucles s'écrivent de la même façon. Retenu : le
+    couplage avec la pression travaille déjà corps par corps (trois inconnues par corps libre dans le terme de rang faible).
+- Liaisons (`mp_links.rs`, `Joint`) : articulation (2 équations), glissière (2), pivot glissant (1), soudure (3), tige sans
+  masse (1), rapport de rotation ω_B = k ω_A (1 ; engrenage k < 0, courroie k > 0, sans dents), entre deux corps ou entre un
+  corps et le décor. Jacobiennes exactes de C par rapport à (Vx, Vy, ω) de chaque corps, autour de son centre de masse.
+- Vitesses : les corps libres reliés (liaisons et ressorts, composantes connexes) forment un GROUPE. Sa vitesse de fin de pas
+  minimise ½ Vᵀ K V − Vᵀ b sous G V = g, K = M + dt D et b = M Vⁿ + dt F (ce que chaque corps apporte déjà à la projection),
+  dans les mouvements permis de chaque corps (axes bloqués, pivot propre) V = B y :
+  y = H⁻¹ (Bᵀ b + G_rᵀ μ), μ = S⁺ (g − G_r H⁻¹ Bᵀ b), H = Bᵀ K B, G_r = G B, S = G_r H⁻¹ G_rᵀ.
+  - S⁺ : pseudo-inverse (Jacobi, valeurs propres sous 1e-10 de la plus grande écartées), pour les liaisons redondantes (une
+    soudure doublée, un parallélogramme articulé) ; les lignes de G sont normées dans la métrique H⁻¹.
+  - Dans la projection, la mobilité du groupe, W = B (H⁻¹ − H⁻¹ G_rᵀ S⁺ G_r H⁻¹) Bᵀ, remplace celle de chaque corps dans le
+    terme de rang faible : la pression et le mécanisme se résolvent ensemble, la masse ajoutée reste implicite, sans itération
+    entre le fluide et le mécanisme. La vitesse s'écrit V = v0 − dt W s (s : les forces de pression sur les corps), et les
+    forces des liaisons, μ/dt le long de G, ne travaillent pas.
+  - Cible de vitesse : g = G V̂ − (C(x̃) − C(x))/h, x̃ la pose qu'atteindrait chaque corps en un pas à sa vitesse actuelle V̂
+    (`predicted_pose`, pivot propre compris) : la vitesse obtenue est la corde du pas qui vient, qui garde C au second ordre
+    (SHAKE ; Ryckaert, Ciccotti et Berendsen 1977). Avec g = 0 (la tangente à la pose du début du pas), le pas sortait de la
+    liaison d'ordre h² V²/R ; la projection des positions reprenait cet écart sans toucher la vitesse, et la part de vitesse
+    hors de la liaison qui en restait était retirée au pas suivant : une perte d'énergie relative (ω h)² par pas (erreur
+    numérique). Un quadrilatère articulé perdait ainsi 30 % de son énergie en 1.5 s, 5.07 J/m en 2 s hors du travail de
+    l'air ; avec la cible prédictive, 0.03 J/m. L'écart C(x) n'entre pas dans g (il donnerait une vitesse C/h, une poussée
+    à chaque pas) : la projection des positions le reprend.
+- Positions (`project_links`) : après le déplacement des corps, les corps d'un groupe sont ramenés sur leurs liaisons par
+  Gauss–Newton, la plus petite correction pour l'énergie cinétique (métrique de la masse, dans les mouvements permis), jusqu'à
+  1e-9 maille (10 itérations au plus) ; avant le calcul des fractions de maille.
+- Ressorts (`Spring`) : linéaires entre deux points, F = k (L − L0) + c L̇ le long de la ligne (une corde ne tire qu'au-delà de
+  L0) ; de torsion, Γ = k (Δθ − a0) + c Δω. La raideur est explicite, comme les forces des contacts (saute-mouton : sans perte
+  d'énergie), avec une borne du pas, h ≤ T/20, T = 2π/√(k Σ g·M⁻¹g) sur les corps libres de ses extrémités (sans la masse
+  ajoutée ni les liaisons, qui allongent la période : borne prudente ; écart de période (ω h)²/24 ≈ 0.4 % au plus).
+  L'amortisseur est implicite : K += dt c g gᵀ, stable quel que soit c.
+- Contacts : les deux corps d'une liaison ne se touchent pas (les pièces d'une articulation se recouvrent). Un corps relié
+  entraîne son groupe : la masse effective de ses contacts est celle du groupe sous les liaisons, 1/(eᵀ W e), et la charge des
+  ressorts règle la raideur d'un contact qui naît. Une roue de 1.4 kg/m sous une caisse de 9 kg/m (4.2 fois son poids), réglée
+  sur sa seule masse, s'enfonçait hors de la peau de contact ; elle se pose maintenant à 5e-5 m de sa place, articulée ou
+  suspendue (BUGFIXES.md). Au passage, une maille solide rendait un sommet par sa face exposée la plus lointaine : un corps
+  entré dans une étagère d'une maille y restait.
+- Protocole : `liaison <type> entre X [(x, y)] et Y [(x, y)] …` et `ressort | corde | amortisseur | ressort de torsion entre …`
+  (EXPERIENCES.md), relevés `liaison "L" fx | fy | force | couple`, `ressort "R" longueur | angle | tension | couple | énergie`,
+  `corps n fx | fy | couple liaisons` ; état complet en version 31.
+- Validations (`mp_links.rs`, `mp_experiment_tests.rs`), maille de 1 cm dans l'air sauf mention :
+  - disque d'acier sur une tige sans masse : période 0.6355 s (point matériel 0.6356), écart à la tige 4e-17 m, amplitude
+    × 0.99920 en 1 s (× 0.99287 avec la cible tangente) ;
+  - double pendule (deux disques, deux tiges) lâché sur chacun de ses modes à 4° : 0.8291 et 0.3460 s, contre 0.8292 et
+    0.3464 s pour le double pendule idéal intégré en RK4 avec ses équations non linéaires (à cette amplitude, la linéarisation
+    s'écarte déjà de 0.9 % pour le mode rapide) ; rapports d'amplitude ±√2 à 5 % près. Mode rapide, aux pas ≤ 10, 5, 2.5,
+    1.25 ms : −0.113, −0.019, +0.005, +0.011 % : ordre 2, jusqu'à l'écart que l'air y met ;
+  - masse sur un ressort : 0.2499 s dans l'air (2π √(m/k) = 0.2500 s) ; dans l'eau, masse ajoutée apparente C_a 0.68, 0.88 et
+    0.98 à 3, 6 et 12 mailles par diamètre (1 pour un cylindre) ;
+  - ressort amorti à ζ = 0.05 : décréments logarithmiques 0.319, 0.311, 0.313 (2πζ/√(1 − ζ²) = 0.3146) ;
+  - bloc sur une glissière inclinée de 30° : 0.22109 m parcourus (g sin α t²/2 = 0.22117), à 2e-16 m de l'axe ;
+  - bras sur un pivot glissant horizontal : aucune force horizontale, il tourne autour de son centre de masse, période 0.2867 s
+    contre 0.2872 s par l'équation exacte (RK4) ;
+  - quadrilatère articulé libre : E − E₀ − W (W : travail de l'air) ≤ 2.8e-3 de son amplitude d'énergie aux rebroussements de
+    la manivelle, écart aux articulations 9.5e-12 m ;
+  - engrenage −1/2 entre deux disques sur des pivots : rapport tenu à 3e-15, énergie de rotation × 0.99998 ;
+  - deux plaques soudées en équerre qui tombent : pose relative tenue à 1e-11, chute 0.19645 m (g t²/2 = 0.19687, l'air) ;
+  - par le protocole : un bras articulé au décor, un disque au bout d'une tige, un ressort : l'articulation porte 101.19 N/m
+    pour un poids de 101.20 N/m ; une soudure et une glissière posées sans point tiennent leurs corps tels qu'ils sont posés.
+  - Diagnostics (essais ignorés) : le travail de l'air sur le quadrilatère ne dépend ni de l'épaisseur des barres ni de la
+    maille ; un bras seul sur une articulation au décor et le même bras sur son pivot propre donnent le même mouvement, un bras
+    fait de deux moitiés soudées aussi.
+- Exemples : `pendule_double.exp` (deux doubles pendules lâchés à 0.1° d'écart : le chaos ; composant `maillon.exp`),
+  `triple_pendule.exp` (dans l'eau, qui l'éteint ; pendue, la première tige porte le poids apparent des billes),
+  `volet.exp` (plaque articulée retenue par un ressort de torsion dans un courant d'eau), `suspension.exp` (voiture suspendue
+  et voiture rigide sur une arête de 1 cm : la caisse suspendue monte de 5 mm, la rigide saute de 11 mm et cale presque ;
+  composant `roue_suspendue.exp`).
+- Sur le GPU : les corps libres, donc les liaisons et les ressorts, restent sur le CPU.
+
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone), et leurs unions et différences (corps composés,

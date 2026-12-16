@@ -261,6 +261,10 @@ pub enum Measure {
     Var { var: usize, label: Option<String> },
     /// grandeur d'un mécanisme (par son nom, ou par son rang dans l'ordre de pose : parmi tous, `any`, ou parmi les vilebrequins)
     Crank { who: Who, q: CrankQty, label: Option<String>, any: bool },
+    /// force ou couple d'une liaison (par son nom, ou son rang dans l'ordre de pose)
+    Joint { who: Who, q: JointQty, label: Option<String> },
+    /// longueur, tension ou énergie d'un ressort (corde, amortisseur ; par son nom, ou son rang dans l'ordre de pose)
+    Spring { who: Who, q: SpringQty, label: Option<String> },
 }
 
 /// Corps ou vilebrequin d'un relevé : son rang dans l'ordre de pose (à partir de 0 ; « corps 2 » est le rang 1) ou son nom (option
@@ -298,6 +302,8 @@ pub enum ForcePart {
     Fluid,
     Contact,
     Law,
+    /// liaisons et ressorts (mp_links.rs)
+    Links,
     Total,
 }
 
@@ -307,6 +313,7 @@ impl ForcePart {
             ForcePart::Fluid => "",
             ForcePart::Contact => " contact",
             ForcePart::Law => " loi",
+            ForcePart::Links => " liaisons",
             ForcePart::Total => " total",
         }
     }
@@ -433,14 +440,16 @@ impl BodyQty {
             let fluid = sim.body_force.get(k).copied().unwrap_or([f64::NAN; 3]);
             let contact = sim.body_contact.get(k).copied().unwrap_or([0.0; 3]);
             let law = sim.body_applied.get(k).copied().unwrap_or([0.0; 3]);
+            let links = sim.body_links.get(k).copied().unwrap_or([0.0; 3]);
             match p {
                 ForcePart::Fluid => fluid,
                 ForcePart::Contact => contact,
                 ForcePart::Law => law,
+                ForcePart::Links => links,
                 ForcePart::Total => {
                     let m = b.density(sim.reg.solids[b.material].rho) * b.shape.area();
                     let w = [m * sim.gravity[0], m * sim.gravity[1], 0.0];
-                    std::array::from_fn(|r| fluid[r] + contact[r] + law[r] + w[r])
+                    std::array::from_fn(|r| fluid[r] + contact[r] + law[r] + links[r] + w[r])
                 }
             }
         };
@@ -737,6 +746,10 @@ pub enum Action {
     Wheel(WheelSpec),
     /// pièce menée par un mécanisme, en formules : `pièce <forme> … sur "X" position "…" "…" angle "…"`
     Piece(PieceSpec),
+    /// liaison entre deux corps, ou entre un corps et le décor : `liaison <type> entre X … et Y …` (mp_links.rs)
+    Joint(JointSpec),
+    /// ressort, corde, amortisseur ou ressort de torsion : `ressort entre X … et Y … raideur k …` (mp_links.rs)
+    Spring(SpringSpec),
     /// action aux valeurs calculées (`{…}`, formules `calcs` dans l'ordre) : ses mots `toks` sont relus avec les valeurs de l'instant
     /// chaque fois qu'elle est faite ; `check` : la même lue avec ces valeurs à 1 (noms vérifiés au départ)
     Deferred { toks: Vec<super::mp_script::Tok>, calcs: Vec<Calc>, check: Box<Action> },
@@ -867,7 +880,13 @@ pub fn protocol_zones(proto: &Protocol, dx: f64) -> Vec<(Zone, [u8; 3])> {
                 v.push((zone.clone(), ZONE_PROBE))
             }
             Measure::Flux { a, b, .. } => v.push((Zone::Trait { pts: vec![*a, *b], r: 0.0 }, ZONE_PROBE)),
-            Measure::Stats | Measure::Body { .. } | Measure::Time { .. } | Measure::Var { .. } | Measure::Crank { .. } => {}
+            Measure::Stats
+            | Measure::Body { .. }
+            | Measure::Time { .. }
+            | Measure::Var { .. }
+            | Measure::Crank { .. }
+            | Measure::Joint { .. }
+            | Measure::Spring { .. } => {}
         }
     }
     v
@@ -934,6 +953,123 @@ pub fn zones_overlay(sim: &MultiphaseSim, zones: &[(Zone, [u8; 3])], k: usize) -
         }
     }
     o
+}
+
+/// Côté d'une liaison ou d'un ressort : un corps (son rang ou son nom) ou le décor (points fixes du domaine).
+#[derive(Clone, Debug, PartialEq)]
+pub enum LinkEnd {
+    Body(Who),
+    Ground,
+}
+
+impl LinkEnd {
+    fn label(&self) -> String {
+        match self {
+            LinkEnd::Body(w) => format!("le corps {}", w.label()),
+            LinkEnd::Ground => "le décor".into(),
+        }
+    }
+}
+
+/// Liaison : `liaison articulation | glissière | pivot glissant | soudure | tige | rapport | engrenage | courroie entre X
+/// [(x, y)] et Y [(x, y)] …`.
+/// `kind` : l'axe d'une glissière dans le repère du domaine, la longueur d'une tige (0 : celle de la pose) ; `at` : point
+/// d'ancrage (domaine) de chaque côté (le même pour une articulation, une glissière, une soudure : « en (x, y) » ; le centre du
+/// corps s'il n'est pas donné)
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointSpec {
+    pub kind: super::mp_links::JointKind,
+    pub ends: [LinkEnd; 2],
+    pub at: [Option<[f64; 2]>; 2],
+    pub name: Option<String>,
+}
+
+/// Ressort : `ressort | corde | amortisseur | ressort de torsion entre X [(x, y)] et Y [(x, y)] …`. Longueur (m) ou angle (rad) de
+/// repos NaN : ceux de la pose ; `at` : comme une liaison (centre du corps par défaut)
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpringSpec {
+    pub kind: super::mp_links::SpringKind,
+    pub ends: [LinkEnd; 2],
+    pub at: [Option<[f64; 2]>; 2],
+    pub name: Option<String>,
+}
+
+/// Grandeur relevée sur une liaison : force qu'elle exerce sur son second corps (N/m ; sur le premier, l'opposée), couple autour
+/// du centre de masse de ce corps (N).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JointQty {
+    Fx,
+    Fy,
+    Force,
+    Torque,
+}
+
+impl JointQty {
+    fn name(self) -> &'static str {
+        match self {
+            JointQty::Fx => "fx",
+            JointQty::Fy => "fy",
+            JointQty::Force => "force",
+            JointQty::Torque => "couple",
+        }
+    }
+    fn unit(self) -> &'static str {
+        match self {
+            JointQty::Torque => "N",
+            _ => "N/m",
+        }
+    }
+    fn value(self, sim: &MultiphaseSim, k: usize) -> f64 {
+        let Some(j) = sim.joints.get(k) else { return f64::NAN };
+        let r = j.reaction;
+        match self {
+            JointQty::Fx => r[0],
+            JointQty::Fy => r[1],
+            JointQty::Force => r[0].hypot(r[1]),
+            JointQty::Torque => r[2],
+        }
+    }
+}
+
+/// Grandeur relevée sur un ressort : longueur (m) ou angle (°) entre ses ancrages, tension (N/m, > 0 : il tire ; ressort de
+/// torsion : son couple, N), énergie élastique (J/m).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpringQty {
+    Length,
+    Angle,
+    Tension,
+    Torque,
+    Energy,
+}
+
+impl SpringQty {
+    fn name(self) -> &'static str {
+        match self {
+            SpringQty::Length => "longueur",
+            SpringQty::Angle => "angle",
+            SpringQty::Tension => "tension",
+            SpringQty::Torque => "couple",
+            SpringQty::Energy => "énergie",
+        }
+    }
+    fn unit(self) -> &'static str {
+        match self {
+            SpringQty::Length => "m",
+            SpringQty::Angle => "°",
+            SpringQty::Tension => "N/m",
+            SpringQty::Torque => "N",
+            SpringQty::Energy => "J/m",
+        }
+    }
+    fn value(self, sim: &MultiphaseSim, k: usize) -> f64 {
+        let Some(sp) = sim.springs.get(k) else { return f64::NAN };
+        match self {
+            SpringQty::Length => sp.extent,
+            SpringQty::Angle => sp.extent.to_degrees(),
+            SpringQty::Tension | SpringQty::Torque => sp.tension,
+            SpringQty::Energy => sp.energy(&sim.bodies),
+        }
+    }
 }
 
 /// Mécanisme nommé sans pièce (`mécanisme "X" …`) : ses roues et ses pièces s'y ajoutent (`roue … sur "X"`, `pièce … sur "X"`).
@@ -1655,6 +1791,14 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             set_contact_groups(sim, n0, spec.groups);
             Ok(n)
         }
+        Action::Joint(s) => {
+            add_joint(sim, s)?;
+            Ok(0)
+        }
+        Action::Spring(s) => {
+            add_spring(sim, s)?;
+            Ok(0)
+        }
         Action::Mechanism(s) => {
             let m = super::mp_mechanism::Mechanism::new(&s.name, s.angle_deg.to_radians(), s.omega, (!s.free).then_some(s.omega), s.inertia, s.load.clone());
             sim.add_mechanism(m)?;
@@ -2027,6 +2171,137 @@ fn groups_text(groups: Option<u32>) -> String {
     }
 }
 
+/// corps d'un côté de liaison ou de ressort : son indice, None pour le décor
+fn link_end(sim: &MultiphaseSim, e: &LinkEnd) -> Result<Option<usize>, String> {
+    match e {
+        LinkEnd::Ground => Ok(None),
+        LinkEnd::Body(w) => {
+            let k = w.find(sim.bodies.iter().map(|b| b.name.as_str()));
+            if k < sim.bodies.len() { Ok(Some(k)) } else { Err(format!("aucun corps « {} » ({} posés)", w.label(), sim.bodies.len())) }
+        }
+    }
+}
+
+/// Les deux côtés d'une liaison ou d'un ressort : (A, B, point de A, point de B), B un corps (le décor passe en A). Au moins un
+/// corps libre : les corps fixes, menés ou à mouvement imposé suivent leur loi.
+type Sides = (Option<usize>, usize, Option<[f64; 2]>, Option<[f64; 2]>);
+fn link_sides(sim: &MultiphaseSim, ends: &[LinkEnd; 2], at: &[Option<[f64; 2]>; 2], what: &str) -> Result<Sides, String> {
+    let (x, y) = (link_end(sim, &ends[0])?, link_end(sim, &ends[1])?);
+    let (a, b, pa, pb) = match (x, y) {
+        (_, Some(b)) => (x, b, at[0], at[1]),
+        (Some(b), None) => (None, b, at[1], at[0]),
+        (None, None) => return Err(format!("{what} : entre deux corps, ou entre un corps et le décor")),
+    };
+    if a == Some(b) {
+        return Err(format!("{what} : deux fois le même corps"));
+    }
+    if !sim.bodies[b].is_free() && a.is_none_or(|a| !sim.bodies[a].is_free()) {
+        return Err(format!("{what} : il faut au moins un corps « libre » (un corps fixe, mené ou à mouvement imposé suit sa loi)"));
+    }
+    Ok((a, b, pa, pb))
+}
+
+/// point d'ancrage d'un côté : donné, ou le centre du corps ; le décor demande son point
+fn link_point(sim: &MultiphaseSim, k: Option<usize>, p: Option<[f64; 2]>, what: &str) -> Result<[f64; 2], String> {
+    match (p, k) {
+        (Some(p), _) => Ok(p),
+        (None, Some(k)) => Ok(sim.bodies[k].pos),
+        (None, None) => Err(format!("{what} au décor : il faut son point d'attache (x, y)")),
+    }
+}
+
+/// Pose une liaison (`liaison …`) : ancrages pris dans le repère de chaque corps à sa pose actuelle, écart d'angle gardé (soudure,
+/// glissière, rapport) pris à cette pose.
+fn add_joint(sim: &mut MultiphaseSim, s: &JointSpec) -> Result<(), String> {
+    use super::mp_links::{anchor_of, Joint, JointKind};
+    let what = format!("liaison {}", s.kind.name());
+    let (a, b, pa, pb) = link_sides(sim, &s.ends, &s.at, &what)?;
+    // une tige va d'un point à l'autre (le centre d'un corps sans point) ; les autres liaisons tiennent les deux corps en un même
+    // point, « en (x, y) » ou le centre de B
+    let (qa, qb) = if matches!(s.kind, JointKind::Rod { .. }) {
+        (link_point(sim, a, pa, &what)?, link_point(sim, Some(b), pb, &what)?)
+    } else {
+        let q = pa.or(pb).unwrap_or(sim.bodies[b].pos);
+        (q, q)
+    };
+    let kind = match &s.kind {
+        JointKind::Slider { axis } | JointKind::Rail { axis } => {
+            // axe donné dans le domaine : dans le repère de A
+            let n = axis[0].hypot(axis[1]);
+            if !(n > 0.0) {
+                return Err(format!("{what} : axe nul"));
+            }
+            let (sn, cs) = a.map_or(0.0, |k| sim.bodies[k].angle).sin_cos();
+            let local = [(cs * axis[0] + sn * axis[1]) / n, (-sn * axis[0] + cs * axis[1]) / n];
+            if matches!(s.kind, JointKind::Rail { .. }) { JointKind::Rail { axis: local } } else { JointKind::Slider { axis: local } }
+        }
+        JointKind::Rod { length } => {
+            let l = if *length > 0.0 { *length } else { (qb[0] - qa[0]).hypot(qb[1] - qa[1]) };
+            if !(l > 0.0) {
+                return Err(format!("{what} : ses deux points sont confondus (longueur nulle)"));
+            }
+            JointKind::Rod { length: l }
+        }
+        k => k.clone(),
+    };
+    let mut j = Joint {
+        name: s.name.clone().unwrap_or_default(),
+        kind,
+        a,
+        b,
+        anchor_a: anchor_of(&sim.bodies, a, qa),
+        anchor_b: anchor_of(&sim.bodies, Some(b), qb),
+        angle0: 0.0,
+        reaction: [0.0; 3],
+    };
+    j.take_pose(&sim.bodies);
+    sim.joints.push(j);
+    Ok(())
+}
+
+/// Pose un ressort (`ressort …`, `corde …`, `amortisseur …`, `ressort de torsion …`) : longueur ou angle de repos de la pose s'ils
+/// ne sont pas donnés.
+fn add_spring(sim: &mut MultiphaseSim, s: &SpringSpec) -> Result<(), String> {
+    use super::mp_links::{anchor_of, Spring, SpringKind};
+    let torsion = matches!(s.kind, SpringKind::Torsion { .. });
+    let what = match s.kind {
+        SpringKind::Linear { rope: true, .. } => "corde",
+        SpringKind::Linear { k, .. } if k == 0.0 => "amortisseur",
+        SpringKind::Linear { .. } => "ressort",
+        SpringKind::Torsion { .. } => "ressort de torsion",
+    };
+    let (a, b, pa, pb) = link_sides(sim, &s.ends, &s.at, what)?;
+    // (un ressort de torsion n'a pas de point : ses ancrages ne servent pas)
+    let qa = if torsion { pa.unwrap_or([0.0; 2]) } else { link_point(sim, a, pa, what)? };
+    let qb = link_point(sim, Some(b), pb, what)?;
+    let mut sp = Spring {
+        name: s.name.clone().unwrap_or_default(),
+        kind: s.kind.clone(),
+        a,
+        b,
+        anchor_a: if torsion { [0.0; 2] } else { anchor_of(&sim.bodies, a, qa) },
+        anchor_b: if torsion { [0.0; 2] } else { anchor_of(&sim.bodies, Some(b), qb) },
+        tension: 0.0,
+        extent: 0.0,
+    };
+    let rest = sp.line(&sim.bodies).0.c;
+    match &mut sp.kind {
+        SpringKind::Linear { l0, .. } if l0.is_nan() => *l0 = rest,
+        SpringKind::Torsion { a0, .. } if a0.is_nan() => *a0 = rest,
+        _ => {}
+    }
+    if let SpringKind::Linear { l0, .. } = sp.kind {
+        if l0 <= 0.0 && rest <= 0.0 {
+            return Err(format!("{what} : ses deux points sont confondus"));
+        }
+    }
+    // (relevés avant le premier pas : longueur et tension élastique de la pose)
+    sp.extent = rest;
+    sp.tension = sp.line(&sim.bodies).1;
+    sim.springs.push(sp);
+    Ok(())
+}
+
 fn add_wheel(sim: &mut MultiphaseSim, s: &WheelSpec) -> Result<usize, String> {
     use super::mp_mechanism::Rim;
     let mat = find_solid(sim, &s.material)?;
@@ -2211,6 +2486,8 @@ enum ProbeKind {
     /// mécanisme : nommé, ou de rang donné parmi tous (true) ou parmi les vilebrequins (false)
     Crank(Who, CrankQty, bool),
     Body(Who, BodyQty),
+    Joint(Who, JointQty),
+    Spring(Who, SpringQty),
     /// force du fluide sur les mailles solides parmi `cells`, composante 0 (x) ou 1 (y)
     SolidForce(usize),
     /// débit à travers des faces : fluide pur (sinon tous), massique, faces de u (ligne verticale) ou de v ; par face, son indice et
@@ -2651,6 +2928,8 @@ impl Probe {
         match &self.kind {
             ProbeKind::Crank(who, q, any) => return q.value(sim, mechanism_index(sim, who, *any)),
             ProbeKind::Body(who, q) => return q.value(sim, who.find(sim.bodies.iter().map(|b| b.name.as_str()))),
+            ProbeKind::Joint(who, q) => return q.value(sim, who.find(sim.joints.iter().map(|j| j.name.as_str()))),
+            ProbeKind::Spring(who, q) => return q.value(sim, who.find(sim.springs.iter().map(|s| s.name.as_str()))),
             _ => {}
         }
         if let ProbeKind::Flux { phase, mass, vertical, faces, slots, last } = &self.kind {
@@ -2689,7 +2968,7 @@ impl Probe {
             ProbeKind::Front(k, dir) => front_value(sim, k, dir, &self.cells),
             ProbeKind::Time => sim.time,
             ProbeKind::Var(k) => vals.get(k + 1).copied().unwrap_or(f64::NAN),
-            ProbeKind::Crank(..) | ProbeKind::Body(..) => unreachable!(),
+            ProbeKind::Crank(..) | ProbeKind::Body(..) | ProbeKind::Joint(..) | ProbeKind::Spring(..) => unreachable!(),
             ProbeKind::SolidForce(axis) => solid_force(sim, &self.cells)[axis],
             ProbeKind::Point(q, p) => point_value(sim, q, p, self.cells[0], self.fluid_only),
             ProbeKind::Q(q, red) => {
@@ -3138,6 +3417,14 @@ impl Runner {
                 let what = if *any { "mécanisme" } else { "vilebrequin" };
                 let name = label.clone().unwrap_or_else(|| format!("{what} {} {}", who.label(), q.name()));
                 (Probe { kind: ProbeKind::Crank(who.clone(), *q, *any), cells: vec![], fluid_only: false }, name, q.unit().to_string())
+            }
+            Measure::Joint { who, q, label } => {
+                let name = label.clone().unwrap_or_else(|| format!("liaison {} {}", who.label(), q.name()));
+                (Probe { kind: ProbeKind::Joint(who.clone(), *q), cells: vec![], fluid_only: false }, name, q.unit().to_string())
+            }
+            Measure::Spring { who, q, label } => {
+                let name = label.clone().unwrap_or_else(|| format!("ressort {} {}", who.label(), q.name()));
+                (Probe { kind: ProbeKind::Spring(who.clone(), *q), cells: vec![], fluid_only: false }, name, q.unit().to_string())
             }
             Measure::Var { var, label } => {
                 let name = label.clone().unwrap_or_else(|| self.proto.vars.get(*var).cloned().unwrap_or_default());
@@ -4766,6 +5053,23 @@ fn describe(a: &Action) -> String {
         Action::Periodic { period, start, action, .. } if period.is_infinite() => format!("à {} s : {}", fmt_num(start.unwrap_or(0.0)), describe(action)),
         Action::Periodic { period, action, .. } => format!("toutes les {} s : {}", fmt_num(*period), describe(action)),
         Action::Deferred { .. } => "action aux valeurs calculées".into(),
+        Action::Joint(s) => {
+            let pts: Vec<String> = s.at.iter().flatten().map(|p| fmt_point(*p)).collect();
+            let at = if pts.is_empty() { String::new() } else { format!(" en {}", pts.join(" et "))};
+            let name = s.name.as_ref().map_or(String::new(), |n| format!(" « {n} »"));
+            format!("liaison {}{name} entre {} et {}{at}", s.kind.name(), s.ends[0].label(), s.ends[1].label())
+        }
+        Action::Spring(s) => {
+            use super::mp_links::SpringKind;
+            let name = s.name.as_ref().map_or(String::new(), |n| format!(" « {n} »"));
+            let what = match s.kind {
+                SpringKind::Linear { rope: true, k, .. } => format!("corde de raideur {} N/m²", fmt_num(k)),
+                SpringKind::Linear { k, c, .. } if k == 0.0 => format!("amortisseur de {} N·s/m²", fmt_num(c)),
+                SpringKind::Linear { k, .. } => format!("ressort de raideur {} N/m²", fmt_num(k)),
+                SpringKind::Torsion { k, .. } => format!("ressort de torsion de raideur {} N/rad", fmt_num(k)),
+            };
+            format!("{what}{name} entre {} et {}", s.ends[0].label(), s.ends[1].label())
+        }
         Action::Mechanism(s) => {
             let how = if s.free { "libre".to_string() } else { format!("mené à {} tr/min", fmt_num(s.omega * 60.0 / std::f64::consts::TAU)) };
             format!("mécanisme « {} » — {how}", s.name)

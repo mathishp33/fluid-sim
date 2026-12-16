@@ -1,0 +1,20 @@
+# Volet : une plaque de 10 × 1 cm, articulée en bas sur le fond d'un canal d'eau et retenue par un ressort de torsion (liaison
+# « charnière » au décor, ressort « rappel » de 2 N par radian et par mètre de profondeur, amorti), plie sous un courant de
+# 0.3 m/s. En 0.2 s, elle penche de 20° vers l'aval ; pendant que l'écoulement s'établit dans le canal, elle s'ouvre jusqu'à
+# 70° (vers 1.4 s) puis revient ; ensuite, elle bat autour de 27° (de 19 à 41°, période 0.5 s), là où le couple du ressort
+# (≈ 1 N) équilibre celui de la poussée de l'eau sur la charnière (≈ 22 N/m à mi-hauteur de la plaque). Maille de 1 cm :
+# une demi-minute de calcul.
+#   fluid-sim experience experiences/volet.exp
+
+départ scénario "Cuve vide" grille 80 x 30 maille 1 cm
+remplir partout avec "eau" à 20 °C
+bord gauche entrée (0.3, 0) m/s "eau"
+bord droite ouvert
+bord haut mur
+
+corps rect (0.295, 0.015) (0.305, 0.115) "acier" libre masse volumique 1500 nom "volet"
+liaison articulation entre "volet" et décor en (0.3, 0.02) nom "charnière"
+ressort de torsion entre "volet" et décor raideur 2 amortissement 0.02 nom "rappel"
+
+mesurer toutes les 10 ms : corps "volet" angle, ressort "rappel" couple, liaison "charnière" fx, liaison "charnière" fy, corps "volet" couple
+simuler 6 s

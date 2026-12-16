@@ -197,6 +197,14 @@ CONDITIONS INITIALES ET ACTIONS (instantanées)
   roue (x, y) rayon 3.6 cm [\"acier\"] sur \"train\" [rapport k] | engrène \"pignon\"   [dents 12 | pales 8 longueur 3 cm [épaisseur 1 cm]] [nom \"pignon\"]
         (dents en développante, module 2r/n d'au moins trois mailles ; engrène : sens inverse, rapport des rayons)
   pièce rect (x1, y1) (x2, y2) [\"acier\"] sur \"train\" position \"x0 + 0.02*theta\" \"y0\" [angle \"a0 + angle\"]   (formules de la rotation)
+  liaison articulation entre \"bras\" et décor en (x, y)   (entre deux corps, ou un corps et le décor ; un corps : \"nom\" ou numéro ;
+        au moins un corps libre) · liaison glissière | pivot glissant entre X et Y [en (x, y)] axe (1, 0) | angle 30   (pivot glissant : il tourne)
+        · liaison soudure entre X et Y [en (x, y)]
+        · liaison tige entre X [(x1, y1)] et Y [(x2, y2)] [longueur L]   (tige sans masse ; sans point, le centre du corps)
+        · liaison engrenage | courroie | rapport entre X et Y rapport 0.5   (ω de Y = −0.5 | +0.5 | 0.5 × ω de X) — [nom \"L\"]
+  ressort entre X [(x1, y1)] et Y [(x2, y2)] raideur 2000 [longueur 10 cm] [amortissement 5]   (N/m², N·s/m² : par mètre de profondeur ;
+        longueur de repos : celle de la pose) · corde entre … raideur 1e5 [longueur L]   (ne tire qu'au-delà de L)
+        · amortisseur entre … amortissement 20 · ressort de torsion entre X et Y raideur 2 [angle 30] [amortissement 0.1]   (N/rad) — [nom \"R\"]
   effacer <zone>     allumer <zone> [à 2200 K]    vitesse <zone> (vx, vy) m/s
   puits <zone> [0.2 m/s]   grille <zone> [trous 1 cm] [ouverte 0.6]
   émetteur <zone> \"eau\" (0, 1) m/s [à T]   (buse : ajoute son fluide au débit v·A, à la pression du lieu)
@@ -244,7 +252,9 @@ TEMPS, MESURES, SORTIES
   mesurer toutes les 10 ms : stats, T en (x, y), moyenne|max|min|somme <grandeur> dans <zone>, masse \"eau\" [dans <zone>] [comme \"nom\"]
      grandeurs : T, p, vx, vy, vitesse, rho, fraction \"fluide\", chaleur ; temps (temps simulé, pour les conditions)
      corps 1 x|y|angle|vx|vy|rotation|fx|fy|couple|température   (position, vitesse, force du fluide, température du 1er corps posé)
-     corps 1 fx|fy|couple contact|loi|total   (force des contacts, de la loi en formule, ou bilan avec le poids : M a d'un corps libre)
+     corps 1 fx|fy|couple contact|loi|liaisons|total   (force des contacts, de la loi en formule, des liaisons et ressorts, ou bilan avec le
+        poids : M a d'un corps libre)
+     liaison \"L\" fx|fy|force|couple   (force de la liaison sur son second corps) · ressort \"R\" longueur|angle|tension|couple|énergie
      vilebrequin 1 angle|tours|rotation|couple|puissance   (angle depuis le point mort haut, de 0 à 360°) · mécanisme \"train\" …
      corps \"bille\" y · vilebrequin \"gauche\" angle   (par leur nom)
   mesurer : <mesures>   (colonnes à la période d'une autre ligne : celles d'un composant) · mesurer toutes les 10 ms   (la période seule)

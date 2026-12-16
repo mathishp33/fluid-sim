@@ -93,6 +93,10 @@ pub struct MultiphaseSim {
     pub bodies: Vec<super::mp_bodies::RigidBody>,
     /// mécanismes à un degré de liberté (mp_mechanism.rs : bielle-manivelle, roues, pièces en formules) : ils mènent leurs corps
     pub mechanisms: Vec<super::mp_mechanism::Mechanism>,
+    /// liaisons entre corps (articulations, glissières, soudures, tiges, rapports de rotation) et ressorts (mp_links.rs) :
+    /// mécanismes à plusieurs degrés de liberté faits de corps libres
+    pub joints: Vec<super::mp_links::Joint>,
+    pub springs: Vec<super::mp_links::Spring>,
     /// fraction de chaque maille occupée par les corps (0 sans corps), comptée dans la fermeture Σ m/ρ + α_corps = 1
     pub body_frac: Vec<f64>,
     /// vitesse normale du corps aux faces u et v bordées par une maille couverte (corps en mouvement ; vides sinon)
@@ -122,6 +126,9 @@ pub struct MultiphaseSim {
     pub body_contact: Vec<[f64; 3]>,
     #[serde(skip)]
     pub body_applied: Vec<[f64; 3]>,
+    /// force des liaisons et des ressorts sur chaque corps libre à la dernière projection (N/m, couple N) ; vide sans liaison
+    #[serde(skip)]
+    pub body_links: Vec<[f64; 3]>,
     /// ressorts des contacts en cours des corps libres (mp_contacts.rs)
     #[serde(skip)]
     pub(crate) contact_springs: Vec<super::mp_contacts::ContactSpring>,
@@ -474,8 +481,11 @@ impl MultiphaseSim {
             body_force_visc: vec![],
             body_contact: vec![],
             body_applied: vec![],
+            body_links: vec![],
             contact_springs: vec![],
             mechanisms: vec![],
+            joints: vec![],
+            springs: vec![],
             rho_mix: vec![1.0; n],
             mu_cell: vec![0.0; n],
             k_cell: vec![0.0; n],

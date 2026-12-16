@@ -1,0 +1,18 @@
+# Double pendule : le chaos. Deux doubles pendules identiques — billes d'acier de 1 cm de rayon au bout de tiges sans masse de
+# 10 cm (composant « composants/maillon.exp ») —, lâchés à l'horizontale dans l'air ; le second a 0.1° de plus à sa première
+# tige (son bout est 0.17 mm plus haut). Leurs bouts restent à moins d'un demi-millimètre l'un de l'autre pendant plus d'une
+# seconde, à 3 mm à 2.5 s, puis se séparent : 15 mm à 3 s, 9 cm à 3.5 s. Une différence de départ croît exponentiellement.
+# De groupes de contact différents, ils se traversent, comme s'ils battaient dans deux plans. Maille de 1 cm : trois quarts de
+# minute de calcul.
+#   fluid-sim experience experiences/pendule_double.exp
+
+départ scénario "Cuve vide" grille 60 x 50 maille 1 cm
+
+inclure "composants/maillon.exp" avec DE = décor, PX = 0.3, PY = 0.3, ANGLE = 90, NOM = a1
+inclure "composants/maillon.exp" avec DE = "a1", PX = 0.4, PY = 0.3, ANGLE = 90, NOM = a2
+# le second : 0.1° de plus à la première tige (son bout 0.17 mm plus haut)
+inclure "composants/maillon.exp" avec DE = décor, PX = 0.3, PY = 0.3, ANGLE = 90.1, NOM = b1, GROUPE = 2
+inclure "composants/maillon.exp" avec DE = "b1", PX = 0.39999985, PY = 0.30017453, ANGLE = 90, NOM = b2, GROUPE = 2
+
+mesurer toutes les 10 ms : corps "a2" x, corps "a2" y, corps "b2" x, corps "b2" y, liaison "a1" force, liaison "a2" force
+simuler 4 s

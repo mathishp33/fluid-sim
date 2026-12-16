@@ -4766,3 +4766,112 @@ fn crushed_gas_pocket_diag() {
         m.map_or(f64::NAN, |k| k.omega)
     );
 }
+
+#[test]
+fn joints_and_springs_are_posed_by_the_protocol_and_measured() {
+    // bras d'acier suspendu à une articulation au décor, disque au bout d'une tige sans masse, ressort horizontal au repos à la
+    // pose : à l'équilibre au départ, l'articulation porte le poids des deux corps ; puis on écarte le ressort (le disque tiré de
+    // côté se met à osciller) — les liaisons tiennent, les relevés sont ceux des liaisons
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm
+corps rect (0.195, 0.25) (0.205, 0.35) \"acier\" libre nom \"bras\"
+corps disque (0.2, 0.2) rayon 1 cm \"acier\" libre nom \"masse\"
+liaison articulation entre \"bras\" et décor en (0.2, 0.35) nom \"épaule\"
+liaison tige entre \"bras\" (0.2, 0.25) et \"masse\" nom \"tige\"
+ressort entre \"masse\" et décor (0.3, 0.2) raideur 500 longueur 8 cm nom \"r\"
+mesurer toutes les 10 ms : liaison \"épaule\" fy, liaison \"tige\" force, ressort \"r\" tension, ressort \"r\" longueur, ressort \"r\" énergie, corps \"masse\" fx liaisons
+simuler 0.3 s
+";
+    let r = run(text, None);
+    let s = &r.sim;
+    assert_eq!((s.joints.len(), s.springs.len()), (2, 1));
+    let weight = 9.81 * (s.body_mass(0) + s.body_mass(1));
+    // au départ (relevé à t = 0) : le ressort tire de 2 cm × 500 = 10 N/m vers le décor (+x) ; au premier relevé après un pas
+    // (10 ms), l'articulation porte le poids (les corps ne font que commencer à bouger) et le ressort tire le disque vers +x
+    let tension = r.rows[0][column(&r, "ressort r tension (N/m)")];
+    assert!((tension - 10.0).abs() < 1e-9, "tension du ressort au départ {tension}");
+    let next = &r.rows[1];
+    let fy = next[column(&r, "liaison épaule fy (N/m)")];
+    assert!((fy / weight - 1.0).abs() < 0.02, "l'articulation porte {fy} N/m pour un poids de {weight}");
+    let fx_links = next[column(&r, "corps masse fx liaisons (N/m)")];
+    assert!(fx_links > 0.0, "le ressort et la tige tirent le disque vers +x : {fx_links}");
+    for row in &r.rows {
+        for v in row {
+            assert!(v.is_finite(), "relevé non fini : {row:?}");
+        }
+    }
+    // les liaisons tiennent ; le ressort a oscillé (sa longueur a changé)
+    let err = super::mp_links::constraint_error(&s.bodies, &s.joints, &[0, 1], 0.1);
+    let cl = column(&r, "ressort r longueur (m)");
+    let (lo, hi) = r.rows.iter().fold((f64::MAX, f64::MIN), |(l, h), row| (l.min(row[cl]), h.max(row[cl])));
+    eprintln!("bras, tige et ressort : articulation {fy:.3} N/m (poids {weight:.3}), ressort {tension:.3} N/m, longueur {lo:.4} à {hi:.4} m, écart aux liaisons {err:.1e}");
+    assert!(err < 1e-9, "liaisons ouvertes : {err}");
+    assert!(lo < 0.098 && hi > 0.099, "le ressort ne bouge pas : {lo} … {hi}");
+}
+
+#[test]
+fn joint_and_spring_lines_report_their_mistakes() {
+    for (bad, what) in [
+        ("liaison articulation entre 1 et décor", "se pose en un point"),
+        ("liaison glissière entre 1 et décor en (0.1, 0.1)", "il faut son axe"),
+        ("liaison pivot glissant entre 1 et décor en (0.1, 0.1)", "il faut son axe"),
+        ("liaison tige entre 1 et 2 en (0.1, 0.1)", "d'un point à l'autre"),
+        ("liaison rapport entre 1 et 2", "rapport k"),
+        ("liaison soudure entre 1 (0.1, 0.1) et 2", "un seul point"),
+        ("liaison bielle entre 1 et 2", "inconnue"),
+        ("liaison articulation 1 et 2 en (0.1, 0.1)", "entre"),
+        ("liaison articulation entre 1 et 2 en (0.1, 0.1) longueur 3 cm", "pour une tige"),
+        ("ressort entre 1 et décor (0.1, 0.1)", "raideur k"),
+        ("ressort entre 1 et décor (0.1, 0.1) raideur -3", "positif"),
+        ("amortisseur entre 1 et décor (0.1, 0.1) raideur 3 amortissement 2", "n'a que"),
+        ("ressort de torsion entre 1 (0.1, 0.1) et 2 raideur 2", "pas de point"),
+        ("ressort de flexion entre 1 et 2 raideur 2", "ressort de torsion"),
+        ("corde entre 1 et 2 longueur 3 cm", "raideur k"),
+    ] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].line == 2 && e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+    // noms désignés sans leur ligne
+    let e = parse_all("départ scénario \"cuve vide\"\nmesurer toutes les 10 ms : liaison \"x\" fx, ressort \"y\" tension\n").unwrap_err();
+    assert!(e.iter().any(|e| e.msg.contains("aucune liaison ne s'appelle « x »")) && e.iter().any(|e| e.msg.contains("aucun ressort ne s'appelle « y »")), "{e:?}");
+    // au départ : deux corps fixes, un corps qui n'existe pas
+    for (bad, what) in [
+        ("corps disque (0.1, 0.1) rayon 1 cm \"acier\"\nliaison articulation entre 1 et décor en (0.1, 0.12)", "au moins un corps « libre »"),
+        ("corps disque (0.1, 0.1) rayon 1 cm \"acier\" libre\nliaison soudure entre 1 et 2", "aucun corps « 2 »"),
+        ("corps disque (0.1, 0.1) rayon 1 cm \"acier\" libre\nressort entre 1 et décor raideur 10", "point d'attache"),
+    ] {
+        let text = format!("départ scénario \"cuve vide\" grille 20 x 20 maille 1 cm\n{bad}\nsimuler 1 ms\n");
+        let e = match Runner::new(proto(&text), Path::new("."), None, Some(false)) {
+            Err(e) => e,
+            Ok(mut r) => match r.advance(Duration::from_secs(60)).clone() {
+                RunState::Failed(e) => e,
+                s => panic!("{bad} : accepté ({s:?})"),
+            },
+        };
+        assert!(e.contains(what), "{bad} : {e}");
+    }
+}
+
+#[test]
+fn a_weld_and_a_slider_without_a_point_hold_their_bodies_as_they_are_posed() {
+    // sans « en », une soudure tient ses deux corps au centre du second, une glissière au décor passe par le centre du corps : la
+    // pose de départ vérifie déjà la liaison, rien ne saute ; le couple soudé tombe d'un bloc, le disque sur sa glissière
+    // verticale tombe sans dériver
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm
+corps disque (0.1, 0.3) rayon 1 cm \"acier\" libre nom \"a\"
+corps rect (0.15, 0.29) (0.19, 0.31) \"acier\" libre nom \"b\"
+liaison soudure entre \"a\" et \"b\"
+corps disque (0.3, 0.3) rayon 1 cm \"acier\" libre nom \"c\"
+liaison glissière entre \"c\" et décor angle 90
+simuler 50 ms
+";
+    let r = run(text, None);
+    let s = &r.sim;
+    let (pa, pb, pc) = (s.bodies[0].pos, s.bodies[1].pos, s.bodies[2].pos);
+    let d = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
+    let err = super::mp_links::constraint_error(&s.bodies, &s.joints, &[0, 1, 2], 0.1);
+    eprintln!("soudure sans point : écart {:.1e} m, glissière : x {:.6} ; chute {:.4} m ; écart aux liaisons {err:.1e}", d - 0.07, pc[0], 0.3 - pc[1]);
+    assert!((d - 0.07).abs() < 1e-9 && (s.bodies[1].angle - s.bodies[0].angle).abs() < 1e-9, "la soudure a bougé : {d}");
+    assert!((pc[0] - 0.3).abs() < 1e-9 && s.bodies[2].angle.abs() < 1e-9, "la glissière dérive : {pc:?}");
+    assert!(0.3 - pc[1] > 0.01 && 0.3 - pa[1] > 0.01, "rien ne tombe");
+    assert!(err < 1e-9, "{err}");
+}

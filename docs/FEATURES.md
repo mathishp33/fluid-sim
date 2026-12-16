@@ -102,6 +102,18 @@ Voir SOLID.md.
 - Corps composés : formes ajoutées et retirées, `corps rect … moins disque … plus …` (plaque percée, anneau, équerre, roue à
   rayons — composant `roue_a_rayons.exp`), outil « Percer » de la fenêtre ; morceaux convexes disjoints, aire, centre et inertie
   exacts, l'eau d'un trou appuie sur son bord (SOLID.md § 8).
+- Liaisons et ressorts entre corps libres (2026-12-16, SOLID.md § 8) : mécanismes à plusieurs degrés de liberté, boucles fermées
+  comprises. `liaison articulation | glissière | pivot glissant | soudure | tige | engrenage | courroie | rapport entre X et Y …`
+  (deux corps, ou un corps et le décor), `ressort | corde | amortisseur | ressort de torsion entre X et Y …` ; relevés
+  `liaison "L" fx | fy | force | couple`, `ressort "R" longueur | angle | tension | couple | énergie`, `corps n fx liaisons`.
+  Coordonnées maximales et multiplicateurs de Lagrange, chaque groupe de corps reliés résolu avec la pression comme un seul
+  corps (masse ajoutée implicite), cible de vitesse prédictive (SHAKE) et positions ramenées sur les liaisons. Pendule sur une
+  tige et double pendule à 0.1 % de leurs périodes exactes, quadrilatère articulé qui ne perd que le travail de l'air, masse sur
+  un ressort à 0.04 %, décrément d'un ressort amorti à 1.5 %. Exemples `pendule_double.exp` (le chaos ; composant
+  `maillon.exp`), `triple_pendule.exp` (dans l'eau), `suspension.exp` (voiture suspendue et voiture rigide ; composant
+  `roue_suspendue.exp`), `volet.exp` (ressort de torsion dans un courant d'eau) ; état version 31. Contacts : une roue légère
+  qui porte une caisse reste dans sa peau de contact (masse effective du groupe relié), une étagère d'une maille rend un corps
+  par le dessus.
 - Groupes de contact `corps … groupe 2 [et 3]` (aussi `vilebrequin`, `roue`, `pièce` ; 32 groupes, le 1 par défaut) : deux corps
   sans groupe commun se traversent, comme dans deux plans ; les bords et les solides les arrêtent toujours. Le fluide voit leur
   union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à

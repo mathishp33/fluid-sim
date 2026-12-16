@@ -1,0 +1,16 @@
+# Triple pendule dans l'eau : trois billes d'acier de 2 cm de rayon au bout de tiges sans masse de 10 cm (composant
+# « composants/maillon.exp »), lâchées à l'horizontale dans une cuve d'eau. La chaîne tombe en se repliant (la dernière bille
+# passe à 1.7 m/s) et repart de l'autre côté, la dernière bille jusqu'à 34° de la verticale du pivot ; puis l'eau l'éteint
+# (masse ajoutée et traînée) : 16° au plus entre 1 et 2 s, 6° après 3 s. Pendue, la première tige porte 250 à 260 N/m : le
+# poids des trois billes moins la poussée d'Archimède, 253 N/m. Maille de 1 cm : un quart de minute de calcul.
+#   fluid-sim experience experiences/triple_pendule.exp
+
+départ scénario "Cuve vide" grille 70 x 50 maille 1 cm
+remplir partout avec "eau" à 20 °C
+
+inclure "composants/maillon.exp" avec DE = décor, PX = 0.35, PY = 0.45, ANGLE = 90, RAYON = 0.02, NOM = p1
+inclure "composants/maillon.exp" avec DE = "p1", PX = 0.45, PY = 0.45, ANGLE = 90, RAYON = 0.02, NOM = p2
+inclure "composants/maillon.exp" avec DE = "p2", PX = 0.55, PY = 0.45, ANGLE = 90, RAYON = 0.02, NOM = p3
+
+mesurer toutes les 10 ms : corps "p1" x, corps "p1" y, corps "p2" x, corps "p2" y, corps "p3" x, corps "p3" y, corps "p3" vx, corps "p3" vy, liaison "p1" force
+simuler 5 s

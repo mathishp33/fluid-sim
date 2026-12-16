@@ -63,6 +63,10 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
 - **Vitesse relevée d'un corps libre** (`corps n vx | vy | rotation`) : celle de la fin de la projection, en avance d'un demi-pas
   sur l'instant du relevé (½ a dt : 0.2 % de la vitesse d'une chute libre au bout de 0.2 s, à pas de 0.8 ms).
+- **Liaisons et ressorts** (2026-12-16) : ni butée (angle ou course limités), ni frottement dans les articulations ; un engrenage
+  ne lie que les rotations (sans dents, les roues ne se touchent pas). Les ressorts sont explicites : le pas descend à 1/20 de la
+  période d'un ressort raide. Une liaison entre deux corps ne laisse pas de contact entre eux. Le contact entre deux corps libres
+  reste réglé sur leurs poids (la charge qu'un ressort ajoute à l'un d'eux n'y entre pas).
 - **Corps composés** (union et différence de formes convexes, 2026-12-10) : un côté commun à deux morceaux d'un même corps peut
   donner une normale de contact de plus, qui sépare encore les corps mais peut freiner un corps qui glisse sur la jointure. Un
   corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
@@ -112,6 +116,29 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le 2026-12-16), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Contacts : étagère d'une maille, roues qui portent une caisse (2026-12-16)
+- **Un corps entré dans une étagère d'une maille d'épaisseur y restait, ou la traversait** (informatique, `contacts`) : un sommet
+  dans une maille solide en sortait par la face exposée la plus LOINTAINE (la plus grande profondeur au lieu de la plus petite).
+  Un bloc posé 1 mm dans une étagère d'une maille était poussé vers le dessous, et y restait enfoncé de 2.4 mm ; dans
+  `suspension.exp`, la voiture rigide de l'étagère s'y enfonçait de 7.6 mm et s'arrêtait. Une paroi épaisse, dont seule une face
+  est exposée, n'était pas touchée. Correction : la face la plus proche ; le bloc ressort et se pose à sa place (0.21300 m).
+- **Roue légère qui porte une caisse, enfoncée hors de la peau de contact** (numérique, `update_contact_springs`) : le ressort d'un
+  contact est réglé pour qu'un corps posé s'enfonce de δ_max (0.1 maille) sous son poids, k = m ω², ω² = g/δ_max, m la masse
+  effective au point de contact — celle du corps seul. Une roue de 1.4 kg/m sous une caisse de 9 kg/m porte 4.2 fois son poids :
+  son ressort s'enfonçait de 4.2 δ_max, au-delà de la peau (0.4 maille). Dans `suspension.exp` (version de travail), les roues de
+  la voiture du bas restaient 2.4 mm sous leur place, 0.2 mm dans le sol.
+  - Écarté : raidir le ressort quand il s'enfonce, ou d'après la charge du pas précédent. À force égale, chaque raidissement
+    enfonce son décalage δ0, et la charge suit le rebond de la caisse : la roue s'enfonçait peu à peu, jusqu'à 3 mm dans le sol.
+  - Retenu : la masse effective d'un corps relié par des liaisons est celle de son groupe, 1/(eᵀ W e), W = M⁻¹ sous les liaisons
+    (la mobilité de `assemble_group` avec K = M) : une roue articulée sous une caisse pousse la caisse. Et la charge des forces
+    explicites (poids, ressorts à la pose actuelle, loi en formule, fluide) règle la raideur à la naissance du contact et le
+    plancher de sa détente : une roue que pousse un ressort de suspension (pivot glissant) porte la force du ressort, que sa
+    masse effective ne voit pas. Elle ne raidit pas un contact en cours (c'était l'écueil ci-dessus).
+  - Résultat : roues posées à 0.03295 m au sol, 0.23295 m sur l'étagère, 0.03299 m suspendues, pour 0.03300 ; la caisse se pose
+    en 127 pas au lieu de 260.
+- Essais : `a_shelf_one_cell_thick_holds_a_dropped_disc_and_pushes_out_a_block_set_into_it` (échoue avec l'ancienne face :
+  bloc à 0.20758 m), `light_wheels_that_carry_a_heavy_body_stay_in_their_contact_skin`.
 
 ### Chocs : une seule masse de face (2026-12-16)
 - **Quantité de mouvement et énergie non conservées à la traversée d'un choc** (numérique, FORLATER.md S1) : tube de Sod en 400,

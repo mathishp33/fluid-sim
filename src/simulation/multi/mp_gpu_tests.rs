@@ -238,6 +238,8 @@ pub(crate) fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
     c.bodies = s.bodies.clone();
     c.mechanisms = s.mechanisms.clone();
     c.contact_springs = s.contact_springs.clone();
+    c.joints = s.joints.clone();
+    c.springs = s.springs.clone();
     if !c.bodies.is_empty() {
         c.update_body_fractions();
     }

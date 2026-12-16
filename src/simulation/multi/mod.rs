@@ -34,6 +34,7 @@ pub mod mp_video;
 pub mod mp_state;
 pub mod mp_bodies;
 pub mod mp_mechanism;
+pub mod mp_links;
 pub mod mp_contacts;
 pub mod mp_body_heat;
 pub mod mp_film;

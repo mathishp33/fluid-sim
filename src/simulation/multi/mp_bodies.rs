@@ -556,7 +556,7 @@ impl RigidBody {
     }
 
     /// translation (dx, dy) puis rotation da autour du centre de masse ; sur un pivot, rotation da autour du pivot seulement
-    fn displace(&mut self, dx: f64, dy: f64, da: f64) {
+    pub(crate) fn displace(&mut self, dx: f64, dy: f64, da: f64) {
         match self.pivot {
             Some(q) => {
                 let r = sub(self.pos, q);
@@ -1246,6 +1246,12 @@ pub(crate) struct BodyCoupling {
     pub contact: [f64; 3],
     pub contact_damp: [[f64; 3]; 3],
     pub applied: [f64; 3],
+    /// corps libre : K = M + dt (D + D_c) et b = M Vⁿ + dt (M g + fu + hydro + contacts + loi), ce qu'il apporte à la résolution
+    /// d'un groupe de corps reliés par des liaisons ou des ressorts (mp_links.rs)
+    pub kmat: [[f64; 3]; 3],
+    pub rhs: [f64; 3],
+    /// groupe de corps reliés dont il fait partie (`link_couplings`) : sa vitesse vient du groupe, `w` et `v0` ne servent plus
+    pub group: Option<usize>,
 }
 
 impl BodyCoupling {
@@ -1292,6 +1298,17 @@ impl BodyCoupling {
 /// le résout par GMRES. F des deux côtés (`symmetric`) : le Newton approché d'avant (AUDIT.md N1), gardé pour le diagnostic.
 pub(crate) struct BodyLowRank {
     pub blocks: Vec<LowRankBlock>,
+    /// groupes de corps reliés (mp_links.rs) : un bloc pour tous leurs membres, W du groupe
+    pub groups: Vec<GroupBlock>,
+}
+
+/// Bloc d'un groupe de corps reliés : F_m et J_m des mailles actives de chaque membre (rang `slot` du membre), matrice (dt/dx²) W
+/// du groupe (3 lignes par membre)
+pub(crate) struct GroupBlock {
+    pub left: Vec<(usize, usize, [f64; 3])>,
+    pub right: Vec<(usize, usize, [f64; 3])>,
+    pub s: Vec<f64>,
+    pub dim: usize,
 }
 
 /// Bloc d'un corps libre : F_m (`left`) et J_m (`right`) des mailles actives, matrice (dt/dx²) W
@@ -1321,11 +1338,24 @@ impl BodyLowRank {
                 y[*m] += f[0] * u[0] + f[1] * u[1] + f[2] * u[2];
             }
         }
+        for gb in &self.groups {
+            let d = gb.dim;
+            let mut t = vec![0.0; d];
+            for (m, sl, j) in &gb.right {
+                for a in 0..3 {
+                    t[3 * sl + a] += j[a] * x[*m];
+                }
+            }
+            let u: Vec<f64> = (0..d).map(|r| (0..d).map(|q| gb.s[r * d + q] * t[q]).sum()).collect();
+            for (m, sl, f) in &gb.left {
+                y[*m] += f[0] * u[3 * sl] + f[1] * u[3 * sl + 1] + f[2] * u[3 * sl + 2];
+            }
+        }
     }
 
     /// mêmes vecteurs des deux côtés (W est symétrique) : terme symétrique, le gradient conjugué suffit
     pub fn symmetric(&self) -> bool {
-        self.blocks.iter().all(|b| b.left == b.right)
+        self.blocks.iter().all(|b| b.left == b.right) && self.groups.iter().all(|g| g.left == g.right)
     }
 }
 
@@ -2007,6 +2037,8 @@ impl super::multiphase::MultiphaseSim {
             }
             b.last_vel = b.vel;
         }
+        // corps reliés par des liaisons (mp_links.rs) : ramenés sur elles, l'écart du pas (ordre h² |V|²/R) corrigé
+        self.project_links();
         self.update_body_fractions();
         let carried = self.carry_fluid(&old, &old_owner, &old_shared, &poses, t1 - t0);
         if self.has_free_bodies() {
@@ -3002,6 +3034,7 @@ impl super::multiphase::MultiphaseSim {
             // 3. corps libre : mobilité dans ses mouvements permis
             let (mut w, mut v0) = ([[0.0f64; 3]; 3], [b.vel[0], b.vel[1], b.omega]);
             let (mut ck, mut cdk, mut lfk) = ([0.0f64; 3], [[0.0f64; 3]; 3], [0.0f64; 3]);
+            let (mut kmat, mut rhs_k) = ([[0.0f64; 3]; 3], [0.0f64; 3]);
             if b.is_free() {
                 let rho_b = b.density(self.reg.solids[b.material].rho);
                 let (mb, ib) = (rho_b * b.shape.area(), rho_b * b.shape.polar_moment());
@@ -3059,9 +3092,26 @@ impl super::multiphase::MultiphaseSim {
                     for r in 0..3 {
                         v0[r] = (0..3).map(|s| w[r][s] * rhs[s]).sum();
                     }
+                    (kmat, rhs_k) = (kk, rhs);
                 }
             }
-            out.push(BodyCoupling { body: k, free: b.is_free(), cells, faces, hydro, fu, d, w, v0, contact: ck, contact_damp: cdk, applied: lfk });
+            out.push(BodyCoupling {
+                body: k,
+                free: b.is_free(),
+                cells,
+                faces,
+                hydro,
+                fu,
+                d,
+                w,
+                v0,
+                contact: ck,
+                contact_damp: cdk,
+                applied: lfk,
+                kmat,
+                rhs: rhs_k,
+                group: None,
+            });
         }
         out
     }
@@ -3141,6 +3191,9 @@ impl super::multiphase::MultiphaseSim {
         let old = self.body_frac.clone();
         self.bodies.clear();
         self.mechanisms.clear();
+        self.joints.clear();
+        self.springs.clear();
+        self.body_links.clear();
         self.body_frac.iter_mut().for_each(|a| *a = 0.0);
         self.displace_fluid(&old);
     }
@@ -5029,6 +5082,95 @@ mod tests {
         assert!((b.pos[1] - y_rest).abs() < 0.2 * s.dx, "le bloc ne repose pas sur l'étagère : y = {} (attendu {y_rest})", b.pos[1]);
         assert!(b.angle.to_degrees().abs() < 1.0, "le bloc ne se met pas à plat : {}°", b.angle.to_degrees());
         assert!(b.vel[1].abs() < 5e-3, "le bloc bouge encore : {:?}", b.vel);
+    }
+
+    #[test]
+    fn a_shelf_one_cell_thick_holds_a_dropped_disc_and_pushes_out_a_block_set_into_it() {
+        // étagère d'une seule maille : un sommet du disque qui entre dans la maille solide en ressort par la face la plus proche
+        // (celle du dessus) ; par la plus lointaine, le disque était tiré à travers l'étagère
+        let mut s = scene(
+            "départ scénario \"cuve vide\" grille 30 x 40 maille 1 cm\n\
+             solide rect (0, 0.19) (0.3, 0.2) \"acier\"\n\
+             corps disque (0.15, 0.26) rayon 3 cm \"acier\" libre\n",
+        );
+        let mut low = f64::MAX;
+        while s.time < 0.8 && !s.diverged {
+            s.step();
+            low = low.min(s.bodies[0].pos[1]);
+        }
+        assert!(!s.diverged && s.state_is_sane());
+        let b = &s.bodies[0];
+        let y_rest = 0.2 + 0.03 + (CONTACT_SKIN - CONTACT_PENETRATION) * s.dx;
+        eprintln!("disque sur une étagère d'une maille : y {:.5} (repos {y_rest:.5}), plus bas {low:.5}, vitesse {:.1e} ; {} pas", b.pos[1], b.vel[1], s.step_count);
+        assert!((b.pos[1] - y_rest).abs() < 0.2 * s.dx && b.vel[1].abs() < 5e-3, "le disque ne repose pas sur l'étagère : y = {}", b.pos[1]);
+        assert!(low > 0.23, "le disque entre dans l'étagère : {low}");
+        // bloc posé 1 mm DANS l'étagère : ses sommets du dessous, dans la maille solide, sortent par le dessus (1 mm), pas par le
+        // dessous (9 mm) ; il remonte et se pose sur l'étagère
+        let mut s = scene(
+            "départ scénario \"cuve vide\" grille 30 x 40 maille 1 cm\n\
+             solide rect (0, 0.19) (0.3, 0.2) \"acier\"\n\
+             corps rect (0.1, 0.199) (0.2, 0.219) \"acier\" libre\n",
+        );
+        let mut low = f64::MAX;
+        while s.time < 0.5 && !s.diverged {
+            s.step();
+            low = low.min(s.bodies[0].pos[1]);
+        }
+        assert!(!s.diverged && s.state_is_sane());
+        let b = &s.bodies[0];
+        let y_rest = 0.2 + 0.01 + (CONTACT_SKIN - CONTACT_PENETRATION) * s.dx;
+        eprintln!("bloc posé dans l'étagère : y {:.5} (repos {y_rest:.5}), plus bas {low:.5}, angle {:.2}° ; {} pas", b.pos[1], b.angle.to_degrees(), s.step_count);
+        assert!((b.pos[1] - y_rest).abs() < 0.2 * s.dx && b.vel[1].abs() < 5e-3, "le bloc ne ressort pas par le dessus : y = {}", b.pos[1]);
+        assert!(low > 0.205, "le bloc s'enfonce dans l'étagère : {low}");
+    }
+
+    #[test]
+    fn light_wheels_that_carry_a_heavy_body_stay_in_their_contact_skin() {
+        // caisse de 9 kg/m sur deux roues de 1.4 kg/m, au sol puis sur une étagère d'une maille, puis suspendue : chaque roue porte
+        // 4.2 fois son poids. Articulée sous la caisse, elle l'entraîne : la masse effective de son contact est celle du groupe
+        // sous les liaisons ; poussée par un ressort (pivot glissant vertical), elle porte la force du ressort, que le réglage de
+        // son contact prend en compte. Réglé sur la roue seule, son ressort de contact s'enfonçait de 4.2 δ_max, hors de la peau
+        use crate::simulation::multi::mp_links::{anchor_of, Joint, JointKind, Spring, SpringKind};
+        for (floor, suspended) in [(0.0f64, false), (0.2, false), (0.0, true)] {
+            let shelf = if floor > 0.0 { format!("solide rect (0, {}) (0.5, {floor}) \"acier\"\n", floor - 0.01) } else { String::new() };
+            let mut s = scene(&format!(
+                "départ scénario \"cuve vide\" grille 50 x 40 maille 1 cm\n{shelf}\
+                 corps rect (0.1, {b0}) (0.4, {b1}) \"acier\" libre masse volumique 1000\n\
+                 corps disque (0.15, {w}) rayon 3 cm \"acier\" libre masse volumique 500\n\
+                 corps disque (0.35, {w}) rayon 3 cm \"acier\" libre masse volumique 500\n",
+                b0 = floor + 0.08,
+                b1 = floor + 0.11,
+                w = floor + 0.034
+            ));
+            for k in [1, 2] {
+                let q = s.bodies[k].pos;
+                let kind = if suspended { JointKind::Rail { axis: [0.0, 1.0] } } else { JointKind::Pivot };
+                let anchor_a = anchor_of(&s.bodies, Some(0), q);
+                s.joints.push(Joint { name: String::new(), kind, a: Some(0), b: k, anchor_a, anchor_b: [0.0; 2], angle0: 0.0, reaction: [0.0; 3] });
+                if suspended {
+                    // ressort entre le dessous de la caisse et le moyeu : il porte la moitié de la caisse (44.1 N/m) à la pose
+                    let top = [q[0], floor + 0.08];
+                    let l = top[1] - q[1];
+                    let kind = SpringKind::Linear { k: 1110.0, l0: l + 0.5 * s.body_mass(0) * 9.81 / 1110.0, c: 42.0, rope: false };
+                    let anchor_a = anchor_of(&s.bodies, Some(0), top);
+                    s.springs.push(Spring { name: String::new(), kind, a: Some(0), b: k, anchor_a, anchor_b: [0.0; 2], tension: 0.0, extent: 0.0 });
+                }
+            }
+            while s.time < 1.0 && !s.diverged {
+                s.step();
+            }
+            assert!(!s.diverged && s.state_is_sane());
+            let y_rest = floor + 0.03 + (CONTACT_SKIN - CONTACT_PENETRATION) * s.dx;
+            let (ya, yb) = (s.bodies[1].pos[1], s.bodies[2].pos[1]);
+            let load = (s.body_mass(0) + s.body_mass(1) + s.body_mass(2)) / (2.0 * s.body_mass(1));
+            eprintln!(
+                "roues sous une caisse ({}) : charge {load:.2} fois leur poids, centres à {ya:.5} et {yb:.5} (repos {y_rest:.5}, bord du sol à {:.5}) ; {} pas",
+                if suspended { "suspendues" } else if floor > 0.0 { "étagère d'une maille" } else { "sol" },
+                floor + 0.03,
+                s.step_count
+            );
+            assert!((ya - y_rest).abs() < 0.05 * s.dx && (yb - y_rest).abs() < 0.05 * s.dx, "les roues s'enfoncent : {ya} et {yb} (repos {y_rest})");
+        }
     }
 
     #[test]

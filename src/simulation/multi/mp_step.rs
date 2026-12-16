@@ -94,6 +94,7 @@ pub(crate) struct Snapshot {
     body_force_visc: Vec<[f64; 3]>,
     body_contact: Vec<[f64; 3]>,
     body_applied: Vec<[f64; 3]>,
+    body_links: Vec<[f64; 3]>,
     diag: super::multiphase::NumDiag,
     dissolved: Vec<f64>,
 }
@@ -119,6 +120,8 @@ impl MultiphaseSim {
             dt = dt.min(FREE_BODY_CFL * dx / vmax.max(1e-9));
             // contacts (mp_contacts.rs) : pénétration bornée près d'un obstacle
             dt = dt.min(self.contact_dt_bound());
+            // ressorts (mp_links.rs) : au moins SPRING_STEPS pas par période
+            dt = dt.min(self.spring_dt_bound());
         }
         // grains : la dérive explicite ne traverse pas plus d'une demi-maille par pas ; percolation : |q| dt ≤ 0.4 du fluide amont
         let w = if self.has_granular() { self.max_settling_speed() } else { 0.0 }.max(self.max_darcy_speed());
@@ -263,7 +266,7 @@ impl MultiphaseSim {
             contact_springs: self.contact_springs.clone(),
             mechanisms: self.mechanisms.clone(),
             body_force: self.body_force.clone(), body_force_visc: self.body_force_visc.clone(),
-            body_contact: self.body_contact.clone(), body_applied: self.body_applied.clone(),
+            body_contact: self.body_contact.clone(), body_applied: self.body_applied.clone(), body_links: self.body_links.clone(),
             dissolved: self.dissolved.clone(),
         }
     }
@@ -276,7 +279,7 @@ impl MultiphaseSim {
             fusion_front, energy_input, tp_mix, flame_factor, heat_release, chem_heat, radiated, reacted, dt_chem, mfx, mfy, m_tot_old,
             flux_acc, time, last_dt, last_pressure_iters, step_count, dt_phase, pressure_clamped, last_newton_iters, last_friction_iters,
             friction_heat, viscous_heat, pc_dvol, bodies, contact_springs, mechanisms, body_force, body_force_visc, body_contact,
-            body_applied, diag, dissolved,
+            body_applied, body_links, diag, dissolved,
         } = s;
         mass.clone_from(&self.mass); alpha.clone_from(&self.alpha); e.clone_from(&self.e); temp.clone_from(&self.temp); p.clone_from(&self.p);
         u.clone_from(&self.u); v.clone_from(&self.v); q_u.clone_from(&self.q_u); q_v.clone_from(&self.q_v); sigma.clone_from(&self.sigma);
@@ -296,7 +299,7 @@ impl MultiphaseSim {
         contact_springs.clone_from(&self.contact_springs);
         mechanisms.clone_from(&self.mechanisms);
         body_force.clone_from(&self.body_force); body_force_visc.clone_from(&self.body_force_visc);
-        body_contact.clone_from(&self.body_contact); body_applied.clone_from(&self.body_applied);
+        body_contact.clone_from(&self.body_contact); body_applied.clone_from(&self.body_applied); body_links.clone_from(&self.body_links);
         dissolved.clone_from(&self.dissolved);
     }
 
@@ -328,6 +331,7 @@ impl MultiphaseSim {
             self.mechanisms.clone_from(&s.mechanisms);
             self.body_force.clone_from(&s.body_force); self.body_force_visc.clone_from(&s.body_force_visc);
             self.body_contact.clone_from(&s.body_contact); self.body_applied.clone_from(&s.body_applied);
+            self.body_links.clone_from(&s.body_links);
             self.update_body_fractions();
         }
     }

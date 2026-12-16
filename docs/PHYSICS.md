@@ -122,7 +122,7 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Loi d'Ergun (Darcy–Forchheimer) | −∂p/∂n + ρ_f g_n = (μ/K) q + b \|q\| q, K = d² ε³ / (150 (1 − ε)²) (Kozeny–Carman), b = 1.75 ρ_f (1 − ε)/(ε³ d) | un fluide qui traverse un lit de grains ou une grille (tirage d'un feu, infiltration) |
 | Pression de contact (Terzaghi), lits à deux pressions | p fluide des pores, σ′ ≥ 0 multiplicateur du squelette incompressible ; σ′ = 0 : le lit se soulève | lit fluidisé : vitesse minimale de fluidisation d'Ergun |
 
-## 8. Corps rigides (`mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`)
+## 8. Corps rigides (`mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`, `mp_links.rs`)
 
 | Loi | Forme | À quoi elle sert |
 |---|---|---|
@@ -132,12 +132,14 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Couplage monolithique pression–corps (Causin, Gerbeau et Nobile 2005) | pression et vitesse du corps résolues ensemble : masse ajoutée implicite | un corps plus léger que l'eau reste stable (bouchon, flotteur) |
 | Non-glissement au bord d'un corps | face surtout couverte (A < ½) : fluide à la vitesse du mélange, A (W* − dt ∇p/ρ), non-glissement étalé sur une maille ; face au moins à moitié ouverte : le fluide garde son glissement w − V d'un pas à l'autre, freiné par la viscosité (`cut_face_slip`) | bord effectif du fluide au milieu des faces coupées, là où passe celui du corps : masse ajoutée stable d'un pas à l'autre, traînée d'un disque à quelques % près à 10 mailles par diamètre |
 | Poussée d'Archimède exacte | p(x) ≈ p_m + ρ_m g·(x − x_m) intégrée le long du bord ; force exacte (linéaire), couple par Simpson | un corps flotte à sa juste hauteur, où qu'il soit dans ses mailles |
-| Contact souple (éléments discrets) | F_n = k (δ − δ₀) − c v_n, k = m ω², ω = max(√(g/δ_max), v_n/δ_max) ; frottement de Coulomb \|F_t\| ≤ μ F_n | rebonds et frottements contre les bords, les solides et les autres corps |
+| Contact souple (éléments discrets) | F_n = k (δ − δ₀) − c v_n, k = m ω², ω = max(√(g/δ_max), v_n/δ_max), m la masse effective au point de contact (rotation comprise ; pour un corps relié, celle de son groupe sous les liaisons, 1/(eᵀ W e)) ; au repos, au moins la raideur où la charge des forces explicites (ressorts compris) le comprime de δ_max ; frottement de Coulomb \|F_t\| ≤ μ F_n | rebonds et frottements contre les bords, les solides et les autres corps ; une roue légère qui porte une caisse reste dans sa peau de contact |
 | Coefficient de restitution | amortissement c réglé (dichotomie sur le schéma réel) pour que la vitesse de rebond vaille e fois celle d'arrivée | rebond réglable de 0 (choc mou) à 1 |
 | Mouvements imposés | vitesse constante + oscillation sinusoïdale intégrée exactement ; ou lois en formules (position, vitesse, accélération, angle, rotation) | piston, batteur à vagues, agitateur, bielle–manivelle |
 | Forces en formules | force et couple ajoutés à un corps libre, explicites | ressort F = −k (x − x₀), amortisseur, moteur |
 | Mécanisme à un degré de liberté (bielle-manivelle, roues, engrenages, pièces en formules) | l'angle θ de l'arbre ; pour un vilebrequin, axe du piston à s(θ) = r cos θ + √(l² − r² sin² θ) ; libre, M(θ) θ̈ + ½ M′(θ) θ̇² = Q (Lagrange), M = I_volant + Σ (m \|dG/dθ\|² + I (dφ/dθ)²), Q = Σ (F·dG/dθ + Γ dφ/dθ) + couple appliqué | vilebrequin, bielle et piston menés ensemble : compresseur à vitesse imposée, moteur poussé par le gaz ; roues dentées (dents en développante, rapport des rayons), roues à aubes, cames et poussoirs |
-| Bilan des forces d'un corps | M (Vⁿ⁺¹ − Vⁿ)/dt = F_fluide + F_contacts + F_loi + M g, au pas près (Vⁿ : la vitesse qui a déplacé le corps pendant le pas, complément du saute-mouton compris ; amortisseur des contacts à la vitesse obtenue) | mesures `corps n fx \| fy \| couple [contact \| loi \| total]` : ce que subit un corps, poste par poste |
+| Liaisons (coordonnées maximales, multiplicateurs de Lagrange) | équations C(x) = 0 entre les poses de deux corps (ou d'un corps et du décor), Ċ = G V ; articulation (2 équations), glissière (2), pivot glissant (1), soudure (3), tige sans masse (1), rapport de rotation ω_B = k ω_A (1) ; vitesse de fin de pas du groupe de corps reliés : min ½ Vᵀ K V − Vᵀ b sous G V = g, dans les mouvements permis V = B y : y = H⁻¹ (Bᵀ b + G_rᵀ μ), μ = S⁺ (g − G_r H⁻¹ Bᵀ b), H = Bᵀ K B, S = G_r H⁻¹ G_rᵀ (pseudo-inverse : liaisons redondantes) ; cible g = G V̂ − (C(x̃) − C(x))/h (x̃ : la pose après h à la vitesse actuelle V̂ ; C tenu au second ordre, comme SHAKE) ; positions ramenées sur C = 0 après le pas (Gauss–Newton, métrique de la masse) | chaînes et boucles de corps libres : pendules multiples, quadrilatère articulé, bielle-manivelle libre, glissières, trains d'engrenages, corps soudés ; les forces de liaison (μ/h) ne travaillent pas |
+| Ressorts entre corps | linéaire F = k (L − L0) + c L̇ le long de la ligne (corde : seulement si L > L0) ; de torsion Γ = k (Δθ − a0) + c Δω ; raideur explicite (saute-mouton, h ≤ T/20, T = 2π/√(k Σ g·M⁻¹g)), amortisseur implicite (K += h c g gᵀ) | ressorts, cordes, amortisseurs, rappels de torsion : suspensions, oscillateurs, volets |
+| Bilan des forces d'un corps | M (Vⁿ⁺¹ − Vⁿ)/dt = F_fluide + F_contacts + F_loi + M g, au pas près (Vⁿ : la vitesse qui a déplacé le corps pendant le pas, complément du saute-mouton compris ; amortisseur des contacts à la vitesse obtenue) | mesures `corps n fx \| fy \| couple [contact \| loi \| liaisons \| total]` : ce que subit un corps, poste par poste (+ F_liaisons) |
 
 ## 9. Bords et cellules spéciales (`mp_cells.rs`)
 
@@ -369,6 +371,22 @@ Détails : SOLID.md § 6.
   par demi-période à pas ≤ 5 ms (SOLID.md § 8).
 - **Mécanismes** (`mp_mechanism.rs`) : des corps menés, dont la pose découle de l'angle d'un arbre, et une équation de Lagrange à
   un degré de liberté.
+- **Liaisons et ressorts** (`mp_links.rs`) : mécanismes à plusieurs degrés de liberté entre corps libres, boucles fermées
+  comprises.
+  - Coordonnées maximales : chaque corps garde ses trois mouvements, chaque liaison les contraint par des équations, résolues par
+    multiplicateurs de Lagrange au niveau des vitesses (comme Box2D ou Bullet). Les coordonnées réduites (un angle par
+    articulation, comme `mécanisme`) demandent une écriture par topologie et ferment mal les boucles ; les liaisons en ressorts
+    raides demandent un pas minuscule ou un amortissement numérique.
+  - Les corps reliés forment un groupe, résolu avec la pression comme un seul corps : sa mobilité
+    B (H⁻¹ − H⁻¹ G_rᵀ S⁺ G_r H⁻¹) Bᵀ remplace celles des corps dans le terme de rang faible de la projection. La masse ajoutée
+    reste implicite, et les forces des liaisons sont celles que la projection demande, sans itération entre le fluide et le
+    mécanisme.
+  - Cible de vitesse prédictive (SHAKE ; Ryckaert, Ciccotti et Berendsen 1977) : viser G V = 0, la tangente à la pose du début du
+    pas, laissait le pas sortir de la liaison d'ordre h² V²/R ; la projection des positions reprenait cet écart sans toucher la
+    vitesse, et la part de vitesse hors de la liaison était retirée au pas suivant : une perte d'énergie relative (ω h)² par pas
+    (un quadrilatère articulé perdait 30 % de son énergie en 1.5 s). La cible g = G V̂ − (C(x̃) − C(x))/h donne la corde du pas.
+  - Ressorts explicites, comme les forces des contacts, avec une borne du pas ; amortisseurs implicites.
+  - Les deux corps d'une liaison ne se touchent pas (une articulation recouvre ses deux pièces).
 - **Sur le GPU, les corps fixes** : la place du fluide de chaque maille y est un tableau statique, codé pour garder la précision
   f32 dans les mailles presque couvertes, et la température d'un corps tient en deux f32.
 - **Sur le GPU, les corps à mouvement imposé** : découpage hybride. Le CPU garde la géométrie, la mécanique et le fluide porté

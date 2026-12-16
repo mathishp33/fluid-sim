@@ -1,0 +1,30 @@
+# Composant : roue suspendue (expérience « suspension.exp ») — une roue libre sous la caisse CAISSE. Son moyeu glisse sur un axe
+# vertical de la caisse (pivot glissant : la roue tourne librement), un ressort amorti la repousse vers le bas.
+#   inclure "composants/roue_suspendue.exp" avec CAISSE = "caisse", X = 0.15, Y = 0.07, NOM = avant
+#
+# X, Y : centre de la roue (m) ; RAYON (m) ; MATERIAU et MASSE_VOLUMIQUE (kg/m³) ; FROTTEMENT : coefficient de frottement de ses
+# contacts (elle roule) ; HAUT : ordonnée de l'attache du ressort sur la caisse (au-dessus de la roue) ; RAIDEUR (N/m²) et
+# AMORTISSEMENT (N·s/m²) du ressort, par mètre de profondeur ; LIBRE : sa longueur à vide (m ; au repos de la pose sinon, il ne
+# porte rien) ; VX : vitesse de départ (m/s), la roue roulant déjà ; NOM : la roue (relevés corps "avant" y), sa liaison et son
+# ressort (relevés ressort "avant" longueur | tension).
+
+paramètre CAISSE = "caisse"
+paramètre X = 0.15
+paramètre Y = 0.07
+paramètre RAYON = 0.03
+paramètre MATERIAU = acier
+paramètre MASSE_VOLUMIQUE = 1200
+paramètre FROTTEMENT = 0.8
+paramètre HAUT = 0.14
+paramètre RAIDEUR = 3000
+paramètre AMORTISSEMENT = 30
+paramètre LIBRE = 0.08
+paramètre VX = 0
+paramètre NOM = roue
+
+# rotation de départ (°/s) : elle roule sans glisser
+paramètre ROT = $(-VX/RAYON*180/pi)
+
+corps disque ($X, $Y) rayon $RAYON "$MATERIAU" libre masse volumique $MASSE_VOLUMIQUE frottement $FROTTEMENT vitesse ($VX, 0) rotation $ROT nom "$NOM"
+liaison pivot glissant entre $CAISSE et "$NOM" en ($X, $Y) axe (0, 1) nom "$NOM"
+ressort entre $CAISSE ($X, $HAUT) et "$NOM" raideur $RAIDEUR longueur $LIBRE amortissement $AMORTISSEMENT nom "$NOM"

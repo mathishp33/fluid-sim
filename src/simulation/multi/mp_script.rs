@@ -7,9 +7,9 @@
 //! lecture ; zones nommées (`zone "nom" = <zone>`, puis `zone "nom"` à la place d'une zone) : ici, à la lecture de chaque ligne.
 
 use super::mp_experiment::{
-    norm, Action, BodyMotion, BodyQty, BodySpec, BoundarySpec, Calc, Clause, Cmp, CrankQty, CrankSpec, FieldQty, FieldSource, Includes, LetValue, Logic, Measure,
-    MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold, VentPressure, VideoSpec, WheelOn, WheelSpec, Who,
-    Zone,
+    norm, Action, BodyMotion, BodyQty, BodySpec, BoundarySpec, Calc, Clause, Cmp, CrankQty, CrankSpec, FieldQty, FieldSource, Includes, JointQty, JointSpec, LetValue,
+    LinkEnd, Logic, Measure, MechSpec, PieceSpec, Protocol, Quantity, Reduce, RegSpec, SpringQty, SpringSpec, Start, Step, SurfaceSpec, ThermalSpec, Threshold,
+    VentPressure, VideoSpec, WheelOn, WheelSpec, Who, Zone,
 };
 use std::path::Path;
 use super::mp_view::T_IGNITION;
@@ -300,6 +300,10 @@ enum Kind {
     /// mécanisme quelconque (`mécanisme "X"` ; un vilebrequin nommé en est un)
     Mech,
     Wheel,
+    /// liaison entre corps (`liaison …`)
+    Joint,
+    /// ressort, corde, amortisseur (`ressort …`)
+    Spring,
 }
 
 struct P<'a> {
@@ -414,6 +418,36 @@ impl<'a> P<'a> {
         }
         self.refs.push((kind, s.clone()));
         Ok(s)
+    }
+    /// côté d'une liaison ou d'un ressort : un corps (nom entre guillemets ou numéro) ou « décor », suivi de son point facultatif
+    fn link_end(&mut self) -> R<(LinkEnd, Option<[f64; 2]>)> {
+        let end = if self.eat_w("decor") {
+            LinkEnd::Ground
+        } else {
+            LinkEnd::Body(self.who("le corps : son nom entre guillemets, son numéro (1 pour le premier posé) ou « décor »", Kind::Body)?)
+        };
+        let at = if self.peek() == Some(&Tok::LP) || self.peek_w() == Some("point") { Some(self.point()?) } else { None };
+        Ok((end, at))
+    }
+    /// « entre X [(x, y)] et Y [(x, y)] »
+    fn link_ends(&mut self, what: &str) -> R<([LinkEnd; 2], [Option<[f64; 2]>; 2])> {
+        if !self.eat_w("entre") {
+            return self.err(format!("il faut « {what} entre <corps> et <corps | décor> »{}", self.here()));
+        }
+        let (a, pa) = self.link_end()?;
+        if !self.eat_w("et") {
+            return self.err(format!("il faut « et » entre les deux côtés{}", self.here()));
+        }
+        let (b, pb) = self.link_end()?;
+        Ok(([a, b], [pa, pb]))
+    }
+    /// nombre positif ou nul sans unité (raideur, amortissement)
+    fn non_negative(&mut self, what: &str) -> R<f64> {
+        let v = self.number(what)?;
+        if !(v >= 0.0 && v.is_finite()) {
+            return self.err(format!("{what} : un nombre positif"));
+        }
+        Ok(v)
     }
     /// angle en degrés sans unité (ou avec la sienne)
     fn degrees(&mut self, what: &str) -> R<f64> {
@@ -541,6 +575,12 @@ impl<'a> P<'a> {
                 CrankQty::Angle => Dim::Angle,
                 CrankQty::Rotation => Dim::AngSpeed,
                 CrankQty::Turns | CrankQty::Torque | CrankQty::Power => Dim::Plain,
+            },
+            Measure::Joint { .. } => Dim::Plain,
+            Measure::Spring { q, .. } => match q {
+                SpringQty::Length => Dim::Length,
+                SpringQty::Angle => Dim::Angle,
+                SpringQty::Tension | SpringQty::Torque | SpringQty::Energy => Dim::Plain,
             },
             Measure::Probe { q, .. } => match q {
                 Quantity::T => Dim::Temp,
@@ -787,9 +827,32 @@ impl<'a> P<'a> {
                 let who = self.who("le mécanisme : son numéro (1 pour le premier posé, vilebrequins compris) ou son nom entre guillemets", Kind::Mech)?;
                 Measure::Crank { who, q: self.crank_qty()?, label: None, any: true }
             }
+            ("liaison", _) => {
+                let who = self.who("la liaison : son numéro (1 pour la première posée) ou son nom entre guillemets", Kind::Joint)?;
+                let q = match self.word("la grandeur de la liaison (fx, fy, force, couple)")?.as_str() {
+                    "fx" => JointQty::Fx,
+                    "fy" => JointQty::Fy,
+                    "force" => JointQty::Force,
+                    "couple" => JointQty::Torque,
+                    o => return self.err(format!("grandeur « {o} » d'une liaison : fx, fy, force, couple (sur son second corps)")),
+                };
+                Measure::Joint { who, q, label: None }
+            }
+            ("ressort" | "corde" | "amortisseur", _) => {
+                let who = self.who("le ressort : son numéro (1 pour le premier posé, cordes et amortisseurs compris) ou son nom entre guillemets", Kind::Spring)?;
+                let q = match self.word("la grandeur du ressort (longueur, angle, tension, couple, énergie)")?.as_str() {
+                    "longueur" => SpringQty::Length,
+                    "angle" => SpringQty::Angle,
+                    "tension" | "force" => SpringQty::Tension,
+                    "couple" => SpringQty::Torque,
+                    "energie" => SpringQty::Energy,
+                    o => return self.err(format!("grandeur « {o} » d'un ressort : longueur, angle, tension, couple, énergie")),
+                };
+                Measure::Spring { who, q, label: None }
+            }
             ("corps", _) => {
                 let who = self.who("le corps : son numéro (1 pour le premier posé) ou son nom entre guillemets", Kind::Body)?;
-                let w = self.word("la grandeur du corps (x, y, angle, vx, vy, rotation, fx, fy, couple [contact | loi | total], température)")?;
+                let w = self.word("la grandeur du corps (x, y, angle, vx, vy, rotation, fx, fy, couple [contact | loi | liaisons | total], température)")?;
                 let q = match w.as_str() {
                     "x" => BodyQty::X,
                     "y" => BodyQty::Y,
@@ -804,6 +867,8 @@ impl<'a> P<'a> {
                             F::Contact
                         } else if self.eat_w("loi") {
                             F::Law
+                        } else if self.eat_w("liaison") || self.eat_w("liaisons") {
+                            F::Links
                         } else if self.eat_w("total") || self.eat_w("totale") {
                             F::Total
                         } else {
@@ -849,7 +914,9 @@ impl<'a> P<'a> {
                 | Measure::Flux { label, .. }
                 | Measure::Time { label }
                 | Measure::Var { label, .. }
-                | Measure::Crank { label, .. } => *label = Some(l),
+                | Measure::Crank { label, .. }
+                | Measure::Joint { label, .. }
+                | Measure::Spring { label, .. } => *label = Some(l),
                 Measure::Stats => return self.err("« comme » ne s'applique pas à « stats »"),
             }
         }
@@ -1113,6 +1180,8 @@ fn deferred(p: &mut P, ln: usize) -> R<Action> {
                 Action::Body { name: Some(n), .. } | Action::Piece(PieceSpec { name: Some(n), .. }) => p.decls.push((Kind::Body, n.clone())),
                 Action::Mechanism(MechSpec { name, .. }) => p.decls.push((Kind::Mech, name.clone())),
                 Action::Wheel(s) => p.decls.extend(wheel_names(s)),
+                Action::Joint(JointSpec { name: Some(n), .. }) => p.decls.push((Kind::Joint, n.clone())),
+                Action::Spring(SpringSpec { name: Some(n), .. }) => p.decls.push((Kind::Spring, n.clone())),
                 _ => {}
             }
             Ok(Action::Deferred { toks, calcs, check: Box::new(a) })
@@ -1740,6 +1809,168 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             }
             p.decls.push((Kind::Mech, name));
             push(proto, Action::Mechanism(spec), ln);
+        }
+        "liaison" => {
+            // liaison articulation | glissière | pivot glissant | soudure | tige | rapport | engrenage | courroie
+            //     entre X [(x, y)] et Y [(x, y)]
+            //   [en (x, y)] [axe (ax, ay) | angle a] [longueur L] [rapport k] [nom "L"] ; X, Y : "nom", numéro ou décor
+            use super::mp_links::JointKind;
+            let ty = p.word("le type de liaison (articulation, glissière, pivot glissant, soudure, tige, rapport, engrenage, courroie)")?;
+            let mut kind = match ty.as_str() {
+                "pivot" if p.eat_w("glissant") => JointKind::Rail { axis: [f64::NAN; 2] },
+                "articulation" | "pivot" => JointKind::Pivot,
+                "glissiere" => JointKind::Slider { axis: [f64::NAN; 2] },
+                "soudure" => JointKind::Weld,
+                "tige" => JointKind::Rod { length: 0.0 },
+                "rapport" | "engrenage" | "courroie" => JointKind::Gear { ratio: f64::NAN },
+                o => return p.err(format!("liaison « {o} » inconnue : articulation, glissière, pivot glissant, soudure, tige, rapport, engrenage, courroie")),
+            };
+            let what = format!("liaison {}", kind.name());
+            let (ends, mut at) = p.link_ends(&what)?;
+            let per_side = at.iter().any(|a| a.is_some());
+            let (mut on, mut name) = (false, None);
+            while !p.done() {
+                match p.word("une option (en, axe, angle, longueur, rapport, nom)")?.as_str() {
+                    "en" => {
+                        let q = p.point()?;
+                        at = [Some(q), Some(q)];
+                        on = true;
+                    }
+                    "axe" | "angle" if !matches!(kind, JointKind::Slider { .. } | JointKind::Rail { .. }) => {
+                        return p.err("« axe » et « angle » : pour une glissière ou un pivot glissant");
+                    }
+                    w @ ("axe" | "angle") => {
+                        let d = if w == "axe" {
+                            p.point()?
+                        } else {
+                            let a = p.degrees("l'angle de l'axe (°, depuis l'horizontale)")?.to_radians();
+                            [a.cos(), a.sin()]
+                        };
+                        if !(d[0].hypot(d[1]) > 0.0) {
+                            return p.err("l'axe est un vecteur non nul (ax, ay)");
+                        }
+                        kind = if matches!(kind, JointKind::Rail { .. }) { JointKind::Rail { axis: d } } else { JointKind::Slider { axis: d } };
+                    }
+                    "longueur" => {
+                        if !matches!(kind, JointKind::Rod { .. }) {
+                            return p.err("« longueur » : pour une tige (un ressort a sa « longueur » de repos)");
+                        }
+                        let l = p.quantity(Dim::Length, "la longueur de la tige")?;
+                        if !(l > 0.0) {
+                            return p.err("la longueur d'une tige est positive");
+                        }
+                        kind = JointKind::Rod { length: l };
+                    }
+                    "rapport" => {
+                        if !matches!(kind, JointKind::Gear { .. }) {
+                            return p.err("« rapport » : pour une liaison rapport, engrenage ou courroie");
+                        }
+                        let k = p.number("le rapport des rotations (ω du second corps / ω du premier)")?;
+                        if !(k.is_finite() && k != 0.0) {
+                            return p.err("le rapport des rotations est un nombre non nul");
+                        }
+                        // engrenage : les deux roues tournent en sens contraires ; courroie : dans le même sens
+                        let k = match ty.as_str() {
+                            "engrenage" => -k.abs(),
+                            "courroie" => k.abs(),
+                            _ => k,
+                        };
+                        kind = JointKind::Gear { ratio: k };
+                    }
+                    "nom" => {
+                        let n = p.string("le nom de la liaison")?;
+                        if n.trim().is_empty() {
+                            return p.err("nom vide");
+                        }
+                        name = Some(n);
+                    }
+                    o => return p.err(format!("option « {o} » inconnue après « liaison » : en (x, y), axe (ax, ay), angle a, longueur L, rapport k, nom \"L\"")),
+                }
+            }
+            match kind {
+                JointKind::Rod { .. } if on => {
+                    return p.err("une tige va d'un point à l'autre : « liaison tige entre X (x1, y1) et Y (x2, y2) » (le centre d'un corps sans point)");
+                }
+                JointKind::Rod { .. } => {}
+                _ if per_side => return p.err(format!("{what} : un seul point pour les deux côtés, « en (x, y) » après eux")),
+                JointKind::Pivot if !on => return p.err("une articulation se pose en un point : « … en (x, y) »"),
+                JointKind::Slider { axis } | JointKind::Rail { axis } if axis[0].is_nan() => {
+                    return p.err(format!("{what} : il faut son axe, « axe (ax, ay) » ou « angle a » (°)"));
+                }
+                JointKind::Gear { ratio } if ratio.is_nan() => return p.err(format!("{what} : il faut « rapport k » (ω du second corps = k × ω du premier)")),
+                _ => {}
+            }
+            if let Some(n) = &name {
+                p.decls.push((Kind::Joint, n.clone()));
+            }
+            push(proto, Action::Joint(JointSpec { kind, ends, at, name }), ln);
+        }
+        "ressort" | "corde" | "amortisseur" => {
+            // ressort [de torsion] | corde | amortisseur entre X [(x, y)] et Y [(x, y)] [raideur k] [longueur L0 | angle a0]
+            //   [amortissement c] [nom "R"]
+            use super::mp_links::SpringKind;
+            let torsion = cmd == "ressort" && p.eat_w("de");
+            if torsion && !p.eat_w("torsion") {
+                return p.err(format!("il faut « ressort de torsion »{}", p.here()));
+            }
+            let what = if torsion { "ressort de torsion".to_string() } else { cmd.to_string() };
+            let (ends, at) = p.link_ends(&what)?;
+            let (mut k, mut c, mut rest, mut name) = (None, None, None, None);
+            while !p.done() {
+                match p.word("une option (raideur, longueur, angle, amortissement, nom)")?.as_str() {
+                    "raideur" => {
+                        let unit = if torsion { "N/rad : couple par radian, par mètre de profondeur" } else { "N/m² : tension par mètre d'allongement, par mètre de profondeur" };
+                        k = Some(p.non_negative(&format!("la raideur ({unit})"))?);
+                    }
+                    "amortissement" => {
+                        let unit = if torsion { "N·s/rad" } else { "N·s/m²" };
+                        c = Some(p.non_negative(&format!("l'amortissement ({unit})"))?);
+                    }
+                    "longueur" if !torsion => {
+                        let l = p.quantity(Dim::Length, "la longueur de repos")?;
+                        if !(l >= 0.0) {
+                            return p.err("une longueur de repos est positive ou nulle");
+                        }
+                        rest = Some(l);
+                    }
+                    "angle" if torsion => rest = Some(p.degrees("l'angle de repos (°, du second corps par rapport au premier)")?.to_radians()),
+                    "nom" => {
+                        let n = p.string("le nom du ressort")?;
+                        if n.trim().is_empty() {
+                            return p.err("nom vide");
+                        }
+                        name = Some(n);
+                    }
+                    o => {
+                        let opts = if torsion { "raideur k, angle a0, amortissement c, nom \"R\"" } else { "raideur k, longueur L0, amortissement c, nom \"R\"" };
+                        return p.err(format!("option « {o} » inconnue après « {what} » : {opts}"));
+                    }
+                }
+            }
+            let kind = match (cmd.as_str(), torsion) {
+                (_, true) => {
+                    if at.iter().any(|a| a.is_some()) {
+                        return p.err("un ressort de torsion relie les rotations des deux côtés : pas de point");
+                    }
+                    let Some(k) = k.filter(|&k| k > 0.0) else { return p.err("un ressort de torsion demande sa « raideur k » (N/rad), positive") };
+                    SpringKind::Torsion { k, a0: rest.unwrap_or(f64::NAN), c: c.unwrap_or(0.0) }
+                }
+                ("amortisseur", _) => {
+                    if k.is_some() || rest.is_some() {
+                        return p.err("un amortisseur n'a que son « amortissement c » (un ressort amorti : « ressort … raideur k amortissement c »)");
+                    }
+                    let Some(c) = c.filter(|&c| c > 0.0) else { return p.err("un amortisseur demande son « amortissement c » (N·s/m²), positif") };
+                    SpringKind::Linear { k: 0.0, l0: f64::NAN, c, rope: false }
+                }
+                (o, _) => {
+                    let Some(k) = k.filter(|&k| k > 0.0) else { return p.err(format!("un{} {o} demande sa « raideur k » (N/m²), positive", if o == "corde" { "e" } else { "" })) };
+                    SpringKind::Linear { k, l0: rest.unwrap_or(f64::NAN), c: c.unwrap_or(0.0), rope: o == "corde" }
+                }
+            };
+            if let Some(n) = &name {
+                p.decls.push((Kind::Spring, n.clone()));
+            }
+            push(proto, Action::Spring(SpringSpec { kind, ends, at, name }), ln);
         }
         "roue" => {
             // roue (x, y) rayon r ["matériau"] sur "M" [rapport k] | engrène "R" ; [dents n | pales n longueur L [épaisseur e]]
@@ -2741,6 +2972,7 @@ fn parse_lines(lines: &[(usize, String)], source: String, includes: Includes, va
         let mut mechs = of(Kind::Mech);
         mechs.extend(cranks.iter().cloned());
         let wheels = of(Kind::Wheel);
+        let (joints, springs) = (of(Kind::Joint), of(Kind::Spring));
         let mut bodies = of(Kind::Body);
         for c in &cranks {
             bodies.extend(super::mp_mechanism::CRANK_PARTS.iter().map(|part| format!("{c}.{part}")));
@@ -2751,6 +2983,8 @@ fn parse_lines(lines: &[(usize, String)], source: String, includes: Includes, va
                 Kind::Mech => (&mechs, "aucun mécanisme", "il faut d'abord sa ligne « mécanisme \"X\" » (ou « vilebrequin … nom \"X\" »)"),
                 Kind::Wheel => (&wheels, "aucune roue", "il faut « nom \"X\" » sur sa ligne « roue … »"),
                 Kind::Body => (&bodies, "aucun corps", "il faut « nom \"X\" » sur sa ligne (« corps », « pièce », « roue », ou son vilebrequin)"),
+                Kind::Joint => (&joints, "aucune liaison", "il faut « nom \"X\" » sur sa ligne « liaison … »"),
+                Kind::Spring => (&springs, "aucun ressort", "il faut « nom \"X\" » sur sa ligne « ressort … » (ou « corde », « amortisseur »)"),
             };
             if !known.iter().any(|k| norm(k) == norm(name)) {
                 let hint = if known.is_empty() { String::new() } else { format!(" ; noms posés : {}", known.join(", ")) };

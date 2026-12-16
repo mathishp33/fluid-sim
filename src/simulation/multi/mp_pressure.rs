@@ -15,7 +15,7 @@
 //! itérations suivantes rétablissant le volume (blocs de Gauss–Seidel p / σ'), et une première fois avant le frottement, sur la vitesse
 //! prédite (`presolve_contact_stress`).
 
-use super::mp_bodies::{BodyCoupling, BodyLowRank, LowRankBlock};
+use super::mp_bodies::{BodyCoupling, BodyLowRank, GroupBlock, LowRankBlock};
 use super::mp_par::{for_ranges, for_rows, map_ranges, MIN_HEAVY, MIN_LIGHT};
 use super::multiphase::{Bc, MultiphaseSim, SyncPtr};
 use super::phases::MAX_PHASES;
@@ -929,7 +929,11 @@ impl MultiphaseSim {
         if self.has_bodies() && self.body_owner.len() != n {
             self.update_body_fractions();
         }
-        let couplings: Vec<BodyCoupling> = if self.has_bodies() { self.body_couplings(dt) } else { vec![] };
+        let mut couplings: Vec<BodyCoupling> = if self.has_bodies() { self.body_couplings(dt) } else { vec![] };
+        // corps libres reliés par des liaisons ou des ressorts (mp_links.rs) : chaque groupe est résolu comme un seul corps, sa
+        // mobilité W du groupe (liaisons comprises) à la place de celle de chaque membre
+        let groups = self.link_couplings(&mut couplings, dt);
+        let couplings = couplings;
         // corps en mouvement : la divergence qui compte pour le pas suivant est celle de la vitesse du MÉLANGE fluide + corps,
         // u + (1 − A) V_corps (`body_mixture_extra`, position après leur pas) — le transport porte exactement ce débit, moins l'aire
         // des corps qui passe chaque face (`carry_fluid`). Vitesse des corps libres : celle du début de la projection (celle de us,
@@ -953,12 +957,27 @@ impl MultiphaseSim {
             Some(BodyLowRank {
                 blocks: couplings
                     .iter()
-                    .filter(|c| c.free)
+                    .filter(|c| c.free && c.group.is_none())
                     .map(|c| {
                         let left: Vec<(usize, [f64; 3])> = c.faces.iter().filter(|(m, _)| act[*m]).cloned().collect();
                         let right = if symmetric { left.clone() } else { c.cells.iter().filter(|(m, _)| act[*m]).cloned().collect() };
                         let s: [[f64; 3]; 3] = std::array::from_fn(|r| std::array::from_fn(|q| dt / dx2 * c.w[r][q]));
                         LowRankBlock { left, right, s }
+                    })
+                    .collect(),
+                groups: groups
+                    .iter()
+                    .map(|g| {
+                        let (mut left, mut right) = (vec![], vec![]);
+                        for (sl, &ci) in g.cis.iter().enumerate() {
+                            let c = &couplings[ci];
+                            left.extend(c.faces.iter().filter(|(m, _)| act[*m]).map(|(m, f)| (*m, sl, *f)));
+                            right.extend(c.cells.iter().filter(|(m, _)| act[*m]).map(|(m, j)| (*m, sl, *j)));
+                        }
+                        if symmetric {
+                            right = left.clone();
+                        }
+                        GroupBlock { left, right, s: g.w.iter().map(|w| dt / dx2 * w).collect(), dim: g.dim() }
                     })
                     .collect(),
             })
@@ -1046,12 +1065,24 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
             // vitesse du début de la projection (déjà dans `extra`) ; la correction δp y entre par le terme de rang faible
             if lowrank.is_some() {
                 let pt = total(&pk, &sig);
-                for (ci, c) in couplings.iter().enumerate().filter(|(_, c)| c.free) {
+                for (ci, c) in couplings.iter().enumerate().filter(|(_, c)| c.free && c.group.is_none()) {
                     let vk = c.velocity(&pt, dt);
                     let dv: [f64; 3] = std::array::from_fn(|r| vk[r] - v_ref[ci][r]);
                     for (m, j) in &c.faces {
                         if act[*m] {
                             b[*m] += (j[0] * dv[0] + j[1] * dv[1] + j[2] * dv[2]) / dx2;
+                        }
+                    }
+                }
+                for g in &groups {
+                    let s: Vec<f64> = g.cis.iter().flat_map(|&ci| couplings[ci].jtp(&pt)).collect();
+                    for (sl, vk) in g.velocities(&s, dt).into_iter().enumerate() {
+                        let ci = g.cis[sl];
+                        let dv: [f64; 3] = std::array::from_fn(|r| vk[r] - v_ref[ci][r]);
+                        for (m, j) in &couplings[ci].faces {
+                            if act[*m] {
+                                b[*m] += (j[0] * dv[0] + j[1] * dv[1] + j[2] * dv[2]) / dx2;
+                            }
                         }
                     }
                 }
@@ -1136,9 +1167,21 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
             let mut forces = vec![[0.0; 3]; self.bodies.len()];
             let mut visc = vec![[0.0; 3]; self.bodies.len()];
             let (mut contacts, mut applied) = (vec![[0.0; 3]; self.bodies.len()], vec![[0.0; 3]; self.bodies.len()]);
-            for c in &couplings {
+            // membres des groupes de corps reliés : vitesse du groupe
+            let mut gvel: Vec<Option<[f64; 3]>> = vec![None; couplings.len()];
+            for g in &groups {
+                let s: Vec<f64> = g.cis.iter().flat_map(|&ci| couplings[ci].jtp(&pt)).collect();
+                for (sl, v) in g.velocities(&s, dt).into_iter().enumerate() {
+                    gvel[g.cis[sl]] = Some(v);
+                }
+            }
+            for (ci, c) in couplings.iter().enumerate() {
                 let b = &self.bodies[c.body];
-                let v = if c.free { c.velocity(&pt, dt) } else { [b.vel[0], b.vel[1], b.omega] };
+                let v = match gvel[ci] {
+                    Some(v) => v,
+                    None if c.free => c.velocity(&pt, dt),
+                    None => [b.vel[0], b.vel[1], b.omega],
+                };
                 forces[c.body] = c.force(&pt, v);
                 visc[c.body] = std::array::from_fn(|r| c.fu[r] - (0..3).map(|q| c.d[r][q] * v[q]).sum::<f64>());
                 // contacts : ressort et frottement explicites, amortisseur à la vitesse obtenue
@@ -1177,6 +1220,8 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
             self.body_force_visc = visc;
             self.body_contact = contacts;
             self.body_applied = applied;
+            // forces des liaisons et des ressorts, à la vitesse de fin de pas
+            self.body_links = if self.has_links() { self.finish_links(&groups, &couplings, &pt, dt) } else { vec![] };
             if lowrank.is_some() {
                 self.update_body_face_velocities();
             }

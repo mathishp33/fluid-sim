@@ -5,11 +5,13 @@
 //! Contact SOUPLE, comme dans la méthode des éléments discrets : dès qu'un corps passe à moins de la peau (CONTACT_SKIN maille) d'un
 //! obstacle, de profondeur δ = peau − écart, une force normale F_n = k (δ − δ0) − c v_n (ressort-amortisseur, jamais attractive) et
 //! un frottement de Coulomb régularisé, |F_t| ≤ μ F_n. Chaque contact a son ressort (`ContactSpring`), réglé à son début sur la
-//! vitesse d'approche : k = m ω², ω = max(√(g/δ_max), v_n/δ_max) ; la pénétration dans la peau reste de l'ordre de
-//! δ_max = CONTACT_PENETRATION maille, au repos sous la pesanteur comme à l'impact. Ce ressort est gardé tant que le contact dure,
-//! raidi si l'approche s'accélère (un bloc qui tombe sur un autre déjà posé), détendu quand le corps s'est posé, sans jamais rendre
-//! d'énergie au corps (décalage δ0). `contact_dt_bound` garde CONTACT_STEPS pas par période. L'amortissement donne le coefficient de
-//! restitution e (`damping_for_restitution`) ; le fluide amortit en plus.
+//! vitesse d'approche : k = m ω², ω = max(√(g/δ_max), v_n/δ_max), m la masse effective au point de contact (celle du groupe sous
+//! les liaisons pour un corps relié) ; la pénétration dans la peau reste de l'ordre de δ_max = CONTACT_PENETRATION maille, au
+//! repos sous la pesanteur comme à l'impact. Ce ressort est gardé tant que le contact dure, raidi si l'approche s'accélère (un
+//! bloc qui tombe sur un autre déjà posé), détendu quand le corps s'est posé — jusqu'à la raideur où ce qu'il porte (son poids,
+//! ou plus : une roue que pousse un ressort de suspension) le comprime de δ_max —, sans jamais rendre d'énergie au corps
+//! (décalage δ0). `contact_dt_bound` garde CONTACT_STEPS pas par période. L'amortissement donne le coefficient de restitution e
+//! (`damping_for_restitution`) ; le fluide amortit en plus.
 //! Les forces entrent dans l'équation des corps libres avec la pesanteur (`body_couplings`) : ressort et frottement explicites,
 //! amortisseur implicite.
 
@@ -52,6 +54,12 @@ impl Contact {
             _ => None,
         }
     }
+}
+
+/// Mobilités des corps reliés par des liaisons : `slot[k]` = (groupe, rang dans le groupe), `groups[g]` = (membres, W en 3n × 3n).
+pub(crate) struct LinkMobility {
+    slot: Vec<Option<(usize, usize)>>,
+    groups: Vec<(usize, Vec<f64>)>,
 }
 
 /// Ressort d'un contact en cours entre `body` et `with` : force normale m ω² (δ − δ0), m masse effective au point de contact.
@@ -267,6 +275,8 @@ impl MultiphaseSim {
                     let (i, j) = (fi as isize, fj as isize);
                     let mut best: Option<(f64, [f64; 2])> = None;
                     if solid_at(i, j) {
+                        // (la plus proche : la plus petite profondeur. Prendre la plus lointaine poussait un sommet entré d'un
+                        // millimètre dans une étagère d'une maille vers sa face du dessous, à travers elle)
                         let (x0, y0) = (i as f64 * dx, j as f64 * dx);
                         let open = |ii: isize, jj: isize| ii >= 0 && jj >= 0 && (ii as usize) < nx && (jj as usize) < ny && !solid_at(ii, jj);
                         for (ok, d, n) in [
@@ -275,7 +285,7 @@ impl MultiphaseSim {
                             (open(i, j - 1), p[1] - y0, [0.0, -1.0]),
                             (open(i, j + 1), y0 + dx - p[1], [0.0, 1.0]),
                         ] {
-                            if ok && best.map_or(true, |(bd, _)| skin + d > bd) {
+                            if ok && best.map_or(true, |(bd, _)| skin + d < bd) {
                                 best = Some((skin + d, n));
                             }
                         }
@@ -331,7 +341,8 @@ impl MultiphaseSim {
             }
             // autres corps (une fois par paire de corps libres ; ceux d'autres groupes de contact se traversent)
             for (l, c) in self.bodies.iter().enumerate() {
-                if l == k || (c.is_free() && l < k) || !b.touches(c) {
+                // (deux corps reliés par une liaison se recouvrent à l'articulation : pas de contact entre eux)
+                if l == k || (c.is_free() && l < k) || !b.touches(c) || self.joined(k, l) {
                     continue;
                 }
                 let (rb, rc) = (b.shape.radius(), c.shape.radius());
@@ -403,6 +414,7 @@ impl MultiphaseSim {
             return (f, damp);
         }
         let (w_rest2, dmax, _) = self.contact_scales();
+        let mob = self.link_mobility();
         for c in self.contacts() {
             let k = c.body;
             // ressort du contact, réglé à son début (`update_contact_springs`) et gardé tant qu'il dure : une raideur qui suivait le pas
@@ -414,21 +426,7 @@ impl MultiphaseSim {
             let w = w2.sqrt();
             let b = &self.bodies[k];
             let free_other = c.other().filter(|&l| self.bodies[l].is_free());
-            // masse effective au point de contact le long de d, rotation comprise (et des deux corps s'ils sont libres) : sans la
-            // rotation, un contact en coin oscillait deux à trois fois plus vite que prévu et le ressort explicite s'emballait
-            let inv = |j: usize, d: [f64; 2]| -> f64 {
-                let bj = &self.bodies[j];
-                let (mj, ij) = (self.body_mass(j), self.body_inertia(j));
-                match bj.pivot {
-                    Some(q) => {
-                        let gq = sub(bj.pos, q);
-                        let iq = ij + mj * dot(gq, gq);
-                        cross(sub(c.point, q), d).powi(2) / iq.max(1e-300)
-                    }
-                    None => 1.0 / mj + cross(sub(c.point, bj.pos), d).powi(2) / ij.max(1e-300),
-                }
-            };
-            let pair = |d: [f64; 2]| -> f64 { 1.0 / (inv(k, d) + free_other.map_or(0.0, |l| inv(l, d))) };
+            let pair = |d: [f64; 2]| -> f64 { self.contact_mass(&mob, &c, d) };
             let m = pair(c.normal);
             let restitution = match c.other() {
                 Some(l) => 0.5 * (b.restitution + self.bodies[l].restitution),
@@ -499,6 +497,95 @@ impl MultiphaseSim {
         (f, damp)
     }
 
+    /// Mobilités des groupes de corps reliés par des liaisons (`link_mobility`) : W = M⁻¹ sous les liaisons.
+    fn link_mobility(&self) -> LinkMobility {
+        let mut slot = vec![None; self.bodies.len()];
+        let mut groups = vec![];
+        if self.joints.is_empty() {
+            return LinkMobility { slot, groups };
+        }
+        use super::mp_links::{assemble_group, link_groups, MemberTerms};
+        for members in link_groups(&self.bodies, &self.joints, &[]) {
+            let terms: Vec<MemberTerms> = members
+                .iter()
+                .map(|&k| {
+                    let [m, _, i] = self.body_mass3(k);
+                    MemberTerms { k: [[m, 0.0, 0.0], [0.0, m, 0.0], [0.0, 0.0, i]], b: [0.0; 3], basis: self.bodies[k].motion_basis() }
+                })
+                .collect();
+            let g = assemble_group(&self.bodies, &members, &terms, &self.joints, &[], 0.0);
+            for (m, &k) in members.iter().enumerate() {
+                slot[k] = Some((groups.len(), m));
+            }
+            groups.push((members.len(), g.w));
+        }
+        LinkMobility { slot, groups }
+    }
+
+    /// Masse effective d'un contact au point de contact le long de d, rotation comprise (et des deux corps s'ils sont libres) :
+    /// sans la rotation, un contact en coin oscillait deux à trois fois plus vite que prévu et le ressort explicite s'emballait.
+    /// Un corps relié à d'autres par des liaisons les entraîne : sa mobilité est celle de son groupe sous les liaisons (une roue
+    /// articulée sous une caisse pousse la caisse ; réglé sur la roue seule, son ressort était trop mou pour ce qu'il portait).
+    fn contact_mass(&self, mob: &LinkMobility, c: &Contact, d: [f64; 2]) -> f64 {
+        // e = (d, (p − G) × d) : vitesse du point le long de d pour (Vx, Vy, ω)
+        let e = |j: usize| -> [f64; 3] { [d[0], d[1], cross(sub(c.point, self.bodies[j].pos), d)] };
+        let inv = |j: usize| -> f64 {
+            if let Some((gi, m)) = mob.slot[j] {
+                let (n, w) = (&mob.groups[gi].0, &mob.groups[gi].1);
+                let (ej, dd) = (e(j), 3 * n);
+                return (0..3).map(|r| (0..3).map(|q| ej[r] * w[(3 * m + r) * dd + 3 * m + q] * ej[q]).sum::<f64>()).sum();
+            }
+            let bj = &self.bodies[j];
+            let (mj, ij) = (self.body_mass(j), self.body_inertia(j));
+            match bj.pivot {
+                Some(q) => {
+                    let gq = sub(bj.pos, q);
+                    let iq = ij + mj * dot(gq, gq);
+                    cross(sub(c.point, q), d).powi(2) / iq.max(1e-300)
+                }
+                None => 1.0 / mj + cross(sub(c.point, bj.pos), d).powi(2) / ij.max(1e-300),
+            }
+        };
+        let other = c.other().filter(|&l| self.bodies[l].is_free());
+        let mut sum = inv(c.body) + other.map_or(0.0, inv);
+        // deux corps du même groupe : leurs mouvements sont liés, −2 eₖᵀ W eₗ (W symétrique ; l'autre corps pousse en −d)
+        if let (Some(l), Some((gk, mk))) = (other, mob.slot[c.body]) {
+            if let Some((gl, ml)) = mob.slot[l].filter(|&(gl, _)| gl == gk) {
+                let (n, w) = (&mob.groups[gl].0, &mob.groups[gl].1);
+                let (ek, el, dd) = (e(c.body), e(l), 3 * n);
+                sum -= 2.0 * (0..3).map(|r| (0..3).map(|q| ek[r] * w[(3 * mk + r) * dd + 3 * ml + q] * el[q]).sum::<f64>()).sum::<f64>();
+            }
+        }
+        1.0 / sum.max(1e-300)
+    }
+
+    /// ω² où ce que porte un contact le comprime de δ_max : la charge, part des forces explicites qui appuie le corps sur
+    /// l'obstacle (poids, ressorts à la pose actuelle, loi en formule, fluide au dernier pas), sur sa masse effective. Une roue
+    /// que pousse un ressort de suspension porte plus que son poids : réglé sur son seul poids, son ressort s'enfonçait d'autant
+    /// de fois δ_max (4.2 fois sous une caisse : il sortait de la peau). Les forces des liaisons n'y sont pas (elles suivent le
+    /// mouvement ; la masse effective en tient compte), ni les contacts entre deux corps libres.
+    fn load_w2(&self, mob: &LinkMobility, c: &Contact, dmax: f64) -> f64 {
+        if c.other().is_some_and(|l| self.bodies[l].is_free()) {
+            return 0.0;
+        }
+        let k = c.body;
+        let m = self.body_mass(k);
+        let get = |v: &Vec<[f64; 3]>| v.get(k).copied().unwrap_or([0.0; 3]);
+        let (fluid, applied) = (get(&self.body_force), get(&self.body_applied));
+        let mut f = [m * self.gravity[0] + fluid[0] + applied[0], m * self.gravity[1] + fluid[1] + applied[1]];
+        for sp in &self.springs {
+            if sp.b != k && sp.a != Some(k) {
+                continue;
+            }
+            let (row, t, _) = sp.line(&self.bodies);
+            let g = if sp.b == k { row.gb } else { row.ga };
+            f[0] -= t * g[0];
+            f[1] -= t * g[1];
+        }
+        let load = -dot(f, c.normal);
+        if load > 0.0 { load / (self.contact_mass(mob, c, c.normal) * dmax) } else { 0.0 }
+    }
+
     /// (ω² au repos g/δ_max, δ_max, vitesse d'un corps posé √(g δ_max))
     fn contact_scales(&self) -> (f64, f64, f64) {
         let g = self.gravity[0].hypot(self.gravity[1]).max(1e-3);
@@ -514,38 +601,47 @@ impl MultiphaseSim {
 
     /// Ressorts des contacts après un déplacement des corps : un contact qui commence prend ω = max(√(g/δ_max), v_n/δ_max) ; un
     /// contact qui dure garde le sien, raidi si l'approche l'exige (bloc posé qu'un autre vient frapper), détendu vers √(g/δ_max) une
-    /// fois le corps posé (vitesse relative sous 0.2 √(g δ_max)) — une raideur d'impact gardée au repos bridait le pas sans fin. Aucun
-    /// changement ne rend d'énergie au corps (décalage δ0) : un saut de raideur à pénétration donnée le relançait.
+    /// fois le corps posé (vitesse relative sous 0.2 √(g δ_max)) — une raideur d'impact gardée au repos bridait le pas sans fin.
+    /// Au repos, la raideur est au moins celle où ce que porte le contact le comprime de δ_max (`load_w2`), dès que la charge
+    /// paraît. Aucun changement ne rend d'énergie au corps (décalage δ0) : un saut de raideur à pénétration donnée le relançait.
     pub(crate) fn update_contact_springs(&mut self, dt: f64) {
         let (w_rest2, dmax, quiet) = self.contact_scales();
         let contacts = self.contacts();
+        let mob = self.link_mobility();
         // par paire (corps, obstacle) : profondeur, vitesse d'approche et vitesse relative les plus grandes
-        let mut keys: Vec<(usize, Obstacle, f64, f64, f64)> = vec![];
+        // (et ω² de la charge, au plus grand des contacts de la paire)
+        let mut keys: Vec<(usize, Obstacle, f64, f64, f64, f64)> = vec![];
         for c in &contacts {
             let vo = c.other().map_or([0.0, 0.0], |l| self.bodies[l].velocity_at(c.point));
             let vr = sub(self.bodies[c.body].velocity_at(c.point), vo);
             let (vn, speed) = ((-dot(vr, c.normal)).max(0.0), vr[0].hypot(vr[1]));
+            let load = self.load_w2(&mob, c, dmax);
             match keys.iter_mut().find(|e| e.0 == c.body && e.1 == c.with) {
                 Some(e) => {
                     e.2 = e.2.max(c.depth);
                     e.3 = e.3.max(vn);
                     e.4 = e.4.max(speed);
+                    e.5 = e.5.max(load);
                 }
-                None => keys.push((c.body, c.with, c.depth, vn, speed)),
+                None => keys.push((c.body, c.with, c.depth, vn, speed, load)),
             }
         }
         let mut next = Vec::with_capacity(keys.len());
-        for (body, with, depth, vn, speed) in keys {
+        for (body, with, depth, vn, speed, load_w2) in keys {
+            // au repos, la raideur où sa charge le comprime de δ_max (au moins celle de son poids) : à la naissance du contact,
+            // et plancher de la détente. Elle ne le raidit pas en cours de contact : la charge varie avec le mouvement, et chaque
+            // raidissement, à force égale, enfonce le décalage (une roue sous une caisse qui rebondit s'enfonçait peu à peu)
+            let floor = w_rest2.max(load_w2);
             let need = w_rest2.max((vn / dmax).powi(2));
             let spring = match self.contact_springs.iter().find(|s| s.body == body && s.with == with) {
                 // le ressort part de zéro là où le contact est vu : la pénétration du dernier pas (entrée à un instant quelconque du
                 // pas) ne compte pas, sinon le rebond dépendait de cet instant ; un corps posé d'emblée dans la peau est porté tout de suite
-                None => ContactSpring { body, with, w2: need, offset: depth.min(vn * dt.max(0.0)) },
+                None => ContactSpring { body, with, w2: need.max(floor), offset: depth.min(vn * dt.max(0.0)) },
                 Some(s) => {
                     let w2 = if need > s.w2 {
                         need
-                    } else if speed < 0.2 * quiet && s.w2 > w_rest2 {
-                        (0.8 * s.w2).max(w_rest2)
+                    } else if speed < 0.2 * quiet && s.w2 > floor {
+                        (0.8 * s.w2).max(floor)
                     } else {
                         s.w2
                     };
@@ -610,7 +706,7 @@ impl MultiphaseSim {
             let margin = (2.0 * v * self.last_dt.max(0.0)).max(dx);
             let mut vhit = if near(b, margin) { Some(v) } else { None };
             for (l, c) in self.bodies.iter().enumerate() {
-                if l == k || !b.touches(c) {
+                if l == k || !b.touches(c) || self.joined(k, l) {
                     continue;
                 }
                 let d = sub(b.pos, c.pos);

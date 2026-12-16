@@ -1,0 +1,25 @@
+# Composant : maillon (expérience « pendule_double.exp ») — une bille d'acier libre au bout d'une tige sans masse, accrochée au
+# corps précédent ou au décor. La tige part du point (PX, PY) — le centre du corps qui la porte, ou un point fixe — dans la
+# direction ANGLE (degrés depuis la verticale vers le bas, vers la droite si positif).
+#   inclure "composants/maillon.exp" avec DE = décor, PX = 0.3, PY = 0.35, ANGLE = 90, NOM = m1
+#   inclure "composants/maillon.exp" avec DE = "m1", PX = 0.4, PY = 0.35, ANGLE = 90, NOM = m2
+#
+# DE : ce qui porte la tige, décor ou le "nom" d'un corps (son centre doit être en (PX, PY)) ; LONGUEUR de la tige (m) ; RAYON
+# de la bille (m) ; GROUPE : groupe de contact ; NOM : la bille (relevés corps "m1" x) et sa tige (relevés liaison "m1" force).
+
+paramètre DE = décor
+paramètre PX = 0.3
+paramètre PY = 0.35
+paramètre LONGUEUR = 0.1
+paramètre ANGLE = 0
+paramètre RAYON = 0.01
+paramètre MATERIAU = acier
+paramètre GROUPE = 1
+paramètre NOM = maillon
+
+# centre de la bille, au bout de la tige
+paramètre XB = $(PX + LONGUEUR*sin(ANGLE*pi/180))
+paramètre YB = $(PY - LONGUEUR*cos(ANGLE*pi/180))
+
+corps disque ($XB, $YB) rayon $RAYON "$MATERIAU" libre groupe $GROUPE nom "$NOM"
+liaison tige entre $DE ($PX, $PY) et "$NOM" nom "$NOM"

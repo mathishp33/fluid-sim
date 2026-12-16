@@ -1,0 +1,33 @@
+# Suspension : deux voitures identiques — caisse de 30 × 3 cm, 9 kg par mètre de profondeur, deux roues de 3 cm de rayon —
+# roulent à 0.6 m/s et passent la même arête de 1 cm (pentes à 45°), l'une en bas, l'autre sur une étagère. Les roues roulent par
+# le frottement de leurs contacts.
+# En bas, la voiture est suspendue (composant « composants/roue_suspendue.exp ») : chaque moyeu glisse sur un axe vertical de la
+# caisse (pivot glissant) et un ressort amorti le repousse vers le bas (2.5 Hz, amortissement 30 % du critique). Ses roues
+# montent de 1 cm, sa caisse de 5 mm (à 9 cm/s au plus) ; elle passe l'arête à 0.26 m/s au plus lent et repart à 0.36 m/s.
+# En haut, la voiture est rigide : ses roues tournent sur des articulations de la caisse. Sa caisse saute de 11 mm (à 0.4 m/s),
+# la roue avant lui prend les trois quarts de sa vitesse (0.16 m/s), et la roue arrière cale presque sur l'arête (3 cm/s à 1.6 s).
+# Maille de 1 cm : trois quarts de minute de calcul.
+#   fluid-sim experience experiences/suspension.exp
+
+départ scénario "Cuve vide" grille 150 x 40 maille 1 cm
+
+# l'étagère, et les deux arêtes : corps fixes aux bords lisses, 1 cm de haut sur 3 cm de base
+solide rect (0, 0.19) (1.5, 0.2) "acier"
+corps polygone (0.75, 0) (0.76, 0.01) (0.77, 0.01) (0.78, 0) "acier" nom "arête"
+corps polygone (0.75, 0.2) (0.76, 0.21) (0.77, 0.21) (0.78, 0.2) "acier" nom "arête rigide"
+
+# voiture suspendue : chaque ressort porte la moitié de la caisse, 44.1 N/m, à 3.97 cm de sa longueur à vide (raideur
+# 1110 N/m² : 2.5 Hz pour 4.5 kg/m) ; roues de 1.4 kg/m, à leur hauteur de repos sur le sol (peau de contact comprise)
+corps rect (0.08, 0.141) (0.38, 0.171) "acier" libre masse volumique 1000 vitesse (0.6, 0) nom "caisse"
+inclure "composants/roue_suspendue.exp" avec CAISSE = "caisse", X = 0.13, Y = 0.032, HAUT = 0.141, MASSE_VOLUMIQUE = 500, RAIDEUR = 1110, AMORTISSEMENT = 42, LIBRE = 0.1487, VX = 0.6, NOM = arrière
+inclure "composants/roue_suspendue.exp" avec CAISSE = "caisse", X = 0.33, Y = 0.032, HAUT = 0.141, MASSE_VOLUMIQUE = 500, RAIDEUR = 1110, AMORTISSEMENT = 42, LIBRE = 0.1487, VX = 0.6, NOM = avant
+
+# voiture rigide, la même caisse à la même hauteur au-dessus des moyeux
+corps rect (0.08, 0.341) (0.38, 0.371) "acier" libre masse volumique 1000 vitesse (0.6, 0) nom "caisse rigide"
+corps disque (0.13, 0.232) rayon 0.03 "acier" libre masse volumique 500 frottement 0.8 vitesse (0.6, 0) rotation -1145.9 nom "arrière rigide"
+corps disque (0.33, 0.232) rayon 0.03 "acier" libre masse volumique 500 frottement 0.8 vitesse (0.6, 0) rotation -1145.9 nom "avant rigide"
+liaison articulation entre "caisse rigide" et "arrière rigide" en (0.13, 0.232)
+liaison articulation entre "caisse rigide" et "avant rigide" en (0.33, 0.232)
+
+mesurer toutes les 5 ms : corps "caisse" x, corps "caisse" y, corps "caisse" vy, corps "caisse" angle, corps "avant" y, corps "arrière" y, ressort "avant" longueur, ressort "avant" tension, corps "caisse rigide" x, corps "caisse rigide" y, corps "caisse rigide" vy, corps "caisse rigide" angle, corps "avant rigide" y
+simuler 1.6 s
