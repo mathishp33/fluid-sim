@@ -527,9 +527,10 @@ Les gains ci-dessous ne touchent ni la stabilité, ni la conservation : mêmes o
   du mélange. Un modèle de dérive (drift-flux) serait l'extension naturelle.
 - **Premier ordre en temps.** Découpage de Lie, prédicteur-correcteur désactivé (PHYSICS.md § 11.3) : dispersion et
   amortissement des ondes en O(dt).
-- **Pression « bas Mach ».** L'acoustique est implicite, sans limite c dt/dx, mais l'énergie n'est pas conservée sous forme
-  totale. Les chocs ont donc des sauts de Rankine–Hugoniot approchés : surpressions d'explosion à prendre comme ordres de
-  grandeur.
+- **Pression « bas Mach ».** L'acoustique est implicite, sans limite c dt/dx : un Euler implicite qui amortit le son
+  (FORLATER.md § 1). Les chocs ont des sauts de Rankine–Hugoniot approchés à 1 % près. Mesuré le 2026-12-16 sur le tube de
+  Sod, la cause n'est pas la forme de l'énergie, conservative depuis D4 : la projection pèse ses faces avec Σ m / V, le
+  transport de la quantité de mouvement avec Σ m (BUGFIXES.md, FORLATER.md S1).
 - **Plus de deux groupes par maille** : PLIC séquentiel heuristique (points triples).
 - **Tension de surface** : liquide–gaz seulement, angle de contact de 90° seulement (B1).
 - **Pas explicites** :

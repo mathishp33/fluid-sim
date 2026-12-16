@@ -15,6 +15,8 @@ pub mod mp_friction;
 pub mod mp_percolation;
 pub mod mp_par;
 #[cfg(test)]
+mod mp_acoustic_tests;
+#[cfg(test)]
 mod mp_chem_tests;
 #[cfg(test)]
 mod mp_gpu_tests;

@@ -75,6 +75,19 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
+- **Chocs : quantité de mouvement et énergie non conservées à leur traversée** (mesuré le 2026-12-16, `sod_shock_tube_probe`).
+  - Tube de Sod en 400, 800 et 1600 mailles : plateau de pression à −0.69, −0.72 et −0.73 %, choc 1.1 % trop rapide,
+    quantité de mouvement 0.7 à 0.9 % au-dessus de l'impulsion des parois, énergie totale +4e-4. Les écarts ne diminuent pas en
+    raffinant : le schéma converge vers une mauvaise solution faible.
+  - Cause : la projection divise le gradient de pression par `rho_mix` = Σ m / V (V : volume des masses à la pression du début
+    de la projection), alors que la quantité de mouvement est transportée avec la masse Σ m. À un choc, V s'écarte de 1 d'une
+    quantité qui ne dépend pas de dx, et la force de pression y agit comme V ∇p.
+  - Essai (code remis) : avec `rho_mix` = Σ m, le tube de Sod est exact (plateau 0.00 %, choc à 0.1 mm, quantité de mouvement
+    exacte, énergie à 3e-16). La correction, à faire avec ses précautions (mailles loin de la fermeture), est l'étape S1 de
+    FORLATER.md. Elle touche les explosions, la balistique et les moteurs, et peut-être l'écart de la réserve ci-dessous.
+- **Son amorti** : pour une onde sonore, le schéma est exactement un Euler implicite (mesuré à 4 chiffres,
+  `acoustic_standing_wave_probe`) : 9 % d'amplitude perdue par période à c dt/dx = 1 sur 200 mailles par longueur d'onde, 61 % à
+  c dt/dx = 10. Le son perdu devient de la chaleur (énergie totale à 1e-15). Schéma sans perte proposé : FORLATER.md A1.
 - **Boîte emplie par une réserve à 3 bar : +0.2 % d'énergie** (`a_reserve_gives_a_closed_box_its_total_enthalpy`) : +531 J/kg
   en maille de 1 cm, +594 en 0.5 cm, sur le GPU +929 et +589. Indépendant de la maille et de l'énergie cinétique du schéma (§ 2) :
   à 1.5 bar, l'écart tombe à +59 J/kg en 0.5 cm. Avant le 2026-12-11, l'erreur de l'énergie cinétique, de signe opposé, le
