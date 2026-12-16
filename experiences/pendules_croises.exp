@@ -2,7 +2,7 @@
 # (bras de 12 × 1 cm, pivots écartés de 10 cm, composant « composants/pendule.exp »), lâchés de part et d'autre à 40° : ils se
 # rejoignent au milieu. À gauche, du même groupe, ils se heurtent quand leurs bouts se touchent (vers 21°) et repartent en
 # arrière. À droite, de groupes différents, ils se croisent comme s'ils battaient dans deux plans, et remontent de l'autre côté
-# à 39.5°, comme un pendule seul dans la même cuve. Maille de 1 cm : quelques secondes de calcul.
+# à 39.9°, comme un pendule seul dans la même cuve (39.95°). Maille de 1 cm : quelques secondes de calcul.
 #   fluid-sim experience experiences/pendules_croises.exp
 
 départ scénario "Cuve vide" grille 60 x 30 maille 1 cm

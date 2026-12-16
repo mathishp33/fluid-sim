@@ -128,6 +128,7 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 |---|---|---|
 | Domaine fictif | fraction exacte de chaque maille couverte (découpage de Sutherland–Hodgman), Σ m/ρ + α_corps = 1, faces ouvertes à 1 − α | un corps aux bords lisses dans une grille carrée, sans marches d'escalier |
 | Mouvement d'un solide rigide (Newton–Euler 2D) | v(p) = V + ω × (p − G) ; M dV/dt = F, I dω/dt = Γ ; axes bloqués, pivot (Huygens : I_q = I + M \|G − q\|²) | corps libres, clapets, palettes |
+| Intégration en temps d'un corps libre | saute-mouton à pas variable (Störmer–Verlet) : le corps avance à la vitesse du demi-pas, la projection le pousse de h_n a_n à la position atteinte, le pas suivant complète de ½ (h_{n+1} − h_n) a_n ; au départ, demi-poussée ½ h_0 a_0 au troisième pas, a_0 = minmod(a_1, a_2) | un pendule libre ne perd que le travail du fluide, quel que soit le pas (Euler symplectique : +3 % d'énergie par demi-période à pas ≤ 5 ms) |
 | Couplage monolithique pression–corps (Causin, Gerbeau et Nobile 2005) | pression et vitesse du corps résolues ensemble : masse ajoutée implicite | un corps plus léger que l'eau reste stable (bouchon, flotteur) |
 | Non-glissement au bord d'un corps | face surtout couverte (A < ½) : fluide à la vitesse du mélange, A (W* − dt ∇p/ρ), non-glissement étalé sur une maille ; face au moins à moitié ouverte : le fluide garde son glissement w − V d'un pas à l'autre, freiné par la viscosité (`cut_face_slip`) | bord effectif du fluide au milieu des faces coupées, là où passe celui du corps : masse ajoutée stable d'un pas à l'autre, traînée d'un disque à quelques % près à 10 mailles par diamètre |
 | Poussée d'Archimède exacte | p(x) ≈ p_m + ρ_m g·(x − x_m) intégrée le long du bord ; force exacte (linéaire), couple par Simpson | un corps flotte à sa juste hauteur, où qu'il soit dans ses mailles |
@@ -136,7 +137,7 @@ Chaque maille a une seule pression (équilibre mécanique) et, par groupe de pha
 | Mouvements imposés | vitesse constante + oscillation sinusoïdale intégrée exactement ; ou lois en formules (position, vitesse, accélération, angle, rotation) | piston, batteur à vagues, agitateur, bielle–manivelle |
 | Forces en formules | force et couple ajoutés à un corps libre, explicites | ressort F = −k (x − x₀), amortisseur, moteur |
 | Mécanisme à un degré de liberté (bielle-manivelle, roues, engrenages, pièces en formules) | l'angle θ de l'arbre ; pour un vilebrequin, axe du piston à s(θ) = r cos θ + √(l² − r² sin² θ) ; libre, M(θ) θ̈ + ½ M′(θ) θ̇² = Q (Lagrange), M = I_volant + Σ (m \|dG/dθ\|² + I (dφ/dθ)²), Q = Σ (F·dG/dθ + Γ dφ/dθ) + couple appliqué | vilebrequin, bielle et piston menés ensemble : compresseur à vitesse imposée, moteur poussé par le gaz ; roues dentées (dents en développante, rapport des rayons), roues à aubes, cames et poussoirs |
-| Bilan des forces d'un corps | M (Vⁿ⁺¹ − Vⁿ)/dt = F_fluide + F_contacts + F_loi + M g, au pas près (amortisseur des contacts à la vitesse obtenue) | mesures `corps n fx \| fy \| couple [contact \| loi \| total]` : ce que subit un corps, poste par poste |
+| Bilan des forces d'un corps | M (Vⁿ⁺¹ − Vⁿ)/dt = F_fluide + F_contacts + F_loi + M g, au pas près (Vⁿ : la vitesse qui a déplacé le corps pendant le pas, complément du saute-mouton compris ; amortisseur des contacts à la vitesse obtenue) | mesures `corps n fx \| fy \| couple [contact \| loi \| total]` : ce que subit un corps, poste par poste |
 
 ## 9. Bords et cellules spéciales (`mp_cells.rs`)
 
@@ -356,6 +357,11 @@ Détails : SOLID.md § 6.
     est bornée par la place de la maille : là où des pièces d'un mécanisme se recouvrent, la prévision la dépassait jusqu'à
     220 fois, et la projection chassait un volume que la maille n'avait pas (jusqu'à 3e8 Pa ; AUDIT.md N2).
 - **Contacts souples** (ressort-amortisseur par contact), explicites, avec la pesanteur ; amortisseur implicite.
+- **Saute-mouton à pas variable** (Störmer–Verlet) pour le mouvement des corps libres : le corps avance à la vitesse du
+  demi-pas, la projection le pousse de h_n a_n à la position atteinte, et le pas suivant complète cette poussée de
+  ½ (h_{n+1} − h_n) a_n, car elle vaut pour les (h_n + h_{n+1})/2 qui entourent la position. Sans ce complément (Euler
+  symplectique), le pas, qui suit le mouvement, pesait trop la descente d'un pendule et trop peu sa remontée : +3 % d'énergie
+  par demi-période à pas ≤ 5 ms (SOLID.md § 8).
 - **Mécanismes** (`mp_mechanism.rs`) : des corps menés, dont la pose découle de l'angle d'un arbre, et une équation de Lagrange à
   un degré de liberté.
 - **Pourquoi.** C'est ce qui change le moins le solveur, sans maillage mobile ni intégrale de surface à part, et c'est stable

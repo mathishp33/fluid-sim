@@ -399,7 +399,7 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
 | 5 (chaleur faite) | chaleur des corps (une température par corps), GPU, protocole                                                                                                                                                                                | corps chaud aligné sur la grille et même carré en mailles solides d'acier, dans l'eau sans pesanteur : refroidissements identiques à 0.4 % près pendant 10 s, énergie conservée à 3e-4 de la chaleur échangée ; disque d'acier à 80 °C dans l'eau sous la pesanteur : l'eau chauffée monte, énergie à 3e-5. GPU, accord CPU / GPU : à faire                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | plus tard         | fonte d'un bloc de glace, combustion d'une bûche, liaisons, butées, ressorts, formes non convexes                                                                                                                                            |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-## 8. Journal de ce qui est fait (2026-11-24 → 12-04)
+## 8. Journal de ce qui est fait (2026-11-24 → 12-16)
 
 **Étape 0 (préparer l'architecture sans changer un résultat, faite le 2026-11-24).**
 
@@ -462,8 +462,9 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
 
 **Étape 3 (corps libres, faite le 2026-11-25).**
 - Corps `Motion::Free` : axes bloqués un par un (`Dof`), pivot, masse volumique propre (`rho`, état complet en version 14).
-  `move_bodies` les avance à la vitesse de la projection précédente. Un corps libre s'arrêtait net contre un bord du domaine ou un
-  solide ; depuis l'étape 4, les contacts le repoussent, et l'arrêt net ne sert plus que de sécurité (au-delà d'une demi-maille).
+  `move_bodies` les avance à la vitesse de la projection précédente (saute-mouton à pas variable depuis le 2026-12-16, plus bas).
+  Un corps libre s'arrêtait net contre un bord du domaine ou un solide ; depuis l'étape 4, les contacts le repoussent, et l'arrêt
+  net ne sert plus que de sécurité (au-delà d'une demi-maille).
 - Projection (`mp_pressure.rs`, `BodyCoupling`, `BodyLowRank`) : voir § 6.2. La force du fluide sur chaque corps est dans
   `body_force` (le frottement à part dans `body_force_visc`), celle des contacts dans `body_contact` (amortisseur évalué à la
   vitesse obtenue), celle d'une loi en formule dans `body_applied`. Mesures : `corps n x | y | angle | vx | vy | rotation | fx |
@@ -620,9 +621,10 @@ Les empreintes de l'état complet (`cpu_state_fingerprints`), elles, changent fo
   - un bloc d'acier du groupe 2 tombe sur un bloc posé au fond d'une cuve d'air fermée, le traverse et se pose au sol, dans lui :
     masse d'air gardée à 1e-14 près, et l'air se détend de la place rendue (pression × 0.9726, entre l'isotherme 0.9789 et
     l'adiabatique 0.9706) ;
-  - deux pendules d'acier lâchés à ±40° : de groupes différents, ils se croisent et remontent à 40.4° ; du même groupe, ils se
-    heurtent vers 22° et repartent en arrière. En maille de 1 cm (`experiences/pendules_croises.exp`), croiser l'autre pendule
-    coûte 0.03° d'amplitude au premier passage et 0.4° au quatrième, devant un pendule seul dans la même cuve ;
+  - deux pendules d'acier lâchés à ±40° : de groupes différents, ils se croisent et remontent à 40.4° (39.9° depuis le
+    saute-mouton du 2026-12-16, plus bas) ; du même groupe, ils se heurtent vers 22° et repartent en arrière. En maille de 1 cm
+    (`experiences/pendules_croises.exp`), croiser l'autre pendule coûte 0.03° d'amplitude au premier passage et 0.4° au quatrième
+    (0.07° et 0.25° depuis), devant un pendule seul dans la même cuve ;
   - deux blocs d'acier l'un dans l'autre au fond de l'eau : la partie cachée du bord hors du bilan de volume rend leurs forces deux
     à trois fois moins bruitées.
 - Limites : l'air pris entre deux corps qui se traversent se comprime ou s'échappe, mais un liquide ne passe que par les côtés —
@@ -889,6 +891,54 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
 - Contacts : un anneau pend à une cheville passée dans son trou (`a_ring_hangs_on_a_peg_through_its_hole`).
 - Limite connue : un côté commun à deux morceaux d'un même corps peut donner, dans un contact, une normale de plus. Elle sépare
   encore les corps, mais un corps qui glisse sur la jointure peut en être freiné.
+
+**Saute-mouton à pas variable des corps libres (fait le 2026-12-16).**
+- Constat. Un pendule d'acier libre sur un pivot dans l'air (bras de 12 × 1 cm, maille de 1 cm, lâché à 40°) remontait à 40.3°
+  puis 41.9° au bout de deux périodes à pas ≤ 5 ms ; à pas constant (≤ 1.5 ms), il ne gagnait rien. Bilan à chaque extrémité,
+  E − E₀ − W, W le travail du fluide sur le bras (Σ dt (τ + r × F)·ω̄ autour du pivot), rapporté à l'énergie du lâcher : 0 à pas
+  constant, +0.3 % par demi-période à 2 ms, +0.85 % à 2.5 ms, +3 % à 5 ms. Le travail de l'air, −0.3 % par demi-période, est le
+  même à tous les pas : l'écart vient du schéma.
+- Cause (numérique). `move_bodies` avançait le corps à la vitesse de la projection précédente, puis la projection le poussait de
+  h_n a_n à la position atteinte : Euler symplectique, un saute-mouton dont la poussée pèse h_n au lieu des (h_n + h_{n+1})/2 qui
+  entourent la position. À pas constant, c'est la même chose. Mais le pas suit le mouvement : `FREE_BODY_CFL` (la surface du
+  corps avance de 0.15 maille au plus par pas) le raccourcit au bas de la course et le rallonge aux extrémités. La descente,
+  poussée sur un pas plus long que le suivant, gagnait trop ; la remontée, freinée sur un pas plus court, ne perdait pas assez.
+  L'erreur, ½ (h_{n+1} − h_n) a_n par pas, ne s'annule pas sur une demi-période (le pas et l'accélération y varient ensemble) :
+  ordre 1 dès que le pas varie.
+- Remède : saute-mouton à pas variable (Störmer–Verlet ; Hairer, Lubich et Wanner 2006). La projection garde l'accélération
+  qu'elle a donnée, a_n = (V^{n+1} − V^n)/h_n (`RigidBody::kick`), et le pas suivant, h_{n+1} connu, complète la poussée de
+  ½ (h_{n+1} − h_n) a_n avant d'avancer le corps : rien à pas constant, ordre 2 sinon. Le pas dépendant de l'état, le schéma
+  n'est pas symplectique pour autant, mais l'erreur ne se cumule plus avec la phase.
+  - Contacts : leur amortissement est réglé pour la restitution sur le schéma à pas constant (`damping_for_restitution`) ;
+    pendant un contact, le pas est en général celui du ressort (`contact_dt_bound`, constant tant que le contact dure), et le
+    complément y est nul. Les essais de rebond passent tels quels.
+  - Départ (`KickStart`) : le premier pas avance le corps à sa vitesse de départ, sans la demi-poussée ½ h_0 a_0, a_0 étant
+    inconnue avant la première projection. Sans elle, une chute libre gardait ½ (h_0 − h_n) g de retard de vitesse (2.3 % au
+    bout de 0.2 s, le pas passant de 10 à 0.8 ms), et un pendule lâché à pas ≤ 10 ms 1 % d'énergie de trop. Elle est donnée au
+    troisième pas, avec le déplacement ½ h_0 (h_0 + h_1) a_0 qui manque, rattrapé pendant ce pas (borné à `FREE_BODY_CFL`).
+  - a_0 = minmod(a_1, a_2) : la plus petite des deux premières poussées, nulle si elles se contredisent. La première projection
+    met la pression à l'équilibre autour du corps qui vient d'être posé, et ce transitoire change de signe d'un pas à l'autre
+    (plaque libre aussi dense que l'eau, posée sur les lignes de la grille : −1.2e-3 puis +2.3e-3 m/s²). Avec a_0 = a_1, cette
+    plaque allait jusqu'à −2.9e-6 m/s (l'essai demande au plus 1e-6), et le flotteur de bois s'enfonçait de 1.1 mm de moins
+    qu'Archimède ne le dit (tolérance 1 mm). La pression du début du pas, essayée, ne dit rien de a_0 : −13 m/s² pour la même
+    plaque.
+  - Accélération lue par les formules (`acc`, variables ax, ay) : l'écart de deux vitesses de dérive successives, divisé par
+    (h_n + h_{n+1})/2 au lieu de h_{n+1}, sans la demi-poussée de départ. Divisé par le seul pas, il donnait h_n/h_{n+1} fois
+    l'accélération.
+  - Bilan des forces (`corps n fx | fy | couple total`) : M aₙ, aₙ la poussée de la projection ; la vitesse d'un pas au suivant
+    change en plus du complément, ce que l'essai du bilan vérifie aussi (à 3e-14 près).
+  - État complet en version 30 (`kick`, `kick_dt`, `kick_start`).
+- Validations :
+  - `a_free_pendulum_on_a_pivot_loses_only_the_work_of_the_air_whatever_the_step` : à pas ≤ 1, 5 et 10 ms, E − E₀ − W ≤ 0.2 % de
+    l'énergie du lâcher à chaque extrémité ; amplitudes −39.94°, +39.84°, −39.73°, +39.62° (à 0.03° près d'un pas à l'autre),
+    que l'air seul amortit (−1.7 à −1.8 % de l'énergie du lâcher en deux périodes) ;
+  - chute libre dans l'air (`a_steel_disc_falls_freely_in_air`) : position à 2.5e-5 m près au bout de 0.2 s (2.8 mm de retard
+    avant), vitesse à son demi-pas d'avance près, accélération lue à 1.2e-2 m/s² de celle de la chute (la traînée de l'air) ;
+  - plaque neutre, flotteurs, pendule pesant, contacts, mécanismes : inchangés (tirants d'eau du bois et du liège 2.316 et
+    1.471 cm, les mêmes sans le saute-mouton à 0.05 mm près) ;
+  - `experiences/pendules_croises.exp` : un pendule seul remonte à 39.95°, 39.85°, 39.74° puis 39.63° ; deux pendules de groupes
+    différents qui se croisent, à 39.88°, 39.73°, 39.56° puis 39.38° (40.4° avant : le gain du schéma cachait l'amortissement).
+    Croiser l'autre coûte 0.07° au premier passage, 0.25° au quatrième.
 
 ## 9. Choix (validés le 2026-11-24)
 

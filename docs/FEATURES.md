@@ -70,7 +70,8 @@ Voir SOLID.md.
 - Étape 1 : corps FIXES, l'eau les contourne sans y entrer ; commande `corps` et outil de la fenêtre d'expérience.
 - Étape 2 : mouvement IMPOSÉ (vitesse, rotation, oscillation, pivot) : piston, palette, batteur à vagues.
 - Étape 3 : corps LIBRES (axes bloqués, pivot, masse volumique propre), pression et corps résolus ensemble, force du fluide
-  mesurable ; traînée des corps en mouvement corrigée (le fluide collé au corps comptait deux fois).
+  mesurable ; traînée des corps en mouvement corrigée (le fluide collé au corps comptait deux fois) ; mouvement intégré par
+  saute-mouton à pas variable : un pendule libre ne perd que le travail de l'air, quel que soit le pas (2026-12-16).
 - Étape 4 : contacts (bords, solides fixes, autres corps ; restitution et frottement ; peau de contact).
 - Étape 5, chaleur : une température par corps, échangée avec le fluide qui le borde (option `à T`, mesure `corps n température`).
 - Outil « Corps » de la fenêtre d'expérience : corps fixes, à mouvement imposé (vitesse, rotation, oscillation) ou libres
@@ -102,7 +103,7 @@ Voir SOLID.md.
   union : aire exacte des mailles où ils se recouvrent (inclusion–exclusion, à 1e-15 près), bord caché d'un corps dans un autre à
   la pression du fluide le plus proche et hors du bilan de volume. Un bloc du groupe 2 traverse un bloc posé au fond d'une cuve
   d'air fermée et se pose au sol, dans lui : masse d'air gardée à 1e-14 près, l'air se détend de la place rendue (pression
-  × 0.9707, l'adiabatique 0.9706 ; l'isotherme 0.9789). Deux pendules lâchés à ±40° se croisent et remontent à 40.3° (de
+  × 0.9707, l'adiabatique 0.9706 ; l'isotherme 0.9789). Deux pendules lâchés à ±40° se croisent et remontent à 39.9° (de
   groupes différents) ou se heurtent vers 22° (du même groupe) ; exemple `experiences/pendules_croises.exp` (composant
   `pendule.exp`), outil de la fenêtre d'expérience (contour coloré par groupe) ; état version 26.
 - Bilan de volume des mailles balayées par les corps (2026-12-03, SOLID.md § 8) : le fluide qui avance avec un corps passe chaque

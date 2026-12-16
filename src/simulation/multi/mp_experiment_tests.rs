@@ -2588,8 +2588,10 @@ simuler 0.3 s
     assert!((c / (w - archi) - 1.0).abs() < 1e-2, "le fond porte {c} pour {}", w - archi);
     assert!(t.abs() < 1e-2 * w, "somme des forces {t} sur un corps au repos");
 
-    // 3. bilan exact à chaque pas, M (Vⁿ⁺¹ − Vⁿ) / dt = fluide + contacts + loi + poids, en translation comme en rotation : disque
-    //    lancé de biais dans l'eau, tiré par un ressort et un couple en formules, qui frappe le fond
+    // 3. bilan exact à chaque pas, M aⁿ = fluide + contacts + loi + poids, en translation comme en rotation, aⁿ = (Vⁿ⁺¹ − Vⁿ) / dt la
+    //    poussée de la projection (`RigidBody::kick`), Vⁿ la vitesse qui a déplacé le corps pendant le pas : celle de la fin du pas
+    //    précédent plus le complément du saute-mouton à pas variable, ½ (dt − dtⁿ⁻¹) aⁿ⁻¹ (`move_bodies`), vérifié aussi. Disque lancé
+    //    de biais dans l'eau, tiré par un ressort et un couple en formules, qui frappe le fond (le pas y change d'un coup)
     let p = proto(
         "départ scénario \"cuve vide\" grille 40 x 30 maille 5 mm
 remplir rect (0, 0) (0.2, 0.12) avec \"eau\" à 20 °C
@@ -2600,25 +2602,35 @@ corps disque (0.1, 0.035) rayon 2 cm \"acier\" libre vitesse (0.1, -0.3) force f
     let m = mass(&s, 0);
     let ib = s.bodies[0].density(s.reg.solids[s.bodies[0].material].rho) * s.bodies[0].shape.polar_moment();
     let scale = [m * 9.81, m * 9.81, m * 9.81 * 0.02];
-    let (mut touched, mut worst, mut steps) = (false, 0.0f64, 0);
+    let inertia = [m, m, ib];
+    let (mut touched, mut worst, mut worst_v, mut steps, mut prev) = (false, 0.0f64, 0.0f64, 0, None::<(f64, [f64; 3])>);
     while s.time < 0.15 {
-        let (v0, w0) = (s.bodies[0].vel, s.bodies[0].omega);
+        let v0 = [s.bodies[0].vel[0], s.bodies[0].vel[1], s.bodies[0].omega];
         let dt = s.step();
         assert!(dt > 0.0, "pas refusé à t = {}", s.time);
         steps += 1;
         let b = &s.bodies[0];
         let total = [BodyQty::Fx(ForcePart::Total), BodyQty::Fy(ForcePart::Total), BodyQty::Torque(ForcePart::Total)].map(|q| q.value(&s, 0));
-        let ma = [m * (b.vel[0] - v0[0]) / dt, m * (b.vel[1] - v0[1]) / dt, ib * (b.omega - w0) / dt];
         for r in 0..3 {
-            worst = worst.max((total[r] - ma[r]).abs() / scale[r]);
+            worst = worst.max((total[r] - inertia[r] * b.kick[r]).abs() / scale[r]);
         }
+        // (après le départ, dont la demi-poussée vient au troisième pas)
+        if let Some((h, a)) = prev.filter(|_| steps > 3) {
+            let v1 = [b.vel[0], b.vel[1], b.omega];
+            for r in 0..3 {
+                let dv = dt * b.kick[r] + 0.5 * (dt - h) * a[r];
+                worst_v = worst_v.max((v1[r] - v0[r] - dv).abs() * inertia[r] / dt / scale[r]);
+            }
+        }
+        prev = Some((dt, b.kick));
         let law = [BodyQty::Fy(ForcePart::Law), BodyQty::Torque(ForcePart::Law)].map(|q| q.value(&s, 0));
         assert!(law == [3.0, 0.002], "loi {law:?}");
         touched |= BodyQty::Fy(ForcePart::Contact).value(&s, 0) > 0.0;
     }
-    eprintln!("bilan sur {steps} pas : écart relatif au plus {worst:.2e} ; contact avec le fond : {touched}");
+    eprintln!("bilan sur {steps} pas : écart relatif au plus {worst:.2e}, vitesses du saute-mouton à {worst_v:.2e} ; contact avec le fond : {touched}");
     assert!(touched, "le disque n'a pas touché le fond");
     assert!(worst < 1e-9, "fluide + contacts + loi + poids s'écartent de M a de {worst} (relatif)");
+    assert!(worst_v < 1e-9, "la vitesse change d'autre chose que la poussée et son complément : {worst_v} (relatif)");
 }
 
 #[test]

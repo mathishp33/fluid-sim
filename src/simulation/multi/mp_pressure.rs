@@ -1146,6 +1146,29 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
                 applied[c.body] = c.applied;
                 if c.free {
                     let b = &mut self.bodies[c.body];
+                    // (accélération du pas, que le pas suivant complète : `move_bodies`)
+                    if dt > 0.0 {
+                        let v_ref = [b.vel[0], b.vel[1], b.omega];
+                        b.kick = std::array::from_fn(|r| (v[r] - v_ref[r]) / dt);
+                        // Accélération de départ a_0 (`KickStart`), pour la demi-poussée de Störmer–Verlet que le premier pas n'a pas
+                        // faite : minmod des deux premières poussées, a_1 et a_2 (la plus petite, nulle si elles se contredisent). Une seule
+                        // ne suffit pas : la première projection met la pression à l'équilibre autour du corps qui vient d'être posé, et
+                        // son transitoire change de signe d'un pas à l'autre (plaque aussi dense que l'eau : −1.2e-3 puis +2.3e-3 m/s²) ;
+                        // la pression du début du pas n'en dit rien (−13 m/s² pour cette plaque).
+                        match (b.kick_dt, &mut b.kick_start) {
+                            (None, _) => b.kick_start = Some(super::mp_bodies::KickStart { a: b.kick, h0: dt, lag: dt, ready: false }),
+                            (Some(_), Some(ks)) if !ks.ready => {
+                                ks.a = std::array::from_fn(|r| {
+                                    let (a1, a2) = (ks.a[r], b.kick[r]);
+                                    if a1 * a2 <= 0.0 { 0.0 } else if a1.abs() < a2.abs() { a1 } else { a2 }
+                                });
+                                ks.lag += dt;
+                                ks.ready = true;
+                            }
+                            _ => {}
+                        }
+                        b.kick_dt = Some(dt);
+                    }
                     b.vel = [v[0], v[1]];
                     b.omega = v[2];
                 }

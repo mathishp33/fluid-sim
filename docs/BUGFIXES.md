@@ -61,6 +61,8 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
 - **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
+- **Vitesse relevée d'un corps libre** (`corps n vx | vy | rotation`) : celle de la fin de la projection, en avance d'un demi-pas
+  sur l'instant du relevé (½ a dt : 0.2 % de la vitesse d'une chute libre au bout de 0.2 s, à pas de 0.8 ms).
 - **Corps composés** (union et différence de formes convexes, 2026-12-10) : un côté commun à deux morceaux d'un même corps peut
   donner une normale de contact de plus, qui sépare encore les corps mais peut freiner un corps qui glisse sur la jointure. Un
   corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
@@ -94,10 +96,31 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   les noyaux du GPU, sans couche fantôme : un bord périodique demande une fonction de voisinage partagée par tous.
 - **Angle de contact** : 90° seulement, aux parois de la courbure. Tension liquide–liquide (matériaux `huile_et_eau`) et
   dissolution des gaz : CPU seulement (le GPU refuse ces scènes).
-- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 338 essais
-  le 2026-12-11), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
+- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 339 essais
+  le 2026-12-16), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Corps libres : pendule qui gagnait de l'amplitude (2026-12-16)
+- **Pendule libre sur un pivot qui remontait plus haut qu'il n'était parti** (numérique, `move_bodies`) : bras d'acier de
+  12 × 1 cm dans l'air, maille de 1 cm, lâché à 40° : 40.3° puis 41.9° au bout de deux périodes à pas ≤ 5 ms ; rien à pas
+  constant (≤ 1.5 ms).
+  - Cause : le corps avançait à la vitesse de la projection précédente, puis la projection le poussait de h_n a_n là où il
+    arrivait (Euler symplectique). Cette poussée vaut pour les (h_n + h_{n+1})/2 qui entourent la position ; or le pas suit le
+    mouvement (`FREE_BODY_CFL` le raccourcit au bas de la course) : la descente était trop poussée, la remontée trop peu
+    freinée. Bilan E − E₀ − W (W le travail de l'air, le même à tous les pas) : +3 % de l'énergie du lâcher par demi-période à
+    5 ms, +0.85 % à 2.5 ms, 0 à pas constant.
+  - Remède : saute-mouton à pas variable (Störmer–Verlet) : le pas suivant complète la poussée de ½ (h_{n+1} − h_n) a_n (rien à
+    pas constant). Départ : la demi-poussée ½ h_0 a_0 que le premier pas n'a pas faite, au troisième pas, a_0 = minmod des deux
+    premières poussées (celle de la première projection a un transitoire qui change de signe), avec le déplacement qui manque.
+    L'accélération lue par les formules (`acc`) suit : écart des vitesses de dérive sur (h_n + h_{n+1})/2. État en version 30.
+  - Résultat : E − E₀ − W ≤ 0.2 % aux extrémités à pas ≤ 1, 5 et 10 ms, amplitudes à 0.03° près d'un pas à l'autre ; chute
+    libre à 2.5e-5 m près au bout de 0.2 s (2.8 mm de retard avant) ; deux pendules qui se croisent remontent à 39.9° (40.4°).
+- Essais : `a_free_pendulum_on_a_pivot_loses_only_the_work_of_the_air_whatever_the_step` (nouveau),
+  `a_steel_disc_falls_freely_in_air` (resserré : position, accélération lue),
+  `a_free_plate_on_the_grid_lines_neither_sinks_nor_jumps` et `a_wooden_block_floats_at_the_archimedes_draft` (sensibles au
+  départ), `the_forces_on_a_body_split_into_fluid_contacts_law_and_weight` (le bilan des forces est M aₙ, aₙ la poussée de la
+  projection, à 1.3e-14 près ; la vitesse change de cette poussée et du complément de la précédente, à 3e-14 près).
 
 ### Énergie cinétique du schéma rendue à l'énergie interne (2026-12-11)
 - **Énergie cinétique perdue ou créée par le schéma, sans contrepartie** (numérique, AUDIT.md D4) → `mp_kinetic.rs`, et

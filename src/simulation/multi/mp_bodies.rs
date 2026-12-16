@@ -332,6 +332,15 @@ pub struct RigidBody {
     /// accélération du centre sur le dernier pas (m/s² ; variables ax, ay des formules) et vitesse de la fin du pas précédent
     pub acc: [f64; 2],
     pub last_vel: [f64; 2],
+    /// corps libre : accélération (Vx, Vy, ω) que la dernière projection lui a donnée, a_n = (V^{n+1} − V^n)/h_n, prise à sa position
+    /// de fin de pas, et h_n (None avant la première projection) ; `kick_start` : la demi-poussée de départ, à faire. Le pas suivant
+    /// les complète avant d'avancer le corps (saute-mouton à pas variable, `move_bodies`)
+    #[serde(default)]
+    pub kick: [f64; 3],
+    #[serde(default)]
+    pub kick_dt: Option<f64>,
+    #[serde(default)]
+    pub kick_start: Option<KickStart>,
     pub dof: Dof,
     /// point fixe autour duquel le corps tourne (charnière d'un clapet)
     pub pivot: Option<[f64; 2]>,
@@ -352,6 +361,18 @@ pub struct RigidBody {
     /// en commun, et se traversent sinon (pièces de plans différents d'un mécanisme, qui se croisent en 2D) ; les bords du domaine et
     /// les solides, toujours. Le groupe 1 par défaut
     pub contact_groups: u32,
+}
+
+/// Départ du saute-mouton d'un corps libre (`move_bodies`) : le premier pas l'a avancé à sa vitesse de départ, sans la demi-poussée
+/// ½ h_0 a_0 de Störmer–Verlet, a_0 étant inconnue avant la première projection.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KickStart {
+    /// a_1 après la première projection, puis a_0 = minmod(a_1, a_2) après la seconde (`ready`)
+    pub a: [f64; 3],
+    /// h_0, et le temps pendant lequel le corps a avancé sans la demi-poussée : h_0 + h_1 une fois `ready`
+    pub h0: f64,
+    pub lag: f64,
+    pub ready: bool,
 }
 
 /// coefficient de restitution d'un corps, sauf mention
@@ -384,6 +405,9 @@ impl RigidBody {
             omega: 0.0,
             acc: [0.0, 0.0],
             last_vel: [0.0, 0.0],
+            kick: [0.0; 3],
+            kick_dt: None,
+            kick_start: None,
             dof: Dof::FREE,
             pivot: None,
             motion: Motion::Free,
@@ -1885,13 +1909,13 @@ impl super::multiphase::MultiphaseSim {
         self.bodies.iter().any(|b| b.is_free())
     }
 
-    /// Avance les corps de t0 à t1 : mouvement imposé par l'intégrale exacte de leur loi, corps libres à la vitesse que la projection
-    /// précédente leur a donnée (rotation exacte autour d'un pivot). Recalcule fractions et faces, puis fait passer les faces au
-    /// fluide qu'ils portent (`carry_fluid`). Un corps libre ne sort pas du domaine et n'entre pas dans un solide : il s'arrête contre
-    /// (les contacts, mp_contacts.rs, le repoussent avant). Retourne la vitesse moyenne du corps sur le pas aux faces intérieures
-    /// qu'il portait au début du pas (None si aucun corps n'a bougé) : avec le débit relatif, la vitesse du mélange qui a transporté
-    /// les masses (voir `step_raw`) ; et la place prise par les corps dans chaque maille que les faces n'ont pas vue passer
-    /// (`carry_fluid`).
+    /// Avance les corps de t0 à t1 : mouvement imposé par l'intégrale exacte de leur loi, corps libres à la vitesse que la
+    /// projection précédente leur a donnée, complétée en saute-mouton à pas variable (rotation exacte autour d'un pivot). Recalcule
+    /// fractions et faces, puis fait passer les faces au fluide qu'ils portent (`carry_fluid`). Un corps libre ne sort pas du
+    /// domaine et n'entre pas dans un solide : il s'arrête contre (les contacts, mp_contacts.rs, le repoussent avant). Retourne la
+    /// vitesse moyenne du corps sur le pas aux faces intérieures qu'il portait au début du pas (None si aucun corps n'a bougé) :
+    /// avec le débit relatif, la vitesse du mélange qui a transporté les masses (voir `step_raw`) ; et la place prise par les corps
+    /// dans chaque maille que les faces n'ont pas vue passer (`carry_fluid`).
     pub(crate) fn move_bodies(&mut self, t0: f64, t1: f64) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
         if self.body_owner.len() != self.nx * self.ny {
             self.update_body_fractions();
@@ -1906,9 +1930,56 @@ impl super::multiphase::MultiphaseSim {
         }
         let (lx, ly) = (self.nx as f64 * self.dx, self.ny as f64 * self.dx);
         for k in 0..self.bodies.len() {
+            // intervalle que couvre l'écart de vitesse d'un pas à l'autre (`acc`, ci-dessous)
+            let mut h_acc = t1 - t0;
             if self.bodies[k].is_free() {
+                // Saute-mouton à pas variable (Störmer–Verlet). La vitesse V^n d'un corps libre est celle qui le fait avancer pendant
+                // le pas, et la projection lui donne la poussée de la position où il arrive : V^{n+1} = V^n + h_n a_n. Cette poussée
+                // vaut pour l'intervalle (h_n + h_{n+1})/2 qui entoure la position ; la projection n'en a donné que h_n, le
+                // complément ½ (h_{n+1} − h_n) a_n vient ici, h_{n+1} connu (rien à pas constant). Sans lui, un pas qui suit le
+                // mouvement — raccourci au bas de la course d'un pendule par `FREE_BODY_CFL` — pèse trop la descente et trop peu la
+                // remontée : un pendule libre dans l'air gagnait 3 % de son énergie par demi-période à pas ≤ 5 ms (SOLID.md § 8).
+                // Départ (`KickStart`) : les deux premiers pas ont avancé le corps sans la demi-poussée ½ h_0 a_0. La vitesse la reçoit
+                // au troisième, et le déplacement ½ h_0 (h_0 + h_1) a_0 qui manque est rattrapé pendant ce pas, borné à `FREE_BODY_CFL`
+                // maille à la surface du corps. Sans cela, une chute libre gardait ½ (h_0 − h_n) g de retard de vitesse (2.3 % à
+                // 0.2 s, pas de 10 à 0.8 ms).
+                let h1 = t1 - t0;
+                let mut catch_up = [0.0; 3];
+                if let Some(h0) = self.bodies[k].kick_dt {
+                    let dx = self.dx;
+                    let b = &mut self.bodies[k];
+                    let c = 0.5 * (h1 - h0);
+                    let mut dv: [f64; 3] = std::array::from_fn(|r| c * b.kick[r]);
+                    // (deux vitesses de dérive successives sont à (h_0 + h_1)/2 l'une de l'autre)
+                    h_acc = 0.5 * (h0 + h1);
+                    if let Some(ks) = b.kick_start.filter(|ks| ks.ready) {
+                        b.kick_start = None;
+                        let a0 = ks.a;
+                        for r in 0..3 {
+                            dv[r] += 0.5 * ks.h0 * a0[r];
+                        }
+                        // (la demi-poussée de départ n'est pas une accélération de ce pas)
+                        b.last_vel = [b.last_vel[0] + 0.5 * ks.h0 * a0[0], b.last_vel[1] + 0.5 * ks.h0 * a0[1]];
+                        let lag = 0.5 * ks.h0 * ks.lag;
+                        let surf = lag * (a0[0].hypot(a0[1]) + a0[2].abs() * b.shape.radius());
+                        let f = if surf > 0.0 { (super::mp_step::FREE_BODY_CFL * dx / surf).min(1.0) } else { 1.0 };
+                        if h1 > 0.0 {
+                            catch_up = std::array::from_fn(|r| lag * f / h1 * a0[r]);
+                        }
+                    }
+                    b.vel = [b.vel[0] + dv[0], b.vel[1] + dv[1]];
+                    b.omega += dv[2];
+                }
                 let before = self.bodies[k].clone();
-                self.bodies[k].advance(t1 - t0);
+                {
+                    let b = &mut self.bodies[k];
+                    let (v, w) = (b.vel, b.omega);
+                    b.vel = [v[0] + catch_up[0], v[1] + catch_up[1]];
+                    b.omega = w + catch_up[2];
+                    b.advance(h1);
+                    b.vel = v;
+                    b.omega = w;
+                }
                 if let Some(q) = self.bodies[k].pivot {
                     // centre qui tourne autour du pivot : sa vitesse suit
                     let (r, w) = (sub(self.bodies[k].pos, q), self.bodies[k].omega);
@@ -1919,14 +1990,20 @@ impl super::multiphase::MultiphaseSim {
                     self.bodies[k] = before;
                     self.bodies[k].vel = [0.0, 0.0];
                     self.bodies[k].omega = 0.0;
+                    // (arrêté : il repart comme au départ, `kick_dt`)
+                    self.bodies[k].kick_dt = None;
+                    self.bodies[k].kick_start = None;
                 }
             } else {
                 self.bodies[k].move_imposed(t0, t1);
+                // (rendu libre plus tard, il repartirait comme au départ)
+                self.bodies[k].kick_dt = None;
+                self.bodies[k].kick_start = None;
             }
             // accélération sur le pas (variables ax, ay des formules)
             let b = &mut self.bodies[k];
-            if t1 > t0 {
-                b.acc = [(b.vel[0] - b.last_vel[0]) / (t1 - t0), (b.vel[1] - b.last_vel[1]) / (t1 - t0)];
+            if h_acc > 0.0 {
+                b.acc = [(b.vel[0] - b.last_vel[0]) / h_acc, (b.vel[1] - b.last_vel[1]) / h_acc];
             }
             b.last_vel = b.vel;
         }
@@ -3885,27 +3962,35 @@ mod tests {
         let b = RigidBody::new(Shape::Disc { r: 0.02 }, 0, [0.2, 0.4], 293.15);
         s.add_body(b).unwrap();
         let _ = air;
-        let mut dt_max = 0.0f64;
-        while s.time < 0.2 && !s.diverged {
-            dt_max = dt_max.max(s.step());
-        }
-        assert!(!s.diverged && s.state_is_sane());
-        let t = s.time;
         let rho_s = s.reg.solids[0].rho;
         // chute dans le vide, moins la poussée d'Archimède et la masse ajoutée de l'air (ρ_a π r² : coefficient 1 pour un cylindre)
         let gp = 9.81 * (rho_s - rho_a) / (rho_s + rho_a);
+        // accélération lue par les formules (`acc`) : celle de la chute, le pas passant de 10 à 0.8 ms (l'écart de vitesse d'un pas au
+        // suivant divisé par le seul pas courant en donnait h_{n−1}/h_n fois)
+        let (mut dt_max, mut acc_err) = (0.0f64, 0.0f64);
+        while s.time < 0.2 && !s.diverged {
+            dt_max = dt_max.max(s.step());
+            if s.step_count > 3 {
+                acc_err = acc_err.max((s.bodies[0].acc[1] + gp).abs());
+            }
+        }
+        assert!(!s.diverged && s.state_is_sane());
+        let t = s.time;
         let (y, v) = (s.bodies[0].pos[1], s.bodies[0].vel[1]);
         let (y_th, v_th) = (0.4 - 0.5 * gp * t * t, -gp * t);
-        // la position avance avec la vitesse du début de chaque pas (celle de la projection précédente) : retard d'au plus g t dt
-        let lag = gp * t * dt_max;
+        // saute-mouton (`move_bodies`) : la position est celle de la chute, au départ près (`KickStart`) ; la vitesse de fin de
+        // projection a un demi-pas d'avance, ½ g dt (avant le saute-mouton, la position avait ici 2.8 mm de retard)
+        let ahead = 0.5 * gp * s.last_dt;
         eprintln!(
-            "chute dans l'air : t {t:.4} s, y {y:.5} m (attendu {y_th:.5}, retard permis {lag:.5}), vy {v:.4} m/s (attendu {v_th:.4}) ; x {:.2e}, ω {:.2e} ; {} pas",
+            "chute dans l'air : t {t:.4} s, y {y:.6} m (attendu {y_th:.6}), vy {v:.4} m/s (attendu {v_th:.4}, demi-pas d'avance {ahead:.4}) ; accélération lue à {acc_err:.2e} m/s² près ; x {:.2e}, ω {:.2e} ; {} pas, jusqu'à {:.1} ms",
             s.bodies[0].pos[0] - 0.2,
             s.bodies[0].omega,
-            s.step_count
+            s.step_count,
+            1e3 * dt_max
         );
-        assert!(y >= y_th - 1e-4 && y - y_th <= lag, "chute : y = {y} m pour {y_th} m (retard permis {lag} m)");
-        assert!((v / v_th - 1.0).abs() < 0.005, "vitesse {v} au lieu de {v_th}");
+        assert!((y - y_th).abs() < 1e-4, "chute : y = {y} m pour {y_th} m");
+        assert!((v - (v_th - ahead)).abs() < 0.002 * gp * t, "vitesse {v} au lieu de {v_th} (demi-pas d'avance {ahead})");
+        assert!(acc_err < 2e-3 * gp, "accélération lue à {acc_err} m/s² de la chute");
         assert!((s.bodies[0].pos[0] - 0.2).abs() < 1e-5 && s.bodies[0].omega.abs() < 1e-3, "le disque dérive ou tourne");
     }
 
@@ -4947,5 +5032,76 @@ mod tests {
         eprintln!("pendule dans l'air : période {period:.4} s (attendue {t0:.4}), distance au pivot {dist:.6} m, {} passages, {} pas", crossings.len(), s.step_count);
         assert!((dist - l).abs() < 1e-9, "le centre s'éloigne du pivot : {dist}");
         assert!((period / t0 - 1.0).abs() < 0.01, "période {period} s au lieu de {t0} s");
+    }
+
+    /// Bilan d'énergie d'un pendule libre sur un pivot dans l'air : bras d'acier de 12 × 1 cm, maille de 1 cm, lâché à 40°. Le
+    /// pas, borné par la vitesse du corps (`FREE_BODY_CFL`), se raccourcit au bas de la course ; l'énergie mécanique du bras ne
+    /// change que du travail du fluide (Σ dt τ_F ω̄ autour du pivot), quel que soit le pas permis. Sans le complément de poussée du
+    /// saute-mouton à pas variable (`move_bodies`), le pendule gagnait 0.85 % de son énergie par demi-période à pas ≤ 2.5 ms, 3 % à
+    /// pas ≤ 5 ms (41.9° au bout de deux périodes) ; à pas constant (≤ 1.5 ms), rien. Sans la demi-poussée de départ et le
+    /// rattrapage du déplacement, 1 % de trop dès le premier pas à pas ≤ 10 ms.
+    #[test]
+    fn a_free_pendulum_on_a_pivot_loses_only_the_work_of_the_air_whatever_the_step() {
+        let mut finals = vec![];
+        for dt_max in [1e-3, 5e-3, 1e-2] {
+            let (l, w, t0) = (0.12, 0.01, 40f64.to_radians());
+            let q = [0.2, 0.25];
+            let c = [q[0] + 0.5 * l * t0.sin(), q[1] - 0.5 * l * t0.cos()];
+            let mut s = scene(&format!(
+                "départ scénario \"cuve vide\" grille 40 x 30 maille 1 cm\ncorps rect ({}, {}) ({}, {}) \"acier\" angle 40 libre pivot ({}, {})\n",
+                c[0] - 0.5 * w,
+                c[1] - 0.5 * l,
+                c[0] + 0.5 * w,
+                c[1] + 0.5 * l,
+                q[0],
+                q[1]
+            ));
+            s.dt_max = dt_max;
+            let (m, i) = (s.body_mass(0), s.body_inertia(0));
+            let g = -s.gravity[1];
+            let energy = |s: &crate::simulation::multi::multiphase::MultiphaseSim| {
+                let b = &s.bodies[0];
+                let r = [b.pos[0] - q[0], b.pos[1] - q[1]];
+                0.5 * (i + m * (r[0] * r[0] + r[1] * r[1])) * b.omega * b.omega + m * g * b.pos[1]
+            };
+            let angle = |s: &crate::simulation::multi::multiphase::MultiphaseSim| {
+                let p = s.bodies[0].pos;
+                (p[0] - q[0]).atan2(q[1] - p[1]).to_degrees()
+            };
+            let e0 = energy(&s);
+            // énergie à donner pour l'écarter de 40° : l'unité du bilan
+            let e_scale = m * g * 0.5 * l * (1.0 - t0.cos());
+            let (mut work, mut worst, mut last) = (0.0f64, 0.0f64, 0.0);
+            let mut steps = (f64::MAX, 0.0f64);
+            let mut line = String::new();
+            while s.time < 1.2 && !s.diverged {
+                let w0 = s.bodies[0].omega;
+                let dt = s.step();
+                steps = (steps.0.min(dt), steps.1.max(dt));
+                let b = &s.bodies[0];
+                let r = [b.pos[0] - q[0], b.pos[1] - q[1]];
+                let f = s.body_force[0];
+                work += dt * (f[2] + r[0] * f[1] - r[1] * f[0]) * 0.5 * (w0 + b.omega);
+                if w0 * b.omega < 0.0 {
+                    let gap = (energy(&s) - e0 - work) / e_scale;
+                    worst = worst.max(gap.abs());
+                    last = angle(&s);
+                    line += &format!(" {last:+.2}° (E − E0 − W {gap:+.4})");
+                }
+            }
+            assert!(!s.diverged && s.state_is_sane());
+            eprintln!(
+                "pendule libre, pas ≤ {dt_max:.0e} ({:.2} à {:.2} ms, {} pas) : travail de l'air {:+.4} ; aux extrémités{line}",
+                1e3 * steps.0,
+                1e3 * steps.1,
+                s.step_count,
+                work / e_scale
+            );
+            assert!(worst < 5e-3, "énergie du bras hors du travail de l'air : {worst} (pas ≤ {dt_max})");
+            assert!(work < 0.0 && (39.0..40.0).contains(&last.abs()), "amplitude {last}° au bout de deux périodes (pas ≤ {dt_max})");
+            finals.push(last.abs());
+        }
+        let spread = finals.iter().fold(0.0f64, |a, &x| a.max((x - finals[0]).abs()));
+        assert!(spread < 0.1, "amplitudes au bout de deux périodes selon le pas : {finals:?}");
     }
 }
