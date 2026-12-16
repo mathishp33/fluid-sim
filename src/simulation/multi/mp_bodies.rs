@@ -1947,6 +1947,21 @@ impl super::multiphase::MultiphaseSim {
     /// avec le débit relatif, la vitesse du mélange qui a transporté les masses (voir `step_raw`) ; et la place prise par les corps
     /// dans chaque maille que les faces n'ont pas vue passer (`carry_fluid`).
     pub(crate) fn move_bodies(&mut self, t0: f64, t1: f64) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+        self.move_bodies_in(t0, t1, None)
+    }
+
+    /// `move_bodies` dont le fluide n'est lu et mis à jour que dans une bande de mailles (`band` : ses mailles et leur masque) :
+    /// celle que le GPU relit autour des corps au milieu du pas (gpu_multiphase.rs, `set_band`) ; hors d'elle, le CPU n'a que des
+    /// copies périmées. Le fluide porté reste dans la boîte des corps en mouvement élargie de deux mailles, que l'appelant vérifie
+    /// dans la bande ; une maille à remplir (`carry_fluid`, mailles coupées de tous les corps, fixes compris) n'y est cherchée que
+    /// si ses voisines y sont. Sans `refresh` final : l'appelant relève d'abord les mailles changées, puis refait leurs
+    /// propriétés.
+    pub(crate) fn move_bodies_in(
+        &mut self,
+        t0: f64,
+        t1: f64,
+        band: Option<(&[usize], &[bool])>,
+    ) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
         if self.body_owner.len() != self.nx * self.ny {
             self.update_body_fractions();
         }
@@ -2040,7 +2055,7 @@ impl super::multiphase::MultiphaseSim {
         // corps reliés par des liaisons (mp_links.rs) : ramenés sur elles, l'écart du pas (ordre h² |V|²/R) corrigé
         self.project_links();
         self.update_body_fractions();
-        let carried = self.carry_fluid(&old, &old_owner, &old_shared, &poses, t1 - t0);
+        let carried = self.carry_fluid(&old, &old_owner, &old_shared, &poses, t1 - t0, band);
         if self.has_free_bodies() {
             self.update_contact_springs(t1 - t0);
         }
@@ -2126,6 +2141,7 @@ impl super::multiphase::MultiphaseSim {
         old_shared: &SharedCells,
         poses: &[([f64; 2], f64)],
         dt: f64,
+        band: Option<(&[usize], &[bool])>,
     ) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         if !(dt > 0.0) || poses.len() != self.bodies.len() || old.len() != nx * ny {
@@ -2426,9 +2442,17 @@ impl super::multiphase::MultiphaseSim {
         // recouverte perdait sa trace
         let n = nx * ny;
         let fluid_vol = |c: usize| self.cell_volume(c, self.p[c]) - self.body_volume(c);
+        // (bande de mailles : la maille et ses voisines y sont)
+        let in_band = |c: usize| {
+            band.map_or(true, |(_, m)| {
+                let (i, j) = (c % nx, c / nx);
+                m[c] && (i == 0 || m[c - 1]) && (i + 1 == nx || m[c + 1]) && (j == 0 || m[c - nx]) && (j + 1 == ny || m[c + nx])
+            })
+        };
         let needy: Vec<usize> = (0..n)
             .filter(|&c| {
-                !self.is_solid(c)
+                in_band(c)
+                    && !self.is_solid(c)
                     && !self.pinned(c)
                     && (self.body_frac[c] > 0.0 || old[c] > 0.0)
                     && fluid_vol(c) < 0.5 * (1.0 - self.body_volume(c))
@@ -2529,7 +2553,11 @@ impl super::multiphase::MultiphaseSim {
                 unseen[s] -= got;
             }
         }
-        self.refresh();
+        // (GPU, milieu du pas, `band` donné : l'appelant relève d'abord les mailles où les corps ont porté du fluide — les seules à
+        // renvoyer —, puis refait les propriétés ; `move_bodies_mid_step`)
+        if band.is_none() {
+            self.refresh();
+        }
         Some((cu, cv, unseen))
     }
 

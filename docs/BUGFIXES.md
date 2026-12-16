@@ -67,6 +67,10 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   ne lie que les rotations (sans dents, les roues ne se touchent pas). Les ressorts sont explicites : le pas descend à 1/20 de la
   période d'un ressort raide. Une liaison entre deux corps ne laisse pas de contact entre eux. Le contact entre deux corps libres
   reste réglé sur leurs poids (la charge qu'un ressort ajoute à l'un d'eux n'y entre pas).
+- **Mailles à remplir près des corps fixes** (`carry_fluid`) : le filet qui remplit une maille coupée dont le fluide n'occupe plus
+  la moitié de sa place passe sur les mailles de tous les corps, fixes compris, mais seulement quand un corps bouge (sans corps en
+  mouvement, `move_bodies` ne tourne pas) : la même maille coupée d'un corps fixe n'est remplie que s'il y a un corps en
+  mouvement ailleurs. Sans effet mesuré ; à trancher (filet réservé aux corps en mouvement, ou toujours actif).
 - **Corps composés** (union et différence de formes convexes, 2026-12-10) : un côté commun à deux morceaux d'un même corps peut
   donner une normale de contact de plus, qui sépare encore les corps mais peut freiner un corps qui glisse sur la jointure. Un
   corps posé reste à ~0.3 maille de ce qui le porte (peau de contact, voulu).
@@ -79,10 +83,10 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Corps libres** (et mécanismes libres) : pas encore sur le GPU (une scène qui en a un se calcule sur le CPU). Les corps fixes et
   à mouvement imposé y sont (2026-12-16) ; leur force relue est celle de la fin du pas, à un ordre dt de celle du CPU
   (SOLID.md § 8).
-- **Corps en mouvement sur le GPU : une synchronisation par pas.** Au milieu de chaque pas, le CPU relit tout l'état, déplace les
-  corps et renvoie ce qu'ils ont changé (~3.7 ms en 120 × 80), pendant que le GPU attend : le GPU n'est que 4 % plus rapide que
-  le CPU en 120 × 80 (10 % en 240 × 160), et plus lent sur une petite grille. Une bande de mailles autour des corps est à faire
-  (SOLID.md § 8).
+- **Corps en mouvement sur le GPU : une synchronisation par pas.** Au milieu de chaque pas, le CPU relit la bande de mailles
+  autour des corps, déplace les corps et renvoie ce qu'ils ont changé (~1.2 ms en 120 × 80, 4.1 ms en relisant tout), pendant
+  que le GPU attend ; s'y ajoutent deux attentes par pas (dt, puis la fin du pas). Le GPU est à peu près aussi rapide que le CPU
+  en 120 × 80, 25 % plus rapide en 240 × 160, et 1.7 fois plus lent en 60 × 50 (SOLID.md § 8).
 - **Garde-fous numériques** (planchers, écrêtages, chimie tronquée, pas refaits par cause) : comptés sur le CPU seulement ; le
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
@@ -116,6 +120,22 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le 2026-12-16), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### GPU, corps en mouvement : bande de mailles et relecture complète (2026-12-16)
+- **Mailles loin des corps réécrites au milieu du pas** (informatique, `move_bodies_mid_step`) : le CPU renvoyait au GPU toute
+  maille dont p, e, la masse ou une énergie de groupe avait changé après `move_bodies`, `refresh` compris. Or `refresh` réaligne
+  en f64 l'énergie des traces de groupe (`sync_calc`), que le GPU réaligne lui-même en f32 juste après (`k_refresh`) : des mailles
+  sans rapport avec les corps pouvaient être réécrites, à l'arrondi f32 près de ce que le GPU en calcule. Bruit sans effet sur la
+  physique, mais que la relecture de la seule bande ne peut pas reproduire. Correction : les mailles changées sont relevées avant
+  `refresh` (seul le fluide porté par les corps compte), puis les propriétés refaites.
+- **Corps fixes hors de la bande** (informatique) : le filet des mailles à remplir de `carry_fluid` passe aussi sur les mailles
+  coupées des corps fixes ; la bande ne couvrait que les corps en mouvement. Dans `obstacles.exp` dont le disque oscille, quand
+  l'eau atteignait le bloc fixe (96e pas), la relecture complète remplissait une maille coupée que la bande ne voyait pas, et la
+  pression de tout le domaine différait dès ce pas ; avec la première version de la bande, les deux calculs s'écartaient ensuite
+  (2 s : 4265 pas contre 4315).
+  Correction : les corps fixes entrent dans la bande, à une maille de leur boîte (`FIXED_REACH`).
+- Essai : `gpu_band_of_cells_around_moving_bodies_gives_the_full_readback_state`, étendu à cette scène (150 pas : l'eau atteint
+  les corps) ; l'essai de 40 pas sur des scènes sans corps fixe ne voyait ni l'un ni l'autre.
 
 ### Contacts : étagère d'une maille, roues qui portent une caisse (2026-12-16)
 - **Un corps entré dans une étagère d'une maille d'épaisseur y restait, ou la traversait** (informatique, `contacts`) : un sommet

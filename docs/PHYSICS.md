@@ -390,11 +390,11 @@ Détails : SOLID.md § 6.
 - **Sur le GPU, les corps fixes** : la place du fluide de chaque maille y est un tableau statique, codé pour garder la précision
   f32 dans les mailles presque couvertes, et la température d'un corps tient en deux f32.
 - **Sur le GPU, les corps à mouvement imposé** : découpage hybride. Le CPU garde la géométrie, la mécanique et le fluide porté
-  des corps, le GPU le fluide. À chaque pas, le GPU s'arrête après le transport ; le CPU relit l'état, déplace les corps
-  (`move_bodies`) et renvoie la place du fluide, la vitesse des corps aux faces et les mailles qu'ils ont touchées ; puis le GPU
-  finit le pas. La géométrie exacte (découpage des polygones, aires balayées) n'existe ainsi qu'une fois : ce qu'elle change au
-  fluide passe au GPU par deux grandeurs par face, la vitesse du corps et l'ouverture. Les corps libres restent sur le CPU
-  (SOLID.md § 8).
+  des corps, le GPU le fluide. À chaque pas, le GPU s'arrête après le transport ; le CPU relit l'état d'une bande de mailles
+  autour des corps, déplace les corps (`move_bodies`) et renvoie la place du fluide, la vitesse des corps aux faces et les mailles
+  qu'ils ont touchées ; puis le GPU finit le pas. La géométrie exacte (découpage des polygones, aires balayées) n'existe ainsi
+  qu'une fois : ce qu'elle change au fluide passe au GPU par deux grandeurs par face, la vitesse du corps et l'ouverture. Les
+  corps libres restent sur le CPU (SOLID.md § 8).
 - **Pourquoi.** C'est ce qui change le moins le solveur, sans maillage mobile ni intégrale de surface à part, et c'est stable
   quelle que soit la densité du corps.
 - **Solides lisses** (`mp_ib.rs`) : une méthode à part, une frontière immergée par forçage direct, pour des parois fixes qui

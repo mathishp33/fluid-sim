@@ -129,6 +129,40 @@ fn k_body_unmix(@builtin(global_invocation_id) g: vec3<u32>) {
         }
     }
 }
+// Corps en mouvement : bande de mailles autour d'eux, relue et réécrite par le CPU au milieu du pas (`move_bodies_mid_step`).
+// O_band_idx : ses mailles (indices en f32, exacts jusqu'à 2^24) ; O_band_n : leur nombre nb ; O_band_pack : les champs que le CPU
+// y lit et réécrit, champ par champ (nb valeurs chacun) : masses et fractions de chaque phase, ε, énergies et températures des
+// groupes, pression relative, température, masse volumique. Le même ordre que `band_field` dans gpu_multiphase.rs.
+fn band_nf() -> u32 { return 2u * P.np + 2u * P.ng + 4u; }
+fn band_field(f: u32) -> u32 {
+    let n = ncell();
+    if (f < P.np) { return O_mass + f * n; }
+    if (f < 2u * P.np) { return O_alpha + (f - P.np) * n; }
+    if (f == 2u * P.np) { return O_eps; }
+    let g = f - 2u * P.np - 1u;
+    if (g < P.ng) { return O_epsg + g * n; }
+    if (g < 2u * P.ng) { return O_tg + (g - P.ng) * n; }
+    let r = g - 2u * P.ng;
+    if (r == 0u) { return O_prel; }
+    if (r == 1u) { return O_temp; }
+    return O_rho_mix;
+}
+// rangement de la bande, avant la relecture du milieu du pas
+@compute @workgroup_size(64)
+fn k_band_gather(@builtin(global_invocation_id) g: vec3<u32>) {
+    let nb = u32(S[O_band_n]);
+    let q = g.x;
+    if (q >= nb * band_nf()) { return; }
+    S[O_band_pack + q] = S[band_field(q / nb) + u32(S[O_band_idx + q % nb])];
+}
+// remise en place de la bande renvoyée par le CPU (les mailles qu'il n'a pas changées reviennent au bit près)
+@compute @workgroup_size(64)
+fn k_band_scatter(@builtin(global_invocation_id) g: vec3<u32>) {
+    let nb = u32(S[O_band_n]);
+    let q = g.x;
+    if (q >= nb * band_nf()) { return; }
+    S[band_field(q / nb) + u32(S[O_band_idx + q % nb])] = S[O_band_pack + q];
+}
 // Corps en mouvement, viscosité implicite (miroir de choose_dt) : elle ne voit pas leur vitesse ; dans une maille fluide qu'un corps
 // touche, ou dont une voisine est touchée, le pas reste sous la borne explicite 0.99 VISC_EXPLICIT ρ_min dx²/μ, ρ_min la plus petite
 // masse volumique de la maille et de ses voisines fluides. Une maille entièrement couverte n'y entre pas (ses faces sont fermées).

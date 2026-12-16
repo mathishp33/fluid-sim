@@ -2585,3 +2585,121 @@ fn gpu_fixed_bodies_one_step_probe() {
         }
     }
 }
+
+/// Bande de mailles du milieu du pas (corps en mouvement, `move_bodies_mid_step`) : relire et renvoyer la seule bande autour des
+/// corps donne, pas après pas, l'état qu'on obtient en relisant tout — au bit près : la palette sur son pivot, le disque tiré et
+/// le bloc qui oscille de `moving_bodies_scene` (40 pas) ; une came et sa plaque menées par un mécanisme, dans l'eau (40 pas) ;
+/// `obstacles.exp` dont le disque oscille, jusqu'à ce que l'eau atteigne les corps (150 pas : les mailles qu'un `refresh` du CPU
+/// sur tout le domaine changeait, loin des corps, faisaient diverger les deux relectures vers le 100e). Avec une bande sans marge,
+/// les corps en sortent : le pas est refait en relisant tout l'état, et l'état reste le même.
+#[test]
+fn gpu_band_of_cells_around_moving_bodies_gives_the_full_readback_state() {
+    let cam = || {
+        body_scene(
+            "départ scénario \"Cuve vide\" grille 60 x 30 maille 5 mm
+             remplir rect (0, 0) (0.3, 0.06) avec \"eau\" à 20 °C
+             mécanisme \"came\" rotation 120 tr/min
+             pièce disque (0.05, 0.08) rayon 1.5 cm \"acier\" sur \"came\" position \"0.04 + 0.01*cos(theta)\" \"0.08 + 0.01*sin(theta)\" nom \"came.disque\"
+             pièce rect (0.065, 0.005) (0.075, 0.095) \"acier\" sur \"came\" position \"x0 + 0.01*(cos(theta) - 1)\" \"y0\" nom \"came.plaque\"
+",
+        )
+    };
+    let obstacles = || {
+        body_scene(
+            "départ scénario \"Rupture de barrage\" grille 120 x 80 maille 5 mm
+             corps rect (0.3, 0) (0.33, 0.05) \"acier\" angle 20
+             corps disque (0.45, 0.04) rayon 2.5 cm \"verre\" oscillation (0.1, 0) m/s période 1 s
+",
+        )
+    };
+    let scenes: [(&str, &dyn Fn() -> MultiphaseSim, usize); 3] =
+        [("corps en mouvement", &moving_bodies_scene, 40), ("came", &cam, 40), ("obstacles", &obstacles, 150)];
+    for (what, mk, steps) in scenes {
+        let s0 = mk();
+        let Some(mut full) = gpu_or_skip(&s0) else { return };
+        full.band_off = true;
+        let mut band = gpu_or_skip(&s0).unwrap();
+        let mut tight = gpu_or_skip(&s0).unwrap();
+        (band.band_off, tight.band_off, tight.band_margin) = (false, false, 0);
+        let (mut a, mut b, mut c) = (clone_sim(&s0), clone_sim(&s0), clone_sim(&s0));
+        for _ in 0..steps {
+            full.step(&mut a);
+            band.step(&mut b);
+            tight.step(&mut c);
+        }
+        full.download(&mut a);
+        band.download(&mut b);
+        tight.download(&mut c);
+        let same = |x: &MultiphaseSim, y: &MultiphaseSim, how: &str| {
+            assert_eq!(x.time.to_bits(), y.time.to_bits(), "{what}, {how} : temps {} / {}", x.time, y.time);
+            let fields: [(&str, &Vec<f64>, &Vec<f64>); 5] =
+                [("e", &x.e, &y.e), ("p", &x.p, &y.p), ("T", &x.temp, &y.temp), ("u", &x.u, &y.u), ("v", &x.v, &y.v)];
+            for (name, fx, fy) in fields {
+                if let Some(i) = fx.iter().zip(fy.iter()).position(|(p, q)| p.to_bits() != q.to_bits()) {
+                    panic!("{what}, {how} : {name}[{i}] {} / {}", fx[i], fy[i]);
+                }
+            }
+            for k in 0..x.mass.len() {
+                if let Some(i) = x.mass[k].iter().zip(&y.mass[k]).position(|(p, q)| p.to_bits() != q.to_bits()) {
+                    panic!("{what}, {how} : masse {k} [{i}] {} / {}", x.mass[k][i], y.mass[k][i]);
+                }
+            }
+            for k in 0..x.bodies.len() {
+                assert_eq!(x.bodies[k].pos, y.bodies[k].pos, "{what}, {how} : corps {k}");
+            }
+        };
+        same(&a, &b, "bande");
+        same(&a, &c, "bande sans marge");
+        let (nb, n) = (band.band.len(), s0.nx * s0.ny);
+        eprintln!(" {what} : bande de {nb} mailles sur {n} ; pas refaits : {} avec la bande, {} sans marge, en {steps} pas", band.band_overflows, tight.band_overflows);
+        assert_eq!(band.band_overflows, 0, "{what} : corps sortis de leur bande");
+        assert!(tight.band_overflows >= steps / 2, "{what} : sans marge, les corps ne sortent pas de leur bande ({})", tight.band_overflows);
+        assert!(nb < n / 2, "{what} : bande de {nb} mailles sur {n}");
+    }
+}
+
+/// Coût du pas des corps en mouvement sur le GPU (à lancer sur une vraie carte, en release) : `obstacles.exp` dont le disque
+/// oscille (0.1 m/s, période 1 s), 120 × 80 ; ms par pas, bande ou tout l'état relu, et détail du milieu du pas.
+/// `cargo test --release gpu_moving_bodies_step_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn gpu_moving_bodies_step_cost() {
+    let mk = || {
+        body_scene(
+            "départ scénario \"Rupture de barrage\" grille 120 x 80 maille 5 mm
+             corps rect (0.3, 0) (0.33, 0.05) \"acier\" angle 20
+             corps disque (0.45, 0.04) rayon 2.5 cm \"verre\" oscillation (0.1, 0) m/s période 1 s
+",
+        )
+    };
+    let names = ["1re soumission + dt", "relecture", "conversion", "move_bodies", "place", "envoi", "2e soumission + fin"];
+    for off in [true, false] {
+        let mut s = mk();
+        let Some(mut g) = gpu_or_skip(&s) else { return };
+        g.band_off = off;
+        for _ in 0..20 {
+            g.step(&mut s);
+        }
+        g.mid_prof = [0.0; 8];
+        let t0 = std::time::Instant::now();
+        let n = 300;
+        for _ in 0..n {
+            g.step(&mut s);
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1e3 / n as f64;
+        let k = g.mid_prof[7].max(1.0);
+        eprintln!("{} : {ms:.2} ms/pas ({} mailles relues, {} débordements)", if off { "tout l'état" } else { "bande" }, if off { s.nx * s.ny } else { g.band.len() }, g.band_overflows);
+        for (i, name) in names.iter().enumerate() {
+            eprintln!("   {name:<22} {:.3} ms", g.mid_prof[i] * 1e3 / k);
+        }
+    }
+    let mut c = mk();
+    for _ in 0..20 {
+        c.step();
+    }
+    let t0 = std::time::Instant::now();
+    for _ in 0..100 {
+        c.step();
+    }
+    eprintln!("CPU : {:.2} ms/pas", t0.elapsed().as_secs_f64() * 1e3 / 100.0);
+}

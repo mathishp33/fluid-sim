@@ -276,6 +276,8 @@ pub struct MultiphaseGpu {
     r_read: wgpu::Buffer,
     /// température des corps relue pour l'image (`render`)
     b_read: wgpu::Buffer,
+    /// corps en mouvement : bande de mailles relue au milieu du pas (`k_band_gather`)
+    band_read: wgpu::Buffer,
     bg0: wgpu::BindGroup,
     bg1: wgpu::BindGroup,
     pl: wgpu::PipelineLayout,
@@ -328,6 +330,18 @@ pub struct MultiphaseGpu {
     /// corps en mouvement : fluide qu'ils ont porté à travers les faces suivies pendant l'essai en cours du pas (`count_transfer`,
     /// compté sur le CPU au milieu du pas), ajouté à `base.flux_acc` si le pas est accepté
     body_flux: Vec<f64>,
+    /// corps en mouvement : mailles de la bande relue et renvoyée au milieu du pas (`set_band`), et leur masque
+    pub(crate) band: Vec<usize>,
+    band_mask: Vec<bool>,
+    /// marge de la bande autour de la boîte de chaque corps (BAND_MARGIN ; essais : plus petite, pour faire sortir les corps)
+    pub(crate) band_margin: usize,
+    /// relire tout l'état au milieu du pas, sans bande (comparaison au bit près ; diagnostic MP_GPU_NO_BAND=1)
+    pub(crate) band_off: bool,
+    /// pas refaits avec tout l'état relu parce qu'un corps est sorti de sa bande (`move_bodies_mid_step`)
+    pub(crate) band_overflows: usize,
+    /// durées cumulées du pas des corps en mouvement (s) : première soumission et relecture de dt, relecture de l'état, conversion,
+    /// `move_bodies`, place des corps, envoi, seconde soumission et relecture de fin ; puis le nombre de pas
+    pub(crate) mid_prof: [f64; 8],
     /// l'état CPU (`sim`) est en retard sur le GPU (pas effectués depuis la dernière relecture)
     host_stale: bool,
     /// facteur appliqué à `closure_relax` pendant les retours arrière (0.25 par essai, comme `MultiphaseSim::step`)
@@ -345,6 +359,8 @@ pub struct MultiphaseGpu {
 fn wg(count: usize) -> u32 {
     count.div_ceil(64).max(1) as u32
 }
+/// groupes de travail d'un envoi à une dimension (limite de WebGPU, `max_compute_workgroups_per_dimension`)
+const MAX_WG_1D: u32 = 65535;
 
 impl MultiphaseGpu {
     pub fn try_new(sim: &MultiphaseSim) -> Result<Self, String> {
@@ -477,6 +493,11 @@ impl MultiphaseGpu {
         // corps en mouvement : débit collé aux corps au début du pas (k_body_mix)
         sl.add("atu", mfu);
         sl.add("atv", mfv);
+        // corps en mouvement : bande de mailles autour d'eux relue et renvoyée au milieu du pas (`move_bodies_mid_step`) — son
+        // nombre de mailles, leurs indices (en f32, exacts jusqu'à 2^24) et les champs que le CPU y lit et réécrit (`band_field`)
+        sl.add("band_n", 1);
+        sl.add("band_idx", mcl);
+        sl.add("band_pack", if moving { band_fields(np, ng) * n } else { 1 });
         for name in ["w1", "w2", "w3", "w4"] {
             sl.add(name, n);
         }
@@ -671,6 +692,7 @@ impl MultiphaseGpu {
         let s_read = mk("S readback", (pers_len * 4) as u64, rd);
         let r_read = mk("R readback", (n * 4) as u64, rd);
         let b_read = mk("bodies readback", (nb * 4) as u64, rd);
+        let band_read = mk("band readback", (sl.len("band_pack") * 4) as u64, rd);
         queue.write_buffer(&slot_buf, 0, bytemuck::cast_slice(&slots));
 
         let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
@@ -743,6 +765,7 @@ impl MultiphaseGpu {
             s_read,
             r_read,
             b_read,
+            band_read,
             bg0,
             bg1,
             pl,
@@ -784,6 +807,12 @@ impl MultiphaseGpu {
             sp_budget: 8,
             base: Baselines::default(),
             body_flux: vec![],
+            band: vec![],
+            band_mask: vec![],
+            band_margin: BAND_MARGIN,
+            band_off: std::env::var("MP_GPU_NO_BAND").is_ok(),
+            band_overflows: 0,
+            mid_prof: [0.0; 8],
             host_stale: false,
             relax_scale: 1.0,
             p_ref: P0,
@@ -2174,6 +2203,11 @@ impl MultiphaseGpu {
         let mut restore = false;
         // corps en mouvement : leur état au début du pas ; le CPU les déplace au milieu du pas, un pas refait les y remet
         let bodies0 = if sim.has_moving_bodies() { Some(self.moving_bodies_start(sim)) } else { None };
+        // (et la bande de mailles autour d'eux, relue et renvoyée au milieu du pas ; tout l'état si l'un d'eux en sort)
+        let mut full_mid = self.band_disabled();
+        if bodies0.is_some() {
+            self.set_band(sim);
+        }
         loop {
             self.body_flux.clear();
             if restore {
@@ -2190,20 +2224,53 @@ impl MultiphaseGpu {
             let n_ops = ops.len();
             // corps en mouvement : deux soumissions, les corps avancent sur le CPU entre elles, du pas que la première a choisi
             let mut mid_failed = false;
+            let mut second: Option<Instant> = None;
             match ops.iter().position(|o| o.k == SYNC_OP) {
                 None => self.submit_step_ops(&ops, Some(restore), true),
                 Some(cut) => {
-                    self.submit_step_ops(&ops[..cut], Some(restore), true);
+                    let t0 = Instant::now();
+                    let band_wg = wg(self.band.len() * band_fields(self.np, self.ng));
+                    // (une bande trop grande pour un seul envoi de groupes : tout l'état relu)
+                    let band = !full_mid && !self.band.is_empty() && band_wg <= MAX_WG_1D;
+                    let mut first = ops[..cut].to_vec();
+                    if band {
+                        first.push(Op { k: "k_band_gather", wg: band_wg, slot: 0 });
+                    }
+                    self.submit_step_ops(&first, Some(restore), true);
+                    if band {
+                        // (copiée derrière la première soumission : relue sans attente après dt)
+                        let len = (self.band.len() * band_fields(self.np, self.ng) * 4) as u64;
+                        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("band read") });
+                        enc.copy_buffer_to_buffer(&self.s_buf, (self.sl.o("band_pack") * 4) as u64, &self.band_read, 0, len);
+                        self.queue.submit(Some(enc.finish()));
+                    }
                     let dt = read_buffer(&self.device, &self.d_read)[D_DT] as f64;
+                    self.mid_prof[0] += t0.elapsed().as_secs_f64();
                     if dt.is_finite() && dt > 0.0 {
-                        self.move_bodies_mid_step(sim, dt);
-                        self.submit_step_ops(&ops[cut + 1..], None, true);
+                        let Some(scatter) = self.move_bodies_mid_step(sim, dt, band) else {
+                            // un corps est sorti de la bande : le même pas, refait en relisant tout l'état
+                            self.band_overflows += 1;
+                            full_mid = true;
+                            restore = true;
+                            continue;
+                        };
+                        second = Some(Instant::now());
+                        let mut rest = Vec::with_capacity(ops.len() - cut);
+                        if scatter {
+                            rest.push(Op { k: "k_band_scatter", wg: band_wg, slot: 0 });
+                        }
+                        rest.extend_from_slice(&ops[cut + 1..]);
+                        self.submit_step_ops(&rest, None, true);
                     } else {
                         mid_failed = true;
                     }
                 }
             }
             let d = read_buffer(&self.device, &self.d_read);
+            if let Some(t) = second {
+                self.mid_prof[6] += t.elapsed().as_secs_f64();
+                self.mid_prof[7] += 1.0;
+            }
             self.host_stale = true;
             let dt = d[D_DT] as f64;
             if dt_try.is_nan() {
@@ -2371,69 +2438,210 @@ impl MultiphaseGpu {
         self.queue.write_buffer(&self.s_buf, (self.sl.o(name) * 4) as u64, bytemuck::cast_slice(&vals[..len]));
     }
 
+    /// bande coupée (`band_off` : essais, diagnostic MP_GPU_NO_BAND=1), tout l'état relu au milieu du pas
+    fn band_disabled(&self) -> bool {
+        self.band_off
+    }
+
+    /// Bande de mailles relue et renvoyée au milieu du pas (`move_bodies_mid_step`) : les boîtes des corps en mouvement au début du
+    /// pas, élargies de `band_margin` mailles ; celles des corps fixes, élargies de FIXED_REACH. Envoie ses mailles au GPU
+    /// (`k_band_gather`, `k_band_scatter`).
+    fn set_band(&mut self, sim: &MultiphaseSim) {
+        let (nx, ny) = (self.nx, self.ny);
+        let mut mask = vec![false; nx * ny];
+        for b in &sim.bodies {
+            let margin = if b.is_moving() { self.band_margin } else { FIXED_REACH };
+            let [i0, j0, i1, j1] = self.cell_box(b, margin, sim.dx);
+            for j in j0..=j1 {
+                mask[j * nx + i0..=j * nx + i1].fill(true);
+            }
+        }
+        let cells: Vec<usize> = (0..nx * ny).filter(|&c| mask[c]).collect();
+        let idx: Vec<f32> = cells.iter().map(|&c| c as f32).collect();
+        self.write_slice("band_idx", &idx);
+        self.write_slice("band_n", &[cells.len() as f32]);
+        self.band = cells;
+        self.band_mask = mask;
+    }
+
+    /// mailles (i0, j0, i1, j1) de la boîte d'un corps (ses sommets, comme `carry_fluid`), élargie de `margin` et bornée au domaine
+    fn cell_box(&self, b: &super::mp_bodies::RigidBody, margin: usize, dx: f64) -> [usize; 4] {
+        let (nx, ny) = (self.nx, self.ny);
+        let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for q in b.world_vertices() {
+            bb = [bb[0].min(q[0]), bb[1].min(q[1]), bb[2].max(q[0]), bb[3].max(q[1])];
+        }
+        let ci = |x: f64, m: usize| ((x / dx).floor().max(0.0) as usize).min(m - 1);
+        let (i0, j0, i1, j1) = (ci(bb[0], nx), ci(bb[1], ny), ci(bb[2], nx), ci(bb[3], ny));
+        [i0.saturating_sub(margin), j0.saturating_sub(margin), (i1 + margin).min(nx - 1), (j1 + margin).min(ny - 1)]
+    }
+
+    /// décalage dans S du champ f de la bande (ordre de `band_field`, flow.wgsl) : masses et fractions de chaque phase, ε, énergies
+    /// et températures des groupes, pression relative, température, masse volumique
+    fn band_field(&self, f: usize) -> usize {
+        let (n, np, ng, sl) = (self.nx * self.ny, self.np, self.ng, &self.sl);
+        if f < np {
+            return sl.o("mass") + f * n;
+        }
+        if f < 2 * np {
+            return sl.o("alpha") + (f - np) * n;
+        }
+        if f == 2 * np {
+            return sl.o("eps");
+        }
+        let g = f - 2 * np - 1;
+        if g < ng {
+            return sl.o("epsg") + g * n;
+        }
+        if g < 2 * ng {
+            return sl.o("tg") + (g - ng) * n;
+        }
+        match g - 2 * ng {
+            0 => sl.o("prel"),
+            1 => sl.o("temp"),
+            _ => sl.o("rho_mix"),
+        }
+    }
+
     /// Corps en mouvement (découpage hybride, SOLID.md § 8), entre les deux soumissions du pas, `dt` choisi par la première :
     /// relit l'état transporté (masses, énergies, pression, températures), déplace les corps sur le CPU (`move_bodies` : lois,
     /// mécanismes, fractions, fluide porté) et renvoie au GPU leur place, leur vitesse aux faces, les débits du fluide porté, la place
     /// que les faces n'ont pas vue passer, l'écart de la place rendue pendant le pas à celle que la projection précédente avait
     /// prévue, celle qu'ils rendront par seconde (miroir de step_raw), et l'état des mailles où ils ont porté du fluide — les autres
     /// gardent leurs valeurs f32.
-    fn move_bodies_mid_step(&mut self, sim: &mut MultiphaseSim, dt: f64) {
+    /// `band` : l'état n'est relu et renvoyé que dans la bande de mailles autour des corps (`set_band`, rangée par
+    /// `k_band_gather`) ; le CPU ne garde hors d'elle que des valeurs périmées, qu'il ne lit pas (`move_bodies_in`). Retourne s'il
+    /// faut remettre la bande en place (`k_band_scatter`), ou None si un corps en est sorti : le pas est alors à refaire en
+    /// relisant tout l'état.
+    fn move_bodies_mid_step(&mut self, sim: &mut MultiphaseSim, dt: f64, band: bool) -> Option<bool> {
         let (nx, ny, np) = (self.nx, self.ny, self.np);
         let n = nx * ny;
         let (nfu, nfv) = ((nx + 1) * ny, nx * (ny + 1));
-        // 1. état transporté (partie persistante, accumulateurs intacts), converti comme par `download`
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bodies read") });
-        enc.copy_buffer_to_buffer(&self.s_buf, (self.pers.0 * 4) as u64, &self.s_read, 0, (self.pers.1 * 4) as u64);
-        self.queue.submit(Some(enc.finish()));
-        let mut data = read_buffer(&self.device, &self.s_read);
+        let ngr = sim.groups.len();
+        debug_assert_eq!(ngr, self.ng);
+        let nfb = band_fields(np, ngr);
+        let mut clk = Instant::now();
+        let mut lap = |prof: &mut [f64; 8], i: usize| {
+            prof[i] += clk.elapsed().as_secs_f64();
+            clk = Instant::now();
+        };
+        // 1. état transporté (accumulateurs intacts), converti comme par `download` : la bande, rangée champ par champ, ou toute la
+        // partie persistante
         let base = self.pers.0;
-        let o = |sl: &Layout, name: &str| sl.o(name) - base;
+        let cells: Vec<usize> = if band { self.band.clone() } else { (0..n).collect() };
+        let nb = cells.len();
+        // (la bande est déjà copiée dans `band_read`, derrière la première soumission : `step`)
+        let mut data = if band {
+            read_buffer_prefix(&self.device, &self.band_read, nb * nfb)
+        } else {
+            let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("bodies read") });
+            enc.copy_buffer_to_buffer(&self.s_buf, (base * 4) as u64, &self.s_read, 0, (self.pers.1 * 4) as u64);
+            self.queue.submit(Some(enc.finish()));
+            read_buffer(&self.device, &self.s_read)
+        };
+        lap(&mut self.mid_prof, 1);
+        // (place du champ f de la b-ième maille dans `data`)
+        let offs: Vec<usize> = (0..nfb).map(|f| self.band_field(f) - base).collect();
+        let at = |f: usize, b: usize| if band { f * nb + b } else { offs[f] + cells[b] };
+        let (f_e, f_eg, f_tg, f_p) = (2 * np, 2 * np + 1, 2 * np + 1 + ngr, 2 * np + 1 + 2 * ngr);
         let h0: Vec<f64> = sim.reg.phases.iter().map(|p| p.e_int(T_STD)).collect();
-        let sl = &self.sl;
-        let (o_m, o_e, o_p, o_t, o_a) = (o(sl, "mass"), o(sl, "eps"), o(sl, "prel"), o(sl, "temp"), o(sl, "alpha"));
-        let (o_eg, o_tg, o_rho) = (o(sl, "epsg"), o(sl, "tg"), o(sl, "rho_mix"));
         let p_ref = self.p_ref;
-        for c in 0..n {
+        for (b, &c) in cells.iter().enumerate() {
             let mut ch = 0.0;
             for k in 0..np {
-                let m = data[o_m + k * n + c] as f64;
+                let m = data[at(k, b)] as f64;
                 sim.mass[k][c] = m;
-                sim.alpha[k][c] = data[o_a + k * n + c] as f64;
+                sim.alpha[k][c] = data[at(np + k, b)] as f64;
                 ch += m * h0[k];
             }
-            let eps = data[o_e + c] as f64;
+            let eps = data[at(f_e, b)] as f64;
             sim.e[c] = if sim.is_solid(c) { eps + sim.reg.solids[sim.solid[c] as usize].rho_cp() * T_STD } else { eps + ch };
             let mut esum = 0.0;
             for (g, members) in sim.groups.iter().enumerate() {
                 let chg: f64 = members.iter().map(|&k| sim.mass[k][c] * h0[k]).sum();
-                sim.eg[g][c] = if sim.is_solid(c) { 0.0 } else { data[o_eg + g * n + c] as f64 + chg };
-                sim.tg[g][c] = data[o_tg + g * n + c] as f64;
+                sim.eg[g][c] = if sim.is_solid(c) { 0.0 } else { data[at(f_eg + g, b)] as f64 + chg };
+                sim.tg[g][c] = data[at(f_tg + g, b)] as f64;
                 esum += sim.eg[g][c];
             }
             if !sim.is_solid(c) {
                 sim.e[c] = esum;
             }
-            sim.p[c] = data[o_p + c] as f64 + p_ref;
-            sim.temp[c] = data[o_t + c] as f64;
-            sim.rho_mix[c] = data[o_rho + c] as f64;
+            sim.p[c] = data[at(f_p, b)] as f64 + p_ref;
+            sim.temp[c] = data[at(f_p + 1, b)] as f64;
+            sim.rho_mix[c] = data[at(f_p + 2, b)] as f64;
         }
-        let (m0, e0, eg0, p0) = (sim.mass.clone(), sim.e.clone(), sim.eg.clone(), sim.p.clone());
-        // 2. position du début du pas : débit collé aux corps, place prévue par la projection précédente
+        let m0: Vec<f64> = (0..np).flat_map(|k| cells.iter().map(|&c| sim.mass[k][c]).collect::<Vec<_>>()).collect();
+        let eg0: Vec<f64> = (0..ngr).flat_map(|g| cells.iter().map(|&c| sim.eg[g][c]).collect::<Vec<_>>()).collect();
+        let e0: Vec<f64> = cells.iter().map(|&c| sim.e[c]).collect();
+        let p0: Vec<f64> = cells.iter().map(|&c| sim.p[c]).collect();
+        lap(&mut self.mid_prof, 2);
+        // 2. position du début du pas : débit collé aux corps, place prévue par la projection précédente (`body_planned_room`),
+        // boîtes des corps en mouvement
         let attached = sim.body_attached_flux();
-        let planned = sim.body_planned_room(sim.last_dt);
+        let planned: Option<Vec<f64>> = sim.body_mixture_extra().map(|extra| {
+            let overlap = sim.body_overlap_source();
+            let ldt = sim.last_dt;
+            let mut plan = vec![0.0; n];
+            for &c in &cells {
+                if !(sim.is_solid(c) || sim.pinned(c) || sim.body_trace(c)) {
+                    plan[c] = ldt * sim.body_room_rate(c, ldt, Some(&extra), overlap.as_deref());
+                }
+            }
+            plan
+        });
+        let boxes0: Vec<Option<[usize; 4]>> = sim.bodies.iter().map(|b| b.is_moving().then(|| self.cell_box(b, 0, sim.dx))).collect();
         // 3. les corps avancent et portent le fluide qui avance avec eux ; ce qu'ils portent à travers les faces suivies
         // (`count_transfer`) s'ajoutera aux compteurs si le pas est accepté (`sim.flux_acc` est réécrit à chaque relecture)
         let fl0 = sim.flux_acc.clone();
-        let carried = sim.move_bodies(sim.time, sim.time + dt);
+        let all: Vec<bool>;
+        let mask: &[bool] = if band {
+            &self.band_mask
+        } else {
+            all = vec![true; n];
+            &all
+        };
+        let carried = sim.move_bodies_in(sim.time, sim.time + dt, Some((cells.as_slice(), mask)));
         self.body_flux = sim.flux_acc.iter().zip(&fl0).map(|(a, b)| a - b).collect();
         sim.flux_acc = fl0;
+        // mailles où les corps ont porté du fluide, relevées avant `refresh` : les seules à renvoyer. Après lui, celles d'une trace
+        // de groupe réalignée sur le CPU en f64 (`sync_calc`) passeraient aussi, à l'arrondi f32 près de ce que le GPU en calcule
+        // lui-même juste après (`k_refresh`) : du bruit, loin des corps quand tout l'état est relu, que la bande ne reproduirait
+        // pas
+        let changed: Vec<bool> = (0..nb)
+            .map(|b| {
+                let c = cells[b];
+                sim.p[c] != p0[b]
+                    || sim.e[c] != e0[b]
+                    || (0..np).any(|k| sim.mass[k][c] != m0[k * nb + b])
+                    || (0..ngr).any(|g| sim.eg[g][c] != eg0[g * nb + b])
+            })
+            .collect();
+        if band {
+            sim.refresh_cells(&cells);
+        } else {
+            sim.refresh();
+        }
+        lap(&mut self.mid_prof, 3);
+        // (bande : chaque corps en mouvement y est resté, avec la portée du fluide porté — sinon, le pas est à refaire)
+        if band {
+            for (k, b) in sim.bodies.iter().enumerate() {
+                let Some(a) = boxes0[k] else { continue };
+                let e = self.cell_box(b, 0, sim.dx);
+                let (i0, j0) = (a[0].min(e[0]).saturating_sub(CARRY_REACH), a[1].min(e[1]).saturating_sub(CARRY_REACH));
+                let (i1, j1) = ((a[2].max(e[2]) + CARRY_REACH).min(nx - 1), (a[3].max(e[3]) + CARRY_REACH).min(ny - 1));
+                if (j0..=j1).any(|j| self.band_mask[j * nx + i0..=j * nx + i1].iter().any(|&m| !m)) {
+                    trace(&format!("corps {k} hors de sa bande de mailles : pas refait, tout l'état relu"));
+                    return None;
+                }
+            }
+        }
         // 4. place qu'ils ont rendue au fluide pendant le pas moins celle prévue ; place qu'ils rendront par seconde, à leur position
-        // et leur vitesse de fin de pas (projection et travail de pression)
-        let body_room: Vec<f32> = (0..n)
-            .map(|c| {
-                let Some(plan) = &planned else { return 0.0 };
+        // et leur vitesse de fin de pas (projection et travail de pression). Nulles hors de la bande : les corps n'y touchent pas
+        let mut body_room = vec![0.0f32; n];
+        if let Some(plan) = &planned {
+            for &c in &cells {
                 if sim.is_solid(c) || sim.pinned(c) {
-                    return 0.0;
+                    continue;
                 }
                 let (i, j) = (c % nx, c / nx);
                 let mut real = 0.0;
@@ -2443,19 +2651,20 @@ impl MultiphaseGpu {
                 if let Some((cu, cv, unseen)) = &carried {
                     real += dt * sim.divergence_of(cu, cv, i, j) - unseen[c];
                 }
-                (real - plan[c]) as f32
-            })
-            .collect();
+                body_room[c] = (real - plan[c]) as f32;
+            }
+        }
         let extra = sim.body_mixture_extra();
         let overlap = sim.body_overlap_source();
-        let rate: Vec<f32> = (0..n)
-            .map(|c| {
-                if (extra.is_none() && overlap.is_none()) || sim.is_solid(c) || sim.pinned(c) || sim.body_trace(c) {
-                    return 0.0;
+        let mut rate = vec![0.0f32; n];
+        if extra.is_some() || overlap.is_some() {
+            for &c in &cells {
+                if !(sim.is_solid(c) || sim.pinned(c) || sim.body_trace(c)) {
+                    rate[c] = sim.body_room_rate(c, dt, extra.as_ref(), overlap.as_deref()) as f32;
                 }
-                sim.body_room_rate(c, dt, extra.as_ref(), overlap.as_deref()) as f32
-            })
-            .collect();
+            }
+        }
+        lap(&mut self.mid_prof, 4);
         // 5. envoi
         self.upload_body_geometry(sim);
         let to32 = |v: &[f64], len: usize| -> Vec<f32> { (0..len).map(|i| v.get(i).map_or(0.0, |&x| x as f32)).collect() };
@@ -2469,45 +2678,48 @@ impl MultiphaseGpu {
         self.write_slice("bunseen", &to32(unseen, n));
         self.write_slice("broom", &body_room);
         self.write_slice("brate", &rate);
-        // mailles où les corps ont porté du fluide, converties comme par `upload`
-        let ngr = sim.groups.len();
+        // mailles où les corps ont porté du fluide, converties comme par `upload` ; les autres gardent leurs valeurs f32, au bit
+        // près
         let mut touched = false;
-        for c in 0..n {
-            let changed = sim.p[c] != p0[c]
-                || sim.e[c] != e0[c]
-                || (0..np).any(|k| sim.mass[k][c] != m0[k][c])
-                || (0..ngr).any(|g| sim.eg[g][c] != eg0[g][c]);
-            if !changed {
+        for (b, &c) in cells.iter().enumerate() {
+            if !changed[b] {
                 continue;
             }
             touched = true;
             let mut ch = 0.0;
             for k in 0..np {
                 let m = sim.mass[k][c];
-                data[o_m + k * n + c] = m as f32;
-                data[o_a + k * n + c] = sim.alpha[k][c] as f32;
+                data[at(k, b)] = m as f32;
+                data[at(np + k, b)] = sim.alpha[k][c] as f32;
                 ch += m * h0[k];
             }
-            data[o_e + c] = if sim.is_solid(c) { (sim.e[c] - sim.reg.solids[sim.solid[c] as usize].rho_cp() * T_STD) as f32 } else { (sim.e[c] - ch) as f32 };
+            let eps = if sim.is_solid(c) { sim.e[c] - sim.reg.solids[sim.solid[c] as usize].rho_cp() * T_STD } else { sim.e[c] - ch };
+            data[at(f_e, b)] = eps as f32;
             if !sim.is_solid(c) && ngr > 0 {
                 let (mut egn, mut tgn) = ([0.0f64; MAX_PHASES], [0.0f64; MAX_PHASES]);
                 sim.sync_calc(c, &mut egn[..ngr], &mut tgn[..ngr], true);
                 for (g, members) in sim.groups.iter().enumerate() {
                     let chg: f64 = members.iter().map(|&k| sim.mass[k][c] * h0[k]).sum();
-                    data[o_eg + g * n + c] = (egn[g] - chg) as f32;
-                    data[o_tg + g * n + c] = tgn[g] as f32;
+                    data[at(f_eg + g, b)] = (egn[g] - chg) as f32;
+                    data[at(f_tg + g, b)] = tgn[g] as f32;
                 }
             }
-            data[o_p + c] = (sim.p[c] - p_ref) as f32;
-            data[o_t + c] = sim.temp[c] as f32;
-            data[o_rho + c] = sim.rho_mix[c] as f32;
+            data[at(f_p, b)] = (sim.p[c] - p_ref) as f32;
+            data[at(f_p + 1, b)] = sim.temp[c] as f32;
+            data[at(f_p + 2, b)] = sim.rho_mix[c] as f32;
         }
         if touched {
-            for name in ["mass", "alpha", "eps", "epsg", "tg", "prel", "temp", "rho_mix"] {
-                let (off, len) = (o(&self.sl, name), self.sl.len(name));
-                self.queue.write_buffer(&self.s_buf, ((base + off) * 4) as u64, bytemuck::cast_slice(&data[off..off + len]));
+            if band {
+                self.write_slice("band_pack", &data[..nb * nfb]);
+            } else {
+                for name in ["mass", "alpha", "eps", "epsg", "tg", "prel", "temp", "rho_mix"] {
+                    let (off, len) = (self.sl.o(name) - base, self.sl.len(name));
+                    self.queue.write_buffer(&self.s_buf, ((base + off) * 4) as u64, bytemuck::cast_slice(&data[off..off + len]));
+                }
             }
         }
+        lap(&mut self.mid_prof, 5);
+        Some(band && touched)
     }
 
     /// Diagnostic : exécute le plan d'un pas jusqu'à la `occ`-ième occurrence (1 = première) du noyau `stop` incluse, sans
@@ -2977,6 +3189,25 @@ impl MovingBodiesStart {
     }
 }
 
+/// Bande de mailles autour des corps en mouvement (`set_band`) : leur boîte au début du pas élargie de ce qu'ils parcourent en un
+/// pas (moins d'une maille : le pas suit la vitesse de leur surface, `body_speed`), de la portée du fluide porté (CARRY_REACH) et
+/// d'une maille de marge. Un corps qui en sortirait quand même fait refaire le pas en relisant tout l'état.
+const BAND_MARGIN: usize = 4;
+/// portée du fluide porté (`carry_fluid`) autour de la boîte d'un corps, début et fin du pas ensemble : ses faces vont jusqu'à une
+/// maille au-delà, leurs mailles deux
+const CARRY_REACH: usize = 2;
+/// corps fixes, dès qu'un corps bouge : le filet des mailles à remplir de `carry_fluid` passe aussi sur leurs mailles coupées
+/// (`body_frac` > 0, dans la boîte de leurs sommets), et y cherche leurs voisines (donneuses, et les quatre voisines qu'il demande
+/// dans la bande) : une maille autour de leur boîte. Sans elles, la bande divergeait de la relecture complète quand l'eau
+/// atteignait un corps fixe (`obstacles.exp` dont le disque oscille, 96e pas)
+const FIXED_REACH: usize = 1;
+
+/// champs de la bande relus et renvoyés par maille (`band_field`) : masses et fractions des np phases, ε, énergies et températures
+/// des ng groupes, pression, température, masse volumique
+fn band_fields(np: usize, ng: usize) -> usize {
+    2 * np + 2 * ng + 4
+}
+
 /// Place du fluide d'une maille envoyée au GPU (O_room, voir common.wgsl) depuis la fraction de corps α : 1 sans corps, 1 − α (< 1 dès
 /// qu'un corps entre, même pour un α sous l'arrondi f32), −(1 − α) ≤ 0 pour une maille entièrement couverte (`body_trace`).
 fn body_room_f32(frac: f64) -> f32 {
@@ -3013,6 +3244,28 @@ fn body_heat_tables(sim: &MultiphaseSim, cap: usize) -> (Vec<f32>, usize) {
 }
 
 /// Relit un buffer MAP_READ entier en f32 (attente bloquante).
+/// les `len` premiers f32 d'un tampon de relecture (bande de mailles : sa taille varie d'un pas à l'autre)
+fn read_buffer_prefix(device: &wgpu::Device, buf: &wgpu::Buffer, len: usize) -> Vec<f32> {
+    if len == 0 {
+        return vec![];
+    }
+    let slice = buf.slice(..(len * 4) as u64);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device.poll(wgpu::Maintain::Wait);
+    let v = match rx.recv() {
+        Ok(Ok(())) => {
+            let data = slice.get_mapped_range();
+            bytemuck::cast_slice::<u8, f32>(&data).to_vec()
+        }
+        _ => vec![f32::NAN; len],
+    };
+    buf.unmap();
+    v
+}
+
 fn read_buffer(device: &wgpu::Device, buf: &wgpu::Buffer) -> Vec<f32> {
     let slice = buf.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();

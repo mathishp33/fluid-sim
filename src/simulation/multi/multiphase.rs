@@ -843,6 +843,17 @@ impl MultiphaseSim {
     /// de Tait (`powf`) n'est recalculé que là où p a changé depuis le dernier appel, c'est-à-dire une fois par pas, après la
     /// projection.
     pub(crate) fn refresh_props(&mut self, with_mu: bool, with_k: bool) {
+        self.refresh_props_in(None, with_mu, with_k);
+    }
+
+    /// `refresh` des seules mailles `cells` (sans doublon) : la bande de mailles autour des corps que le GPU relit au milieu du pas
+    /// (`move_bodies_in`) — le CPU n'a hors d'elle que des copies périmées de l'état du GPU. Mêmes valeurs, maille par maille, que
+    /// `refresh`.
+    pub(crate) fn refresh_cells(&mut self, cells: &[usize]) {
+        self.refresh_props_in(Some(cells), true, true);
+    }
+
+    fn refresh_props_in(&mut self, cells: Option<&[usize]>, with_mu: bool, with_k: bool) {
         let np = self.reg.phases.len();
         let (nx, ny) = (self.nx, self.ny);
         let n = nx * ny;
@@ -860,84 +871,97 @@ impl MultiphaseSim {
         let k_cell = SyncPtr(self.k_cell.as_mut_ptr());
         let alpha: Vec<SyncPtr<f64>> = self.alpha.iter_mut().map(|a| SyncPtr(a.as_mut_ptr())).collect();
         let this = &*self;
-        let row = |j: usize| {
-            let mut vk = [0.0f64; super::phases::MAX_PHASES];
-            let mut egn = [0.0f64; super::phases::MAX_PHASES];
-            let mut tgn = [0.0f64; super::phases::MAX_PHASES];
-            for i in 0..nx {
-                let c = j * nx + i;
-                // SAFETY : chaque cellule c n'est écrite que par la ligne j qui la contient (lignes réparties entre les fils)
-                unsafe {
-                    if this.solid[c] >= 0 {
-                        let s = &this.reg.solids[this.solid[c] as usize];
-                        *temp.at(c) = this.e[c] / s.rho_cp();
-                        *rho_mix.at(c) = s.rho;
-                        *k_cell.at(c) = s.conductivity;
-                        *mu_cell.at(c) = 0.0;
-                        continue;
-                    }
-                    // énergies et températures des groupes (traces alignées), e = Σ eg, température « de mélange »
-                    let (e, tc) = this.sync_calc(c, &mut egn, &mut tgn, true);
-                    *temp.at(c) = tc;
-                    *etot.at(c) = e;
-                    for g in 0..ng {
-                        *egp[g].at(c) = egn[g];
-                        *tgp[g].at(c) = tgn[g];
-                    }
-                    let p = this.p[c];
-                    let mut vol = 0.0;
-                    for k in 0..np {
-                        let m = this.mass[k][c];
-                        vk[k] = if m > 0.0 {
-                            let (ph, t) = (&this.reg.phases[k], tgn[this.group_of[k]]);
-                            let s = tslot[k];
-                            if s == usize::MAX {
-                                m / ph.rho(p, t)
-                            } else {
-                                // facteur de pression gardé tant que p n'a pas changé (même valeur que `rho`, au bit près)
-                                if *tkey[s].at(c) != p.to_bits() {
-                                    *tfac[s].at(c) = ph.tait_factor(p);
-                                    *tkey[s].at(c) = p.to_bits();
-                                }
-                                m / ph.tait_rho(t, *tfac[s].at(c))
-                            }
+        type Buf = [f64; super::phases::MAX_PHASES];
+        let cell = |c: usize, vk: &mut Buf, egn: &mut Buf, tgn: &mut Buf| {
+            // SAFETY : chaque cellule c n'est écrite que par un appel : celui de la ligne qui la contient (lignes réparties entre
+            // les fils), ou de la liste, sans doublon
+            unsafe {
+                if this.solid[c] >= 0 {
+                    let s = &this.reg.solids[this.solid[c] as usize];
+                    *temp.at(c) = this.e[c] / s.rho_cp();
+                    *rho_mix.at(c) = s.rho;
+                    *k_cell.at(c) = s.conductivity;
+                    *mu_cell.at(c) = 0.0;
+                    return;
+                }
+                // énergies et températures des groupes (traces alignées), e = Σ eg, température « de mélange »
+                let (e, tc) = this.sync_calc(c, egn, tgn, true);
+                *temp.at(c) = tc;
+                *etot.at(c) = e;
+                for g in 0..ng {
+                    *egp[g].at(c) = egn[g];
+                    *tgp[g].at(c) = tgn[g];
+                }
+                let p = this.p[c];
+                let mut vol = 0.0;
+                for k in 0..np {
+                    let m = this.mass[k][c];
+                    vk[k] = if m > 0.0 {
+                        let (ph, t) = (&this.reg.phases[k], tgn[this.group_of[k]]);
+                        let s = tslot[k];
+                        if s == usize::MAX {
+                            m / ph.rho(p, t)
                         } else {
-                            0.0
-                        };
-                        vol += vk[k];
-                    }
-                    let (mut rho, mut mu, mut kc) = (0.0, 0.0, 0.0);
-                    let inv = 1.0 / vol.max(1e-300);
-                    for k in 0..np {
-                        let a = vk[k] * inv;
-                        *alpha[k].at(c) = a;
-                        rho += this.mass[k][c];
-                        if a > 0.0 {
-                            let tk = tgn[this.group_of[k]];
-                            if with_mu {
-                                mu += a * this.reg.phases[k].mu(tk);
+                            // facteur de pression gardé tant que p n'a pas changé (même valeur que `rho`, au bit près)
+                            if *tkey[s].at(c) != p.to_bits() {
+                                *tfac[s].at(c) = ph.tait_factor(p);
+                                *tkey[s].at(c) = p.to_bits();
                             }
-                            if with_k {
-                                kc += a * this.reg.phases[k].k(tk);
-                            }
+                            m / ph.tait_rho(t, *tfac[s].at(c))
+                        }
+                    } else {
+                        0.0
+                    };
+                    vol += vk[k];
+                }
+                let (mut rho, mut mu, mut kc) = (0.0, 0.0, 0.0);
+                let inv = 1.0 / vol.max(1e-300);
+                for k in 0..np {
+                    let a = vk[k] * inv;
+                    *alpha[k].at(c) = a;
+                    rho += this.mass[k][c];
+                    if a > 0.0 {
+                        let tk = tgn[this.group_of[k]];
+                        if with_mu {
+                            mu += a * this.reg.phases[k].mu(tk);
+                        }
+                        if with_k {
+                            kc += a * this.reg.phases[k].k(tk);
                         }
                     }
-                    // masse volumique de la projection et des forces : Σ m, la masse que transporte la quantité de mouvement
-                    // (`advect_momentum`), rapportée à la place que les corps laissent au fluide — et non Σ m / Σ (m/ρ) : là où la
-                    // fermeture n'est pas tenue (choc, V − 1 de l'ordre de dt ∇·u), la force de pression agissait comme V ∇p, sans
-                    // conserver ni la quantité de mouvement ni l'énergie (tube de Sod : choc 1.1 % trop rapide ; FORLATER.md, S1)
-                    *rho_mix.at(c) = rho / this.fluid_room(c);
-                    if with_mu {
-                        *mu_cell.at(c) = mu;
-                    }
-                    if with_k {
-                        *k_cell.at(c) = kc;
-                    }
+                }
+                // masse volumique de la projection et des forces : Σ m, la masse que transporte la quantité de mouvement
+                // (`advect_momentum`), rapportée à la place que les corps laissent au fluide — et non Σ m / Σ (m/ρ) : là où la
+                // fermeture n'est pas tenue (choc, V − 1 de l'ordre de dt ∇·u), la force de pression agissait comme V ∇p, sans
+                // conserver ni la quantité de mouvement ni l'énergie (tube de Sod : choc 1.1 % trop rapide ; FORLATER.md, S1)
+                *rho_mix.at(c) = rho / this.fluid_room(c);
+                if with_mu {
+                    *mu_cell.at(c) = mu;
+                }
+                if with_k {
+                    *k_cell.at(c) = kc;
                 }
             }
         };
+        const Z: Buf = [0.0; super::phases::MAX_PHASES];
         let _ = n;
-        super::mp_par::for_rows(ny, nx, super::mp_par::MIN_HEAVY, row);
+        match cells {
+            None => {
+                let row = |j: usize| {
+                    let (mut vk, mut egn, mut tgn) = (Z, Z, Z);
+                    for i in 0..nx {
+                        cell(j * nx + i, &mut vk, &mut egn, &mut tgn);
+                    }
+                };
+                super::mp_par::for_rows(ny, nx, super::mp_par::MIN_HEAVY, row);
+            }
+            Some(list) => {
+                let (mut vk, mut egn, mut tgn) = (Z, Z, Z);
+                for &c in list {
+                    cell(c, &mut vk, &mut egn, &mut tgn);
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- diagnostics

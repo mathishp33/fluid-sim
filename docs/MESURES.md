@@ -202,6 +202,15 @@ CPU (4235 pas, 24 ms/pas), 95.9 s sur la Radeon intégrée (4403 pas, 22 ms/pas)
 gain. En 240 × 160 (0.25 s) : 63.1 s sur le CPU (934 pas, 68 ms/pas), 56.9 s sur le GPU (931 pas, 61 ms/pas), eau au-delà du
 muret 1.1536 et 1.1538 kg/m. En 60 × 50 (`agitateur.exp`, 120 tr/min) : 6.7 s sur le CPU, 8.9 s sur le GPU.
 
+Bande de mailles autour des corps (2026-12-16, SOLID.md § 8) : au milieu du pas, le CPU ne relit et ne renvoie plus que les
+mailles autour des corps (486 sur 9600 en 120 × 80), et le travail du CPU pendant que le GPU attend passe de 4.1 à 1.2 ms par
+pas. Mêmes relevés au bit près qu'en relisant tout. La machine (portable, mode d'alimentation équilibré) varie d'une heure à
+l'autre — le même calcul CPU de 2 s a pris 76 et 96 s — d'où des mesures alternées : 120 × 80, 2 s (4315 pas), 69.8, 72.5 et
+78.2 s avec la bande, 78.4, 82.1 et 97.2 s sans (−12 % en médiane) ; 240 × 160, 0.25 s : 38.1 s contre 39.2 (CPU 51.4 s) ;
+60 × 50 : 8.7 s contre 8.9 (CPU 5.1 s). Le relevé « eau au-delà du muret » devient chaotique passé ~0.6 s (rejaillissements) :
+à 0.4 s, CPU et GPU, avant et après la masse de face unique (S1), sont à 0.4 % les uns des autres ; à 2 s, le CPU avant et après
+S1 diffère autant (11.05 et 11.47 kg/m) que le CPU et le GPU (11.47 et 10.71).
+
 ## À mesurer
 
 - Rebond d'une sphère dans un liquide selon le nombre de Stokes (Gondret et al. 2002).

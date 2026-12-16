@@ -77,7 +77,8 @@ Voir SOLID.md.
 - Étape 5, GPU : les corps FIXES se calculent sur le GPU (place du fluide, ouvertures des faces, glissement des faces coupées,
   chaleur des corps, force relue), accord CPU / GPU à l'arrondi f32 près (2026-12-16).
 - Étape 5, GPU : les corps à mouvement IMPOSÉ et les corps menés aussi (découpage hybride : le CPU déplace les corps au milieu de
-  chaque pas du GPU), même accord (2026-12-16) ; les corps libres, sur le CPU.
+  chaque pas du GPU), même accord (2026-12-16) ; les corps libres, sur le CPU. Au milieu du pas, seule une bande de mailles
+  autour des corps est relue et renvoyée (même état au bit près que tout relire, 2026-12-16).
 - Outil « Corps » de la fenêtre d'expérience : corps fixes, à mouvement imposé (vitesse, rotation, oscillation) ou libres
   (masse volumique propre, rebond, frottement, axes bloqués), pivot au milieu d'un côté, température.
 - Corps : lois en formules (variables t, x, y, vx, vy, ax, ay, angle, rotation, x0, y0) — `position | vitesse | accélération

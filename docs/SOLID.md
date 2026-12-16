@@ -1064,8 +1064,9 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   - accord d'un pas (rupture de barrage en 60 × 40 traversée par une palette qui tourne sur son pivot dans l'eau, un disque tiré
     dans l'air et un bloc qui oscille au pied du mur ; 20 pas CPU, puis 3 pas depuis le même état) : masses à 8e-7 près,
     températures à 6e-4 K, pression à 0.02 Pa, vitesses à 5e-6 m/s ;
-  - la même rupture pendant 0.3 s (127 pas) : centre de masse de l'eau à 3e-7 m de celui du CPU, énergie cinétique à 8e-6
-    près ; les mailles couvertes gardent leur seule trace de fluide (1e-6) ;
+  - la même rupture pendant 0.3 s (127 pas) : centre de masse de l'eau à 1e-5 m de celui du CPU, énergie cinétique à 5e-5 près
+    (3e-7 m et 8e-6 avant la masse de face unique, S1, pour le même accord d'un pas) ; les mailles couvertes gardent leur seule
+    trace de fluide (1e-6) ;
   - piston à 5 cm/s dans un tube d'air fermé (2 s) : γ = 1.4022 par la pression (CPU 1.4020), 1.4007 par la température
     (1.4006) ; masse du gaz comprimé tenue à 3.5e-7 ;
   - disque tiré à 10 cm/s dans l'eau (1 s) : force de l'eau sur le disque (−0.5273, 27.755) N/m sur les deux, énergie cinétique
@@ -1088,9 +1089,61 @@ libre lancé à 600 tr/min, lumières ouvertes et fermées par des règles, 5 s)
   - petite grille (`agitateur.exp`, 60 × 50) : le GPU est ~35 % plus lent que le CPU (8.9 s contre 6.7 s à 120 tr/min).
 - Écart au plan : toute la partie persistante est relue et les tranches touchées sont renvoyées entières, au lieu d'une bande
   de mailles autour des corps. La bande demande que le CPU ne garde hors d'elle que des mailles qu'il ne touchera pas, or le
-  `refresh` de `carry_fluid` et la recherche des mailles à remplir parcourent tout le domaine : à faire, avec ce coût pour
-  référence.
+  `refresh` de `carry_fluid` et la recherche des mailles à remplir parcourent tout le domaine : faite ensuite (entrée
+  suivante).
 - Reste : les corps libres, étape (e).
+
+**Bande de mailles autour des corps (fait le 2026-12-16).** Au milieu du pas, le GPU ne relit et ne reçoit plus que les mailles
+autour des corps.
+- Méthodes comparées :
+  - relire toute la partie persistante (entrée précédente) : simple, mais le coût suit la grille (33 tranches de n valeurs),
+    alors que les corps ne touchent que leurs abords ;
+  - copier la bande d'un tampon à l'autre, ligne par ligne et champ par champ : sans noyau, mais des centaines de copies par
+    pas ;
+  - un noyau qui range la bande dans une tranche contiguë, puis une seule copie et une seule relecture, de la taille de la
+    bande : retenu.
+- La bande :
+  - la boîte de chaque corps en mouvement au début du pas (ses sommets, comme `carry_fluid`), élargie de 4 mailles
+    (`BAND_MARGIN`) : ce que le corps parcourt en un pas (moins d'une maille, le pas suivant la vitesse de sa surface), la
+    portée du fluide porté (deux mailles, `CARRY_REACH` : `carry_fluid` touche les faces jusqu'à une maille au-delà des boîtes
+    du début et de la fin du pas, et les mailles de ces faces) et une maille de marge ;
+  - la boîte de chaque corps fixe, élargie d'une maille (`FIXED_REACH`) : le filet des mailles à remplir de `carry_fluid` passe
+    aussi sur leurs mailles coupées, et y prend leurs voisines.
+- GPU : à la fin de la première soumission, `k_band_gather` range maille par maille les champs que le CPU lit et change (masses
+  et fractions des phases, ε, énergies et températures des groupes, p − p_ref, T, ρ_mix : 2 n_p + 2 n_g + 4 valeurs), copiés
+  derrière la soumission : leur relecture suit celle de dt sans autre attente. `k_band_scatter` les remet en place au début de la
+  seconde soumission, si les corps ont changé une maille. Indices des mailles en f32 (exacts jusqu'à 2²⁴ mailles) ; une bande
+  trop grande pour un seul envoi de groupes (65 535) est relue entière.
+- CPU : `move_bodies_in` ne lit et ne change le fluide que dans la bande. Une maille à remplir n'y est cherchée que si elle et
+  ses quatre voisines y sont. Les mailles à renvoyer sont celles où les corps ont porté du fluide, relevées avant `refresh`
+  (après lui, le réalignement f64 des traces de groupe pouvait en ajouter loin des corps, BUGFIXES.md) ; `refresh` ne passe
+  ensuite que sur la bande (`refresh_cells`, le même calcul maille par maille). Place rendue et place par seconde sont calculées
+  sur la bande, nulles ailleurs, où les corps ne touchent pas le fluide. Hors de la bande, le CPU garde des copies périmées de
+  l'état du GPU, qu'il ne lit pas.
+- Garde-fou : après `move_bodies`, chaque corps en mouvement doit être resté dans la bande, portée du fluide porté comprise ;
+  sinon le même pas est refait en relisant tout l'état (`band_overflows`). Aucun dans les essais (40 à 300 pas) avec la marge
+  de 4.
+  Diagnostic : `MP_GPU_NO_BAND=1` relit tout l'état à chaque pas.
+- Validation :
+  - `gpu_band_of_cells_around_moving_bodies_gives_the_full_readback_state` : avec la bande, sans elle et avec une bande sans
+    marge, même état au bit près (masses, e, p, T, u, v, positions des corps) sur la rupture de barrage traversée par une
+    palette, un disque et un bloc (40 pas, bande de 541 mailles sur 2400), une came et sa plaque menées dans l'eau (40 pas, 363
+    sur 1800) et `obstacles.exp` dont le disque oscille (150 pas : l'eau atteint le bloc fixe ; 486 sur 9600). Sans marge, les
+    corps sortent de la bande à chaque pas, et le pas refait en relisant tout l'état redonne le même état ;
+  - expériences entières, avec et sans la bande : mêmes relevés au bit près (`obstacles.exp` dont le disque oscille, 2 s, 4315
+    pas ; la même en 240 × 160, 0.25 s ; `agitateur.exp`, trois vitesses).
+- Coût (portable : Ryzen 7 et Radeon intégrée, mode d'alimentation équilibré ; le même calcul CPU y a pris de 76 à 96 s d'une
+  heure à l'autre, d'où des mesures alternées) :
+  - milieu du pas (`gpu_moving_bodies_step_cost`, `obstacles.exp` dont le disque oscille, 120 × 80, pas 20 à 320) : 4.1 →
+    1.2 ms (relecture 1.1 → 0.03, conversion 1.0 → 0.08, `move_bodies` 1.7 → 0.9, place 0.13 → 0.04, envoi 0.13 → 0.11) ;
+    pas 16.6 → 13.4 ms ;
+  - 120 × 80, 2 s (4315 pas), mesures alternées : 69.8, 72.5 et 78.2 s avec la bande ; 78.4, 82.1 et 97.2 s sans (−12 % en
+    médiane, ~2 ms par pas) ; 76 à 96 s sur le CPU ;
+  - 240 × 160, 0.25 s (une mesure chacun) : 38.1 s avec la bande, 39.2 s sans (932 pas), 51.4 s sur le CPU ;
+  - 60 × 50 (`agitateur.exp`, 120 tr/min, une mesure chacun) : 8.7 s avec la bande, 8.9 s sans, 5.1 s sur le CPU : sur une
+    petite grille, le calcul du GPU lui-même et les deux attentes de chaque pas (dt, puis la fin du pas) dominent.
+- Reste : les deux synchronisations de chaque pas ; au milieu, `move_bodies` (fractions des corps, fluide porté) et l'envoi de
+  tableaux de taille n (place, vitesse aux faces, débits portés), pendant que le GPU attend.
 
 **Liaisons et ressorts (fait le 2026-12-16).** But : des mécanismes de toutes sortes entre corps libres — chaînes et boucles
 articulées, glissières, corps soudés, tiges sans masse, engrenages et courroies, ressorts, cordes, amortisseurs, rappels de
