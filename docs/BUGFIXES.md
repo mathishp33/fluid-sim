@@ -94,13 +94,25 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 ### Numérique
 - **Son amorti** : par défaut (θ = 1), pour une onde sonore, le schéma est exactement un Euler implicite (mesuré à 4 chiffres) :
   9 % d'amplitude perdue par période à c dt/dx = 1 sur 200 mailles par longueur d'onde, 61 % à c dt/dx = 10. Le son perdu devient
-  de la chaleur (énergie totale à 1e-15). `réglage theta` (FORLATER.md A1) : sans perte à θ = ½, 1 % par période à 0.55.
-- **Schéma θ = ½ neutre en 2D** (2026-12-17) : sans amortissement, le bruit à l'échelle de la maille d'un résonateur de Helmholtz
-  ouvert grandit (500 Pa → 9.6 kPa en 8 ms, puis divergence) ; à θ = 0.55, il décroît. Une onde plane dans un tube fermé reste
-  exacte à θ = ½. Cause probable : le couplage non linéaire (transport, pas variable), hors de l'analyse linéaire du son.
+  de la chaleur (énergie totale à 1e-15). `réglage theta` (FORLATER.md A1) : sans perte à θ = ½, 0.2 % par période à 0.51.
+- **Schéma θ = ½ neutre en 2D** (2026-12-17) : Crank–Nicolson n'amortit AUCUN mode, ceux de l'échelle de la maille compris
+  (\|λ\| = 1 pour tout a). Le bruit que font les coins vifs du col d'un résonateur de Helmholtz s'y accumule : la vitesse du col
+  monte de 3 à 16 m/s en 6 ms, à pas constant, boîte ouverte ou fermée, puis le calcul diverge (2.5 mm ; à 5 mm, il tient 30 ms).
+  Le pas variable n'y est pour rien. Remède retenu : Crank–Nicolson décalé, θ = ½ + ε. À θ = 0.51, un mode de la maille
+  (a ≫ 1) perd 1 − (1 − θ)/θ = 4 % par pas, le son résolu 2π ε a par période (0.2 % à 200 pas par période : 0.99802 mesuré,
+  0.99803 prévu) ; le résonateur tient 30 ms et décroît comme à 0.52. θ = ½ reste exact pour une onde plane dans un tube.
+- **Tube de Rijke muet** (2026-12-17) : tube vertical de 80 cm × 4 cm, ouvert, grille de barreaux d'une maille (5 mm) isothermes
+  à 900 – 1500 K au quart de la hauteur, θ = 0.51, bords absorbants. Le tirage s'établit (0.6 – 0.8 m/s), aucun son ne naît
+  (p′ ≈ 0.02 Pa sur 4 s). La grille, résolue en mailles, cède trop peu de chaleur (~240 W/m par conduction sur quelques faces :
+  le gaz ne gagne que 35 K) et presque sans dépendre de la vitesse, alors que le moteur du Rijke est la réponse retardée du
+  transfert d'une grille fine aux fluctuations de vitesse. À faire : une grille chaude sous-maille (loi de King,
+  q ∝ (T_s − T)(a + b √|u|), avec le retard thermique des fils).
 - **Schéma θ < 1 : énergie totale à 1e-11 – 1e-9 dans les tubes à choc** (2026-12-17 ; 1e-13 à θ = 1, 1e-15 pour une onde
-  sonore à θ < 1). Le flux p̄ Δ du travail de pression est conservatif au bit près ; sans lui, l'écart existe déjà (1.2e-11 à
-  θ = 0.6). Cause non trouvée. Les chocs se calculent à θ = 1.
+  sonore à θ < 1). Localisée : tube de Lax à θ = 0.6, quatre pas du début (6 à 9) perdent 6e-11 à 2e-10 chacun, les autres
+  sont exacts à 1e-15 ; le même mécanisme existe à θ = 1 (3e-13 au pas 9). Le transport (masse et énergie interne, 1e-16) et
+  le travail de pression (flux p̄ Δ compris, au bit près) sont exacts, `rho_mix` est égal à Σ m, aucun garde-fou n'agit : reste
+  le bilan d'énergie cinétique du transport de la quantité de mouvement ou de la projection. Le prédicteur-correcteur, qui
+  transporte aussi par une autre vitesse que uⁿ, est exact (2e-13). Cause non trouvée ; les chocs se calculent à θ = 1.
 - **Compression d'une maille en un pas bornée à γ/(γ − 1)** (2026-12-17, FORLATER.md S2) : le travail de pression du pas,
   −p^(n+1) ΔV, chauffe un gaz comprimé linéairement en p ; son volume ne descend pas sous (R/c_p) V₀, V₀ le volume, à la
   pression de la maille, de ce que le transport y a mis. À une discontinuité forte du départ (membrane d'un tube à choc à 60 bar

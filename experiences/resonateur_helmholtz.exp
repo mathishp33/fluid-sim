@@ -2,7 +2,8 @@
 # largeur W et de longueur L (l'épaisseur de sa paroi). Partie à P0 + DP, elle « sonne » : l'air du col oscille comme une masse
 # sur le ressort de la cavité, à f = (c/2π) √(W / (S L_eff)) (S = L_CAV × H_CAV par mètre de profondeur ; L_eff = L + les
 # corrections d'extrémité du col, de l'ordre de W de chaque côté). Le son rayonné sort par les bords non réfléchissants ; schéma
-# θ = 0.55 (le son presque sans amortissement numérique ; θ = ½, neutre, laisse grandir le bruit en 2D). « son » écrit le spectre et le fichier WAV de la pression dans la cavité.
+# θ = 0.51, Crank–Nicolson décalé (le son presque sans amortissement numérique ; θ = ½, neutre, laisse grandir le bruit des coins
+# du col). « son » écrit le spectre et le fichier WAV de la pression dans la cavité.
 
 paramètre MAILLE = 2.5 mm
 paramètre NX = 200
@@ -16,7 +17,7 @@ paramètre DP = 500 Pa
 paramètre DUREE = 30 ms
 
 départ scénario "cuve vide" grille $NX x $NY maille $MAILLE gravité 0
-réglage theta = 0.55
+réglage theta = 0.51
 réglage pas max = 0.05 ms
 réglage tension de surface = non
 paramètre H = $(NY * MAILLE)

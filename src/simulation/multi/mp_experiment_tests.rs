@@ -2752,11 +2752,11 @@ simuler 1 s
             _ => None,
         })
         .collect();
-    let spec = |name: &str, period, display, zones, effects| VideoSpec { name: name.into(), period, display, zones, effects, legend: true };
+    let spec = |name: &str, period, display, zones, effects| VideoSpec { name: name.into(), mp4: None, period, display, zones, effects, legend: true };
     assert_eq!(
         v,
         [
-            spec("flamme", 0.002, MpDisplay::Temperature, true, true),
+            VideoSpec { mp4: Some(false), ..spec("flamme", 0.002, MpDisplay::Temperature, true, true) },
             spec("vue", 0.1, MpDisplay::Phases, false, false),
             spec("c", 0.001, MpDisplay::Velocity, true, true),
             // (valeur calculée lue à 1 pour la vérification ; relue à chaque fois qu'elle est faite)
@@ -2775,10 +2775,10 @@ simuler 1 s
         ("vidéo \"x\" 1 ms sans", "« sans légende »"),
         ("vidéo \"x\" 1 ms sans zones", "« sans légende »"),
         ("vidéo \"../x\" 1 ms", "sans dossier"),
-        ("vidéo \"x\" 1 ms\nvidéo \"x.gif\" 2 ms vitesse", "une seule vidéo « x » par protocole (fichier x.gif ; déjà à la ligne 2)"),
+        ("vidéo \"x\" 1 ms\nvidéo \"x.gif\" 2 ms vitesse", "une seule vidéo « x » par protocole (fichier x.mp4 ou .gif ; déjà à la ligne 2)"),
         // derrière « : » et aux valeurs calculées (actions lues à part), majuscules comprises (un seul fichier sous Windows)
         ("vidéo \"x\" 1 ms\nà 1 s : vidéo \"x\" 2 ms", "une seule vidéo « x »"),
-        ("vidéo \"Flamme\" 1 ms\nvidéo \"flamme\" {2} ms", "même fichier flamme.gif que la vidéo « Flamme » de la ligne 2"),
+        ("vidéo \"Flamme\" 1 ms\nvidéo \"flamme\" {2} ms", "même fichier flamme.mp4 ou .gif que la vidéo « Flamme » de la ligne 2"),
     ] {
         let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
         assert!(e[0].msg.contains(what), "{bad} : {e:?}");
@@ -2799,9 +2799,10 @@ simuler 0.1 s
 "
         )
     };
-    let films = "vidéo \"phases\" 20 ms\nvidéo vitesse toutes les 10 ms vitesse zones cellules\nvidéo \"fine\" 0.1 ms\nvidéo \"calculée\" {d} ms sans légende\n";
+    // (en GIF, que l'essai décode : « .gif » au nom)
+    let films = "vidéo \"phases.gif\" 20 ms\nvidéo \"vitesse.gif\" toutes les 10 ms vitesse zones cellules\nvidéo \"fine.gif\" 0.1 ms\nvidéo \"calculée.gif\" {d} ms sans légende\n";
     let dir = tmp_dir("videos");
-    let mut r = Runner::new(proto(&text(films, "vidéo \"tard\" 10 ms température")), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
+    let mut r = Runner::new(proto(&text(films, "vidéo \"tard.gif\" 10 ms température")), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
     run_to_end(&mut r);
     let log = r.log.join("\n");
     let plain = run(&text("", "marque \"vidéo\""), None);
@@ -2846,7 +2847,7 @@ simuler 0.1 s
 
 #[test]
 fn a_video_stopped_with_the_experiment_is_a_readable_file_and_needs_a_results_folder() {
-    let text = "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm\nvidéo \"v\" 10 ms\nsimuler 50 ms\npause\nsimuler 50 ms\n";
+    let text = "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm\nvidéo \"v.gif\" 10 ms\nsimuler 50 ms\npause\nsimuler 50 ms\n";
     let dir = tmp_dir("video-arret");
     let mut r = Runner::new(proto(text), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
     loop {
@@ -5238,3 +5239,42 @@ simuler 0.2 s
         assert!(s.u.iter().chain(&s.v).all(|x| x.is_finite()) && (s.time - 0.2).abs() < 1e-9, "{shape}");
     }
 }
+
+/// Vidéo MP4 (ffmpeg) : un nom sans extension donne un MP4 quand ffmpeg est là (« .gif » le refuse) ; le fichier est un MP4
+/// (boîte « ftyp ») et le journal compte ses images. Sans ffmpeg (`mp_video::ffmpeg`), l'essai ne vérifie que le repli en GIF.
+#[test]
+fn a_protocol_films_mp4_videos_with_ffmpeg() {
+    let dir = std::env::temp_dir().join(format!("fluid_sim_mp4_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = "départ scénario \"Rupture de barrage\" grille 40 x 30 maille 1 cm\nvidéo \"m\" 10 ms\nvidéo \"g.gif\" 10 ms\nsimuler 50 ms\n";
+    let mut r = Runner::new(proto(text), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
+    run_to_end(&mut r);
+    assert!(dir.join("g.gif").exists());
+    eprintln!("ffmpeg : {:?}", super::mp_video::ffmpeg());
+    if super::mp_video::ffmpeg().is_some() {
+        let b = std::fs::read(dir.join("m.mp4")).unwrap();
+        eprintln!("m.mp4 : {} octets", b.len());
+        assert!(b.len() > 1000 && &b[4..8] == b"ftyp", "{} octets", b.len());
+        assert!(r.log.iter().any(|l| l.contains("vidéo « m » : 6 images") && l.contains("m.mp4")), "{}", r.log.join("\n"));
+    } else {
+        assert!(dir.join("m.gif").exists());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Micro (FORLATER.md A4) : la pression d'un point relevée à chaque pas, puis spectre, WAV et niveau au journal ; le WAV est écrit.
+#[test]
+fn a_microphone_records_every_step_and_writes_a_wav() {
+    let dir = std::env::temp_dir().join(format!("fluid_sim_micro_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = "départ scénario \"cuve vide\" grille 20 x 10 maille 1 cm gravité 0\nremplir rect (0, 0) (0.05, 0.1) avec \"air\" à 20 °C à 1.1 bar\nréglage pas max = 0.02 ms\nmicro (0.15, 0.05) \"m\"\nsimuler 2 ms\n";
+    let mut r = Runner::new(proto(text), Path::new("."), Some(dir.clone()), Some(false)).unwrap();
+    run_to_end(&mut r);
+    let steps = r.sim.steps_done();
+    let line = r.log.iter().find(|l| l.contains("micro « m » en (0.15, 0.05)")).unwrap_or_else(|| panic!("{}", r.log.join("\n")));
+    assert!(line.contains(&format!(": {steps} relevés")) && line.contains("son-m.wav"), "{line} ({steps} pas)");
+    let w = std::fs::read(dir.join("son-m.wav")).unwrap();
+    assert_eq!(&w[..4], b"RIFF");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+

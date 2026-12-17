@@ -245,7 +245,8 @@ Voir EXPERIENCES.md.
   garde 1.65 K d'écart), chauffage coupé à la mise à jour qui suit une consigne abaissée après 3 s de saturation ; pression d'une
   cuve tenue par une pompe réversible, CPU et GPU d'accord à quelques Pa près, exemple `experiences/pression_reglee.exp` (composant
   `compresseur_regle.exp` : la pompe compense un consommateur sans écart restant).
-- Protocoles : `vidéo "nom" <dt> [affichage] [zones] [cellules spéciales]` (2026-12-04) : GIF animé, une image tous les dt de
+- Protocoles : `vidéo "nom" <dt> [affichage] [zones] [cellules spéciales]` (2026-12-04 ; MP4 par ffmpeg le 2026-12-17, GIF à
+  défaut ou par `"nom.gif"`) : GIF animé, une image tous les dt de
   temps simulé lue à 25 images/s, plusieurs vidéos à la fois, zones et contours des corps tracés, sans effet sur le calcul
   (`mp_video.rs`). Bandeau de légende sous l'image (2026-12-04) : temps simulé, grandeur affichée et barre de couleurs avec
   ses bornes et son unité, couleurs exactes (`sans légende` l'enlève).
@@ -273,9 +274,10 @@ Voir EXPERIENCES.md.
   d'un dièdre (β à 1° de θ–β–M à 3.125 mm, premier ordre), marche à Mach 3 de Woodward & Colella (pression d'arrêt à −2.6 %),
   tuyère de Laval plane (débit bloqué, Mach de sortie 2.19 extrapolé pour 2.20), jet plan sous-détendu (exemple).
 - Acoustique (2026-12-17, FORLATER.md A1 à A5), CPU : schéma θ du couple transport–pression (`réglage theta`, 1 par défaut :
-  à θ = ½ une onde stationnaire garde 1.00000 de son amplitude par période, à 0.55 elle perd 1 % à 200 pas par période contre 9 %
+  à θ = ½ une onde stationnaire garde 1.00000 de son amplitude par période, à 0.51, Crank–Nicolson décalé, elle perd 0.2 % à 200 pas par période contre 9 %
   à θ = 1) ; bord ouvert non réfléchissant (`bord … absorbant` : impédance ρ c, 1.5 % d'une impulsion revient) ; `son "colonne"`
-  (spectre, niveau en dB SPL, fichier WAV d'une sonde, `mp_sound.rs`) ; résonateur de Helmholtz plan
+  (spectre, niveau en dB SPL, fichier WAV d'une sonde, `mp_sound.rs`) et `micro (x, y)` (la pression relevée à chaque pas : le
+  son de la simulation en WAV) ; son dans l'eau à la célérité de Tait (741.48 Hz pour 741.48) ; résonateur de Helmholtz plan
   (`experiences/resonateur_helmholtz.exp` : 315.7 Hz, correction d'extrémité d'une largeur de col de chaque côté).
 - Pression reconstruite aux faces (2026-12-17, FORLATER.md S5 b), CPU et GPU, `réglage pression_aux_faces` (oui par défaut) : la
   masse volumique transportée est celle de l'état de face, ρ(p_f, T_f), p_f reconstruite comme T_f (van Leer) ; problème

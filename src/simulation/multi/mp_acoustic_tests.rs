@@ -245,18 +245,43 @@ fn acoustic_standing_wave_probe() {
 /// `periods` périodes à C = c dt/dx : (amplitude gardée par période, fréquence en Hz, écart relatif d'énergie totale, schéma θ
 /// linéarisé : amplitude et fréquence)
 fn standing_wave(theta: f64, cc: f64, periods: f64) -> (f64, f64, f64, f64, f64) {
+    standing_wave_in(false, theta, cc, periods)
+}
+
+/// `standing_wave` dans l'air, ou dans l'eau (`water` : Tait, c² = n (p + B)/ρ, 1483 m/s à 20 °C ; onde de 1 kPa, isotherme)
+fn standing_wave_in(water: bool, theta: f64, cc: f64, periods: f64) -> (f64, f64, f64, f64, f64) {
     let nx = 100;
-    let (len, p0, t0, amp) = (1.0, 101325.0, 293.15, 100.0);
+    let (len, p0, t0) = (1.0, 101325.0, 293.15);
+    let amp = if water { 1000.0 } else { 100.0 };
     let dx = len / nx as f64;
-    let c = (G_AIR * R_AIR * t0).sqrt();
+    let (mut s, air) = if water {
+        let mut r = Registry::new();
+        let w = r.add_phase(Phase::water());
+        let mut s = MultiphaseSim::new(nx, 4, dx, r, w);
+        s.gravity = [0.0, 0.0];
+        s.viscous = false;
+        s.conduction = false;
+        s.finalize_init(|_, _| 293.15);
+        (s, w)
+    } else {
+        air_tube(nx, 4, dx)
+    };
+    let ph = air;
+    let c = match s.reg.phases[ph].eos {
+        super::phases::Eos::Tait { b, n, .. } => (n * (p0 + b) / s.reg.phases[ph].rho(p0, t0)).sqrt(),
+        _ => (G_AIR * R_AIR * t0).sqrt(),
+    };
     let k = std::f64::consts::PI / len;
     let wh = 2.0 * c / dx * (0.5 * k * dx).sin();
-    let (mut s, air) = air_tube(nx, 4, dx);
     s.theta = theta;
-    set_pt(&mut s, air, |x| {
-        let p = p0 + amp * (k * x).cos();
-        (p, t0 * (p / p0).powf((G_AIR - 1.0) / G_AIR))
-    });
+    if water {
+        set_pt(&mut s, ph, |x| (p0 + amp * (k * x).cos(), t0));
+    } else {
+        set_pt(&mut s, air, |x| {
+            let p = p0 + amp * (k * x).cos();
+            (p, t0 * (p / p0).powf((G_AIR - 1.0) / G_AIR))
+        });
+    }
     let dt = cc * dx / c;
     s.dt_max = dt;
     let period = 2.0 * std::f64::consts::PI / wh;
@@ -293,7 +318,7 @@ fn standing_wave(theta: f64, cc: f64, periods: f64) -> (f64, f64, f64, f64, f64)
 /// Euler implicite, perd 9 % par période à c dt/dx = 1. Fréquence du schéma, 2 atan(a/2)/dt à θ = ½ ; énergie totale exacte.
 #[test]
 fn the_theta_scheme_keeps_a_standing_sound_wave() {
-    for (theta, cc, periods) in [(0.5, 1.0, 10.0), (0.5, 10.0, 20.0), (0.55, 10.0, 6.0), (1.0, 1.0, 4.0)] {
+    for (theta, cc, periods) in [(0.5, 1.0, 10.0), (0.5, 10.0, 20.0), (0.51, 1.0, 10.0), (0.55, 10.0, 6.0), (1.0, 1.0, 4.0)] {
         let (r, f, de, r_th, f_th) = standing_wave(theta, cc, periods);
         eprintln!("θ = {theta}, c dt/dx = {cc} : {r:.5} par période (schéma {r_th:.5}), f {f:.3} Hz ({f_th:.3}), énergie {de:+.1e}");
         assert!((r / r_th - 1.0).abs() < 5e-3, "θ = {theta}, C = {cc} : {r} par période pour {r_th}");
@@ -922,7 +947,8 @@ fn the_mach_3_step_stops_the_flow_at_the_rayleigh_pitot_pressure() {
 }
 
 /// Résonateur de Helmholtz plan (FORLATER.md A5, `experiences/resonateur_helmholtz.exp`) : cavité de 10 × 10 cm, col de 2 cm de
-/// large et de long, bords non réfléchissants, schéma θ = 0.55, mailles de 2.5 mm. La pression de la cavité oscille à
+/// large et de long, bords non réfléchissants, schéma θ = 0.51 (à θ = ½, le bruit des coins du col grandit et le calcul diverge
+/// vers 8 ms), mailles de 2.5 mm. La pression de la cavité oscille à
 /// f = (c/2π) √(W/(S L_eff)) : 315.7 Hz mesurés (`son`), soit L_eff = L + 2δ, δ = 1.00 W — la correction d'extrémité d'une
 /// fente plane est de l'ordre de sa largeur (logarithmique en 2D, ≈ 1.4 W côté rayonnement à cette fréquence) ; sans correction,
 /// 546 Hz. Le son rayonné sort : l'amplitude décroît (rayonnement et viscosité), sans bruit qui grandit.
@@ -950,5 +976,17 @@ fn a_helmholtz_resonator_rings_at_its_frequency() {
     assert!(last < 0.5 * first, "le son ne décroît pas : {first} → {last} Pa");
     assert!(r.sim.steps_done() < 700, "pas refaits ou réduits : {}", r.sim.steps_done());
     assert!(r.log.iter().any(|l| l.contains("son « p cavité")), "relevé du son absent du journal");
+}
+
+/// Son dans l'eau (FORLATER.md A5) : onde stationnaire de 1 kPa dans un tube d'eau fermé de 1 m (100 mailles), θ = 0.51,
+/// c dt/dx = 1 : sa fréquence est celle de la loi de Tait, c = √(n (p + B)/ρ) = 1483 m/s à 20 °C — 741 Hz (grille et pas
+/// compris : 741.48 Hz mesurés pour 741.48) —, et elle garde 0.998 de son amplitude par période, comme dans l'air.
+#[test]
+fn sound_travels_in_water_at_the_tait_speed() {
+    let (r, f, de, r_th, f_th) = standing_wave_in(true, 0.51, 1.0, 10.0);
+    eprintln!("eau : {r:.5} par période (schéma {r_th:.5}), f {f:.2} Hz ({f_th:.2}), énergie {de:+.1e}");
+    assert!((f / f_th - 1.0).abs() < 1e-3, "{f} Hz pour {f_th}");
+    assert!((r / r_th - 1.0).abs() < 2e-3, "{r} par période pour {r_th}");
+    assert!(de.abs() < 1e-12, "énergie {de:e}");
 }
 

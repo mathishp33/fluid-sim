@@ -196,8 +196,8 @@ Riemann est déjà dans les essais).
   énergie à 1e-15. Ajout au plan : le travail de pression −p ∇·uⁿ⁺¹ n'est plus celui de la compression que la fermeture réalise,
   ∇·ŵ, ŵ = (1 − θ) wⁿ + θ² uⁿ⁺¹ + θ (1 − θ) uⁿ ; l'écart, au premier ordre de l'onde (p₀ ∇·Δ), amortissait le son (0.28 % par
   période à θ = ½) — corrigé par la divergence du flux p̄_f Δ_f, conservative (aux faces du bord : la pression de la maille ;
-  sans elle un résonateur ouvert divergeait à 0.55). Limites : θ = ½ est neutre, et en 2D le bruit d'un résonateur ouvert y
-  grandit (0.55 conseillé) ; énergie à 1e-11 – 1e-9 dans les tubes à choc (BUGFIXES.md) ; corps en mouvement et
+  sans elle un résonateur ouvert divergeait à 0.55). Limites : θ = ½ est neutre, et en 2D le bruit à l'échelle de la maille d'un
+  résonateur y grandit — θ = 0.51, Crank–Nicolson décalé, conseillé (BUGFIXES.md) ; énergie à 1e-11 – 1e-9 dans les tubes à choc (BUGFIXES.md) ; corps en mouvement et
   prédicteur-correcteur : θ = 1 ; GPU : la scène passe au CPU. Pas variable : poids constants (non refait).
   Plan d'origine :
   - **Le schéma.**
@@ -233,13 +233,15 @@ Riemann est déjà dans les essais).
   - En incidence oblique φ, il reste (1 − cos φ)/(1 + cos φ) de réflexion : la couche éponge existe pour cela.
   - Mesure : impulsion envoyée sur le bord.
 - **A4 — Mesures. Faites le 2026-12-17** : `son "colonne"` (`mp_sound.rs`) — spectre (FFT sous fenêtre de Hann, amplitude et dB
-  SPL), niveau global, pic, WAV à 44.1 kHz ; les sondes sont les colonnes des mesures, à la période des mesures.
+  SPL), niveau global, pic, WAV à 44.1 kHz ; les sondes sont les colonnes des mesures, à la période des mesures ; `micro (x, y)`,
+  la pression relevée à chaque pas (CPU).
   - Sondes relevées à chaque pas (existent).
   - Spectre d'une sonde (FFT) dans les sorties du protocole : fréquences de résonance.
   - Niveau sonore en dB.
   - Export WAV d'une sonde, rééchantillonné à 44.1 kHz : écouter la simulation.
-- **A5 — Validations. En partie le 2026-12-17** : onde stationnaire (essai) et résonateur de Helmholtz plan (exemple et essai :
-  315.7 Hz, δ = 1.00 W). Restent : son dans l'eau et l'eau bulleuse, surface eau–air, tube de Rijke.
+- **A5 — Validations. En partie le 2026-12-17** : onde stationnaire (essai), résonateur de Helmholtz plan (exemple et essai :
+  315.8 Hz, δ = 1.00 W), son dans l'eau (célérité de Tait au chiffre près). Restent : eau bulleuse, surface eau–air, tube de
+  Rijke (muet avec une grille résolue en mailles : il faut une grille chaude sous-maille, BUGFIXES.md).
   - Onde stationnaire : la sonde actuelle devient un essai, ≥ 0.999 gardé par période avec θ = ½.
   - Résonateur de Helmholtz.
   - Vitesse du son dans l'eau (1480 m/s) et dans l'eau bulleuse (quelques dizaines de m/s).

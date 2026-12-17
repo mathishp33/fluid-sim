@@ -261,8 +261,9 @@ static TABLE: [Setting; 44] = [
         Unit::None, real(0.5, 1.0), Where::Cpu, num!(theta),
         "masses, énergie et quantité de mouvement transportées par θ uⁿ + (1 − θ) uⁿ⁻¹, la fermeture anticipant la part θ du \
          transport suivant : 1, Euler implicite (le son s'amortit, 9 % par période à c dt/dx = 1) ; ½, Crank–Nicolson (le son sans \
-         perte, mais neutre : en 2D, le bruit peut y grandir) ; 0.55 pour le son d'une scène (1 % par période à 200 pas par \
-         période) ; sans effet avec des corps en mouvement ou le prédicteur-correcteur",
+         perte, mais neutre : rien n'amortit le bruit à l'échelle de la maille, qui grandit au coin vif d'un col) ; 0.51, \
+         Crank–Nicolson décalé, pour le son d'une scène (ce bruit perd 4 % par pas, le son résolu 0.2 % par période à 200 pas \
+         par période) ; sans effet avec des corps en mouvement ou le prédicteur-correcteur",
     ),
     setting!(
         "prédicteur_correcteur", [], TRANSPORT, "Prédicteur-correcteur",

@@ -1411,6 +1411,14 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             }
             proto.images.push((period, display, ln));
         }
+        "micro" => {
+            // micro (x, y) ["nom"] : pression relevée à chaque pas en ce point ; à la fin, spectre, niveau et WAV (comme « son »)
+            p.eat_w("en");
+            let pt = p.point()?;
+            let name = if matches!(p.peek(), Some(Tok::S(_))) { p.string("le nom du micro")? } else { format!("micro {}", proto.mics.len() + 1) };
+            p.end()?;
+            proto.mics.push((name, pt, ln));
+        }
         "son" => {
             // son "colonne" : à la fin, spectre, niveau sonore et fichier WAV de la colonne des mesures qui commence par ce nom
             // (FORLATER.md A4, mp_sound.rs) — une pression relevée souvent : `mesurer toutes les 20 µs : p en (x, y)`
@@ -1419,7 +1427,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             proto.sounds.push((name, ln));
         }
         "video" => {
-            // vidéo "nom" [toutes les] <dt> [affichage] [zones [du protocole]] [cellules [spéciales]] [sans légende] : GIF animé,
+            // vidéo "nom" [toutes les] <dt> [affichage] [zones [du protocole]] [cellules [spéciales]] [sans légende] : MP4 (ffmpeg) ou GIF,
             // une image tous les dt de temps simulé à partir d'ici (plusieurs vidéos à la fois), bandeau de légende sous l'image
             const FORM: &str = "« vidéo \"nom\" <dt> [affichage] [zones] [cellules] [sans légende] »";
             let name = match p.peek() {
@@ -1427,9 +1435,12 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 _ => return p.err(format!("il faut le nom de la vidéo : {FORM}{}", p.here())),
             };
             p.i += 1;
-            let name = match name.len().checked_sub(4).filter(|&n| name.is_char_boundary(n) && name[n..].eq_ignore_ascii_case(".gif")) {
-                Some(n) => name[..n].to_string(),
-                None => name,
+            // (extension : le format, MP4 par ffmpeg ou GIF ; sans elle, MP4 si ffmpeg est là)
+            let ext = |e: &str| name.len().checked_sub(4).filter(|&n| name.is_char_boundary(n) && name[n..].eq_ignore_ascii_case(e));
+            let (name, mp4) = match (ext(".gif"), ext(".mp4")) {
+                (Some(n), _) => (name[..n].to_string(), Some(false)),
+                (_, Some(n)) => (name[..n].to_string(), Some(true)),
+                _ => (name, None),
             };
             if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
                 return p.err(format!("nom de vidéo « {name} » : un simple nom de fichier, sans dossier"));
@@ -1473,7 +1484,7 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             // (un fichier par vidéo : vérifié sur tout le protocole, `parse_lines`)
             let display = display.unwrap_or(super::mp_view::MpDisplay::Phases);
-            push(proto, Action::Video(VideoSpec { name, period, display, zones, effects, legend }), ln);
+            push(proto, Action::Video(VideoSpec { name, mp4, period, display, zones, effects, legend }), ln);
         }
         "mesurer" | "mesure" => {
             // « mesurer toutes les <durée> [: <mesures>] » ; « mesurer : <mesures> » ajoute des colonnes sans fixer la période (celles
@@ -3142,9 +3153,9 @@ fn parse_lines(lines: &[(usize, String)], source: String, includes: Includes, va
             Some(&(o, l)) => {
                 let (at, n) = (proto.includes.place(l), &v.name);
                 let msg = if o == n {
-                    format!("une seule vidéo « {o} » par protocole (fichier {o}.gif ; déjà à la {at})")
+                    format!("une seule vidéo « {o} » par protocole (fichier {o}.mp4 ou .gif ; déjà à la {at})")
                 } else {
-                    format!("vidéo « {n} » : même fichier {n}.gif que la vidéo « {o} » de la {at} (les noms de fichiers ne distinguent pas les majuscules)")
+                    format!("vidéo « {n} » : même fichier {n}.mp4 ou .gif que la vidéo « {o} » de la {at} (les noms de fichiers ne distinguent pas les majuscules)")
                 };
                 errs.push(ScriptError { line: *ln, msg });
             }

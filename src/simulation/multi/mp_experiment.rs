@@ -872,8 +872,10 @@ pub enum VentPressure {
 /// Vidéo d'un protocole : `vidéo "nom" <dt> [affichage] [zones] [cellules]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoSpec {
-    /// nom du fichier, sans dossier ni « .gif »
+    /// nom du fichier, sans dossier ni « .gif » / « .mp4 »
     pub name: String,
+    /// format demandé par l'extension du nom : Some(true) MP4, Some(false) GIF ; None : MP4 si ffmpeg est là, GIF sinon
+    pub mp4: Option<bool>,
     /// temps simulé entre deux images (s)
     pub period: f64,
     pub display: super::mp_view::MpDisplay,
@@ -1396,6 +1398,9 @@ pub struct Protocol {
     /// `son "colonne"` (FORLATER.md A4) : à la fin, spectre, niveau et fichier WAV de la colonne des mesures qui commence par ce nom
     /// (`mp_sound.rs`) : (nom, ligne)
     pub sounds: Vec<(String, usize)>,
+    /// `micro (x, y) ["nom"]` (FORLATER.md A4) : pression relevée à CHAQUE pas en ce point (la maille qui le contient), puis à la
+    /// fin spectre, niveau et WAV comme `son` : (nom, point, ligne)
+    pub mics: Vec<(String, [f64; 2], usize)>,
     pub measures: Vec<(Measure, usize)>,
     pub steps: Vec<(Step, usize)>,
     /// texte du protocole : paramètres et balayage remplacés, composants développés (copié dans le dossier des résultats, il se
@@ -2630,7 +2635,9 @@ struct VideoRec {
     frames: usize,
     instants: usize,
     /// fichier, ouvert à la première image
-    out: Option<super::mp_video::GifVideo>,
+    out: Option<super::mp_video::VideoOut>,
+    /// MP4 (par ffmpeg) plutôt que GIF
+    mp4: bool,
     /// fichier terminé (fin, arrêt ou erreur)
     closed: bool,
 }
@@ -3225,6 +3232,8 @@ pub struct Runner {
     pub base: PathBuf,
     /// dossier des résultats (None : rien n'est écrit, tout reste en mémoire)
     pub out_dir: Option<PathBuf>,
+    /// relevés des micros (`Protocol::mics`) : (t, p) après chaque pas
+    mic_samples: Vec<Vec<(f64, f64)>>,
     pub library: Option<MaterialLibrary>,
     pub scenario: Option<usize>,
     /// déroulement principal (étape, attente, boucles) ; suites des règles « quand » en bloc, en parallèle
@@ -3337,6 +3346,7 @@ impl Runner {
             state: RunState::Running,
             line: 0,
             csv: None,
+            mic_samples: vec![],
             wall: Instant::now(),
             proto,
         };
@@ -4522,7 +4532,12 @@ impl Runner {
             self.note(format!("ligne {line} : vidéo « {} » — pas de dossier de résultats, rien d'écrit", spec.name));
             return;
         };
-        let path = dir.join(format!("{}.gif", spec.name));
+        let have = super::mp_video::ffmpeg().is_some();
+        let mp4 = spec.mp4.unwrap_or(have) && have;
+        if spec.mp4 == Some(true) && !have {
+            self.note(format!("ligne {line} : vidéo « {} » : ffmpeg introuvable (winget install Gyan.FFmpeg), écrite en GIF", spec.name));
+        }
+        let path = dir.join(format!("{}.{}", spec.name, if mp4 { "mp4" } else { "gif" }));
         let extras: Vec<&str> = [(spec.zones, "zones"), (spec.effects, "cellules spéciales")].iter().filter(|e| e.0).map(|e| e.1).collect();
         self.note(format!(
             "ligne {line} : vidéo « {} » : {}{}, une image toutes les {} s ({} à {} images/s) : {}",
@@ -4535,7 +4550,7 @@ impl Runner {
             path.display()
         ));
         let zones = if spec.zones { protocol_zones(&self.proto, self.sim.dx) } else { vec![] };
-        self.videos.push(VideoRec { spec: spec.clone(), line, path, zones, next: None, last: None, frames: 0, instants: 0, out: None, closed: false });
+        self.videos.push(VideoRec { spec: spec.clone(), line, path, zones, next: None, last: None, frames: 0, instants: 0, out: None, mp4, closed: false });
     }
 
     /// Image de la vidéo k (l'état courant), qui tient `m` instants ; le fichier est créé à la première.
@@ -4556,7 +4571,7 @@ impl Runner {
         let v = &mut self.videos[k];
         let mut res = Ok(());
         if v.out.is_none() {
-            match super::mp_video::GifVideo::create(&v.path, nx * kk, ny * kk + band) {
+            match super::mp_video::VideoOut::create(&v.path, nx * kk, ny * kk + band, v.mp4) {
                 Ok(g) => v.out = Some(g),
                 Err(e) => res = Err(e),
             }
@@ -4793,6 +4808,7 @@ impl Runner {
             None => {
                 self.sim.dt_max = dt_max0.min(cap);
                 self.sim.step();
+                self.record_mics();
             }
         }
         self.sim.dt_max = dt_max0;
@@ -5056,9 +5072,34 @@ impl Runner {
         self.close_files();
     }
 
+    /// micros : la pression de leur maille après chaque pas (CPU ; sur le GPU, l'état n'est relu qu'aux mesures, et le journal le
+    /// dit à la fin)
+    fn record_mics(&mut self) {
+        if self.proto.mics.is_empty() {
+            return;
+        }
+        self.mic_samples.resize(self.proto.mics.len(), vec![]);
+        let (t, dx, nx, ny) = (self.sim.time, self.sim.dx, self.sim.nx, self.sim.ny);
+        for (k, (_, pt, _)) in self.proto.mics.iter().enumerate() {
+            let (i, j) = (((pt[0] / dx) as usize).min(nx - 1), ((pt[1] / dx) as usize).min(ny - 1));
+            let p = self.sim.p[self.sim.idx(i, j)];
+            self.mic_samples[k].push((t, p));
+        }
+    }
+
     /// `son "colonne"` : spectre (`spectre-<nom>.csv` : fréquence, amplitude, niveau), son (`son-<nom>.wav`) et, au journal, niveau
     /// global et pic de la colonne des mesures qui commence par ce nom (`mp_sound.rs`)
     fn analyse_sounds(&mut self) {
+        for k in 0..self.proto.mics.len() {
+            let (name, pt, line) = self.proto.mics[k].clone();
+            let samples = self.mic_samples.get(k).cloned().unwrap_or_default();
+            if self.gpu.is_some() {
+                self.note(format!("ligne {line} : micro « {name} » : relevé à chaque pas sur le CPU seulement (calcul GPU : utiliser « son »)"));
+                continue;
+            }
+            let what = format!("micro « {name} » en {}", fmt_point(pt));
+            self.write_sound(&name, &what, line, &samples);
+        }
         for k in 0..self.proto.sounds.len() {
             let (name, line) = self.proto.sounds[k].clone();
             let Some(col) = self.columns.iter().position(|c| c.starts_with(name.as_str())) else {
@@ -5066,40 +5107,45 @@ impl Runner {
                 continue;
             };
             let samples: Vec<(f64, f64)> = self.rows.iter().map(|r| (r[0], r[col])).filter(|(_, v)| v.is_finite()).collect();
-            let Some(a) = super::mp_sound::analyse(&samples) else {
-                self.note(format!("ligne {line} : son « {name} » : trop peu de relevés ({})", samples.len()));
-                continue;
-            };
-            let slug: String = name
-                .chars()
-                .map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { '_' })
-                .collect::<String>()
-                .trim_matches('_')
-                .to_string();
-            let mut files = String::new();
-            if let Some(dir) = &self.out_dir {
-                let mut csv = format!("f (Hz){CSV_SEP}amplitude{CSV_SEP}niveau (dB)\n");
-                for (f, amp) in &a.spectrum {
-                    csv += &format!("{}{CSV_SEP}{}{CSV_SEP}{}\n", fmt_num(*f), fmt_num(*amp), fmt_num(super::mp_sound::db_spl(amp / 2f64.sqrt())));
-                }
-                let (fs, fw) = (format!("spectre-{slug}.csv"), format!("son-{slug}.wav"));
-                match std::fs::write(dir.join(&fs), csv).and_then(|_| std::fs::write(dir.join(&fw), super::mp_sound::wav_bytes(a.h, &a.signal))) {
-                    Ok(()) => files = format!(" ; {fs}, {fw}"),
-                    Err(e) => files = format!(" ; fichiers non écrits : {e}"),
-                }
-            }
-            let pk = a.peak.map_or(String::new(), |(f, amp)| format!(", pic à {f:.1} Hz ({amp:.4e} d'amplitude)"));
-            let msg = format!(
-                "ligne {line} : son « {} » : {} relevés toutes les {:.4e} s (jusqu'à {:.0} Hz), niveau {:.1} dB SPL ({:.4e} efficaces){pk}{files}",
-                self.columns[col],
-                a.signal.len(),
-                a.h,
-                0.5 / a.h,
-                a.level_db,
-                a.p_rms
-            );
-            self.note(msg);
+            let what = format!("son « {} »", self.columns[col]);
+            self.write_sound(&name, &what, line, &samples);
         }
+    }
+
+    /// spectre, WAV et note au journal d'un signal (t, p) : `spectre-<nom>.csv`, `son-<nom>.wav` (`mp_sound.rs`)
+    fn write_sound(&mut self, name: &str, what: &str, line: usize, samples: &[(f64, f64)]) {
+        let Some(a) = super::mp_sound::analyse(samples) else {
+            self.note(format!("ligne {line} : {what} : trop peu de relevés ({})", samples.len()));
+            return;
+        };
+        let slug: String = name
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { '_' })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let mut files = String::new();
+        if let Some(dir) = &self.out_dir {
+            let mut csv = format!("f (Hz){CSV_SEP}amplitude{CSV_SEP}niveau (dB)\n");
+            for (f, amp) in &a.spectrum {
+                csv += &format!("{}{CSV_SEP}{}{CSV_SEP}{}\n", fmt_num(*f), fmt_num(*amp), fmt_num(super::mp_sound::db_spl(amp / 2f64.sqrt())));
+            }
+            let (fs, fw) = (format!("spectre-{slug}.csv"), format!("son-{slug}.wav"));
+            match std::fs::write(dir.join(&fs), csv).and_then(|_| std::fs::write(dir.join(&fw), super::mp_sound::wav_bytes(a.h, &a.signal))) {
+                Ok(()) => files = format!(" ; {fs}, {fw}"),
+                Err(e) => files = format!(" ; fichiers non écrits : {e}"),
+            }
+        }
+        let pk = a.peak.map_or(String::new(), |(f, amp)| format!(", pic à {f:.1} Hz ({amp:.4e} d'amplitude)"));
+        let msg = format!(
+            "ligne {line} : {what} : {} relevés toutes les {:.4e} s (jusqu'à {:.0} Hz), niveau {:.1} dB SPL ({:.4e} efficaces){pk}{files}",
+            a.signal.len(),
+            a.h,
+            0.5 / a.h,
+            a.level_db,
+            a.p_rms
+        );
+        self.note(msg);
     }
 
     fn close_files(&mut self) {

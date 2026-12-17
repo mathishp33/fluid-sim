@@ -1,5 +1,5 @@
-//! Vidéos (GIF animés) d'un champ : une image tous les dt de temps simulé, lue à 25 images/s (`vidéo "nom" <dt> …` des protocoles,
-//! EXPERIENCES.md). Chaque image a sa palette de 256 couleurs : celles du champ (toutes, s'il en a assez peu ; sinon une coupe
+//! Vidéos d'un champ (MP4 par ffmpeg, `Mp4Video`, ou GIF animés) : une image tous les dt de temps simulé, lue à 25 images/s
+//! (`vidéo "nom" <dt> …` des protocoles, EXPERIENCES.md). Pour le GIF : Chaque image a sa palette de 256 couleurs : celles du champ (toutes, s'il en a assez peu ; sinon une coupe
 //! médiane, `quantize`), puis celles des tracés (contours des zones et des corps), gardées exactes. L'image est agrandie d'un
 //! facteur entier comme les images PNG (`image_scale`) ; une image qui tient plusieurs instants (pas plus long que dt) dure
 //! d'autant plus ; la dernière reste une seconde de plus avant que la vidéo ne reprenne. Le GIF se lit partout (navigateur,
@@ -126,6 +126,146 @@ impl GifVideo {
 impl Drop for GifVideo {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+/// ffmpeg pour les vidéos MP4 : la variable d'environnement `FLUIDSIM_FFMPEG`, puis le PATH, puis l'installation de winget
+/// (`winget install Gyan.FFmpeg` : `%LOCALAPPDATA%\Microsoft\WinGet\Links` ou `…\Packages\Gyan.FFmpeg*\*\bin`). Cherché une fois.
+pub fn ffmpeg() -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let works = |p: &Path| {
+                std::process::Command::new(p)
+                    .arg("-version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            if let Some(p) = std::env::var_os("FLUIDSIM_FFMPEG").map(PathBuf::from) {
+                return works(&p).then_some(p);
+            }
+            if works(Path::new("ffmpeg")) {
+                return Some(PathBuf::from("ffmpeg"));
+            }
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Microsoft").join("WinGet");
+            let link = local.join("Links").join("ffmpeg.exe");
+            if works(&link) {
+                return Some(link);
+            }
+            for e in std::fs::read_dir(local.join("Packages")).ok()?.flatten() {
+                if !e.file_name().to_string_lossy().to_lowercase().contains("ffmpeg") {
+                    continue;
+                }
+                for sub in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                    let p = sub.path().join("bin").join("ffmpeg.exe");
+                    if works(&p) {
+                        return Some(p);
+                    }
+                }
+            }
+            None
+        })
+        .clone()
+}
+
+/// Vidéo MP4 (H.264, yuv420p, 25 images/s) écrite par ffmpeg, qui reçoit les images en RGB brut sur son entrée : les mêmes
+/// images que le GIF (`compose` : champ, tracés, bandeau), chacune répétée autant d'images que les instants qu'elle tient
+/// (`delay` / `FRAME_CS`). Dimensions complétées à un nombre pair (yuv420p). Se lit partout (lecteurs, navigateurs, diaporamas).
+pub struct Mp4Video {
+    child: Option<std::process::Child>,
+    pub width: usize,
+    pub height: usize,
+    /// images reçues
+    pub frames: usize,
+}
+
+impl Mp4Video {
+    pub fn create(path: &Path, width: usize, height: usize) -> Result<Self, String> {
+        let exe = ffmpeg().ok_or("ffmpeg introuvable (winget install Gyan.FFmpeg, ou la variable FLUIDSIM_FFMPEG)")?;
+        if width == 0 || height == 0 {
+            return Err(format!("image de {width} × {height} pixels"));
+        }
+        let child = std::process::Command::new(exe)
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{width}x{height}"), "-r"])
+            .arg(format!("{FPS}"))
+            .args(["-i", "-", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"])
+            .args(["-movflags", "+faststart"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("ffmpeg : {e}"))?;
+        Ok(Mp4Video { child: Some(child), width, height, frames: 0 })
+    }
+
+    /// Ajoute une image (mêmes arguments que `GifVideo::push`), qui dure `delay` centièmes de seconde.
+    pub fn push(&mut self, rgba: &[u8], nx: usize, ny: usize, k: usize, overlay: &Overlay, delay: u16) -> Result<(), String> {
+        let band = overlay.legend.as_ref().map_or(0, |l| legend_height(nx * k, l.bar.is_some()));
+        if (nx * k, ny * k + band) != (self.width, self.height) || rgba.len() < nx * ny * 4 {
+            return Err(format!("image de {} × {} pixels dans une vidéo de {} × {}", nx * k, ny * k + band, self.width, self.height));
+        }
+        let f = compose(rgba, nx, ny, k, overlay);
+        let pal = f.palette.as_deref().unwrap_or(&[]);
+        let mut rgb = Vec::with_capacity(self.width * self.height * 3);
+        for &i in f.buffer.iter() {
+            let i = i as usize * 3;
+            rgb.extend_from_slice(pal.get(i..i + 3).unwrap_or(&[0, 0, 0]));
+        }
+        let stdin = self.child.as_mut().and_then(|c| c.stdin.as_mut()).ok_or("vidéo déjà terminée")?;
+        for _ in 0..(delay / FRAME_CS).max(1) {
+            stdin.write_all(&rgb).map_err(|e| format!("ffmpeg : {e}"))?;
+        }
+        self.frames += 1;
+        Ok(())
+    }
+
+    /// Termine le fichier (ffmpeg finit d'encoder). Rien à faire la seconde fois.
+    pub fn finish(&mut self) -> Result<(), String> {
+        let Some(mut child) = self.child.take() else { return Ok(()) };
+        drop(child.stdin.take());
+        let out = child.wait_with_output().map_err(|e| format!("ffmpeg : {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!("ffmpeg : {}", String::from_utf8_lossy(&out.stderr).trim()))
+        }
+    }
+}
+
+impl Drop for Mp4Video {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+/// Vidéo en cours d'écriture : GIF animé ou MP4.
+pub enum VideoOut {
+    Gif(GifVideo),
+    Mp4(Mp4Video),
+}
+
+impl VideoOut {
+    /// MP4 si `mp4`, GIF sinon
+    pub fn create(path: &Path, width: usize, height: usize, mp4: bool) -> Result<Self, String> {
+        Ok(if mp4 { VideoOut::Mp4(Mp4Video::create(path, width, height)?) } else { VideoOut::Gif(GifVideo::create(path, width, height)?) })
+    }
+
+    pub fn push(&mut self, rgba: &[u8], nx: usize, ny: usize, k: usize, overlay: &Overlay, delay: u16) -> Result<(), String> {
+        match self {
+            VideoOut::Gif(g) => g.push(rgba, nx, ny, k, overlay, delay),
+            VideoOut::Mp4(m) => m.push(rgba, nx, ny, k, overlay, delay),
+        }
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        match self {
+            VideoOut::Gif(g) => g.finish(),
+            VideoOut::Mp4(m) => m.finish(),
+        }
     }
 }
 
