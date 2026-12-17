@@ -284,6 +284,24 @@ impl MultiphaseSim {
     /// + A (1 − A) V_corps, le fluide de la face partiellement couverte prend la vitesse du mélange (non-glissement étalé sur une
     /// maille ; les faces au moins à moitié ouvertes gardent leur glissement, ajouté au débit prédit : `cut_face_slip`). Sans corps :
     /// facteur 1.
+    /// Bord ouvert non réfléchissant (`nonreflecting`, FORLATER.md A3) du côté `side`, maille de bord `c` : 1 + β, β = 2 c dt/dx,
+    /// c la vitesse du son de la maille (compressibilité de la dernière projection) ; 1 ailleurs. La face du bord est à une
+    /// demi-maille du centre : ρ (u − u*)/dt = −(p_b − p_c)/(dx/2) avec p_b = p_dehors + ρ c u_sortant donne
+    /// u = [u* − (2 dt/(ρ dx)) (p_dehors − p_c)] / (1 + β) (au bord gauche ou bas, au signe près) — la vitesse du bord ouvert
+    /// ordinaire divisée par 1 + β, et son couplage dans la matrice de même (condition de Robin sur δp). β → 0 : pression imposée ;
+    /// β → ∞ : u_sortant = (p_c − p_dehors)/(ρ c), l'impédance d'une onde plane
+    pub(crate) fn open_impedance(&self, side: usize, c: usize, dt: f64) -> f64 {
+        if !self.nonreflecting[side] || !matches!(self.bc[side], Bc::Open { .. }) {
+            return 1.0;
+        }
+        let k = self.sound_kappa_at(c);
+        let rho = self.rho_mix[c];
+        if !(k > 1e-29) || !(rho > 0.0) {
+            return 1.0;
+        }
+        1.0 + 2.0 * (self.fluid_room(c) / (rho * k)).sqrt() * dt / self.dx
+    }
+
     fn face_velocities(&self, us: &[f64], vs: &[f64], p: &[f64], dt: f64) -> (Vec<f64>, Vec<f64>) {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
         let bodies = self.has_bodies();
@@ -333,7 +351,7 @@ impl MultiphaseSim {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[0], drho_open[0], 0.0, (j as f64 + 0.5) * dx), rho_open[0], self.u[f]);
                             let pb = outflow(pb, self.rho_mix[b], -us[f], -0.5 * (us[f] + us[f + 1]));
-                            bf(ou(i, j), us[f] - dt / self.rho_mix[b] * (p[b] - pb) / (0.5 * dx), self.u_body_vel(f))
+                            bf(ou(i, j), (us[f] - dt / self.rho_mix[b] * (p[b] - pb) / (0.5 * dx)) / self.open_impedance(0, b, dt), self.u_body_vel(f))
                         }
                         _ => 0.0,
                     },
@@ -341,7 +359,7 @@ impl MultiphaseSim {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[1], drho_open[1], lx, (j as f64 + 0.5) * dx), rho_open[1], -self.u[f]);
                             let pb = outflow(pb, self.rho_mix[a], us[f], 0.5 * (us[f] + us[f - 1]));
-                            bf(ou(i, j), us[f] - dt / self.rho_mix[a] * (pb - p[a]) / (0.5 * dx), self.u_body_vel(f))
+                            bf(ou(i, j), (us[f] - dt / self.rho_mix[a] * (pb - p[a]) / (0.5 * dx)) / self.open_impedance(1, a, dt), self.u_body_vel(f))
                         }
                         _ => 0.0,
                     },
@@ -368,7 +386,7 @@ impl MultiphaseSim {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[2], drho_open[2], (i as f64 + 0.5) * dx, 0.0), rho_open[2], self.v[f]);
                             let pb = outflow(pb, self.rho_mix[b], -vs[f], -0.5 * (vs[f] + vs[f + nx]));
-                            bf(ov(i, j), vs[f] - dt / self.rho_mix[b] * (p[b] - pb) / (0.5 * dx), self.v_body_vel(f))
+                            bf(ov(i, j), (vs[f] - dt / self.rho_mix[b] * (p[b] - pb) / (0.5 * dx)) / self.open_impedance(2, b, dt), self.v_body_vel(f))
                         }
                         _ => 0.0,
                     },
@@ -376,7 +394,7 @@ impl MultiphaseSim {
                         (Bc::Open { p: po }, false) => {
                             let pb = inflow(self.open_face_pressure(po, rho_open[3], drho_open[3], (i as f64 + 0.5) * dx, ly), rho_open[3], -self.v[f]);
                             let pb = outflow(pb, self.rho_mix[a], vs[f], 0.5 * (vs[f] + vs[f - nx]));
-                            bf(ov(i, j), vs[f] - dt / self.rho_mix[a] * (pb - p[a]) / (0.5 * dx), self.v_body_vel(f))
+                            bf(ov(i, j), (vs[f] - dt / self.rho_mix[a] * (pb - p[a]) / (0.5 * dx)) / self.open_impedance(3, a, dt), self.v_body_vel(f))
                         }
                         _ => 0.0,
                     },
@@ -418,8 +436,11 @@ impl MultiphaseSim {
 
     /// matrice de la correction de pression ; `darcy` : conductances de percolation (C/dx² ajouté au couplage des faces des milieux
     /// poreux, y compris des faces fermées au mélange — grilles)
-    fn build_stencil(&self, kappa: &[f64], dt: f64, darcy: Option<&super::mp_percolation::DarcyFaces>) -> Stencil {
+    fn build_stencil(&self, kappa: &[f64], dt: f64, darcy: Option<&super::mp_percolation::DarcyFaces>, w2: f64) -> Stencil {
         let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        // couplage des faces du fluide, (θ² dt)/(ρ dx²) : le schéma θ n'anticipe que la part θ du transport suivant, fait à θ de la
+        // vitesse projetée (`solve_pressure`) ; les conductances de Darcy restent entières
+        let dt_w = dt * w2;
         let n = nx * ny;
         let mut s = Stencil { diag: vec![1.0; n], ae: vec![0.0; n], an: vec![0.0; n] };
         let dcu = |f: usize| darcy.map_or(0.0, |d| d.cu[f] / (dx * dx));
@@ -442,7 +463,7 @@ impl MultiphaseSim {
                     let k = self.link(c, c + 1, self.face_u_fixed(self.uidx(i + 1, j)));
                     let td = dcu(self.uidx(i + 1, j));
                     if k > 0 {
-                        let t = ou(i + 1, j) * (dt / (self.face_rho_x(i + 1, j) * dx * dx)) + td;
+                        let t = ou(i + 1, j) * (dt_w / (self.face_rho_x(i + 1, j) * dx * dx)) + td;
                         if k == 1 {
                             unsafe { *aep.at(c) = t }
                         }
@@ -452,23 +473,23 @@ impl MultiphaseSim {
                         d += td;
                     }
                 } else if let Bc::Open { .. } = self.bc[1] {
-                    d += ou(nx, j) * (2.0 * dt / (self.rho_mix[c] * dx * dx));
+                    d += ou(nx, j) * (2.0 * dt_w / (self.rho_mix[c] * dx * dx)) / self.open_impedance(1, c, dt);
                 }
                 // ouest
                 if i > 0 {
                     if self.link(c - 1, c, self.face_u_fixed(self.uidx(i, j))) > 0 {
-                        d += ou(i, j) * (dt / (self.face_rho_x(i, j) * dx * dx));
+                        d += ou(i, j) * (dt_w / (self.face_rho_x(i, j) * dx * dx));
                     }
                     d += dcu(self.uidx(i, j));
                 } else if let Bc::Open { .. } = self.bc[0] {
-                    d += ou(0, j) * (2.0 * dt / (self.rho_mix[c] * dx * dx));
+                    d += ou(0, j) * (2.0 * dt_w / (self.rho_mix[c] * dx * dx)) / self.open_impedance(0, c, dt);
                 }
                 // nord
                 if j + 1 < ny {
                     let k = self.link(c, c + nx, self.face_v_fixed(self.vidx(i, j + 1)));
                     let td = dcv(self.vidx(i, j + 1));
                     if k > 0 {
-                        let t = ov(i, j + 1) * (dt / (self.face_rho_y(i, j + 1) * dx * dx)) + td;
+                        let t = ov(i, j + 1) * (dt_w / (self.face_rho_y(i, j + 1) * dx * dx)) + td;
                         if k == 1 {
                             unsafe { *anp.at(c) = t }
                         }
@@ -478,16 +499,16 @@ impl MultiphaseSim {
                         d += td;
                     }
                 } else if let Bc::Open { .. } = self.bc[3] {
-                    d += ov(i, ny) * (2.0 * dt / (self.rho_mix[c] * dx * dx));
+                    d += ov(i, ny) * (2.0 * dt_w / (self.rho_mix[c] * dx * dx)) / self.open_impedance(3, c, dt);
                 }
                 // sud
                 if j > 0 {
                     if self.link(c - nx, c, self.face_v_fixed(self.vidx(i, j))) > 0 {
-                        d += ov(i, j) * (dt / (self.face_rho_y(i, j) * dx * dx));
+                        d += ov(i, j) * (dt_w / (self.face_rho_y(i, j) * dx * dx));
                     }
                     d += dcv(self.vidx(i, j));
                 } else if let Bc::Open { .. } = self.bc[2] {
-                    d += ov(i, 0) * (2.0 * dt / (self.rho_mix[c] * dx * dx));
+                    d += ov(i, 0) * (2.0 * dt_w / (self.rho_mix[c] * dx * dx)) / self.open_impedance(2, c, dt);
                 }
                 unsafe { *dgp.at(c) = d }
             }
@@ -855,8 +876,13 @@ impl MultiphaseSim {
 
     /// Projette (u*, v*) : met à jour self.p et self.u/self.v (u^{n+1}). `un`, `vn` = vitesses du début de pas (celles qui ont
     /// servi à advecter les masses). Retourne le nombre total d'itérations PCG.
-    pub(crate) fn solve_pressure(&mut self, dt: f64, us: &[f64], vs: &[f64], un: &[f64], vn: &[f64], err0: &[f64]) -> usize {
+    /// `cu`, `cv` : vitesses du début du pas, uⁿ (schéma θ : le transport du pas suivant sera θ uⁿ⁺¹ + (1 − θ) uⁿ).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn solve_pressure(
+        &mut self, dt: f64, us: &[f64], vs: &[f64], un: &[f64], vn: &[f64], cu: &[f64], cv: &[f64], err0: &[f64],
+    ) -> usize {
         let relax = (self.closure_relax * self.closure_relax_scale).clamp(0.0, 1.0);
+        let theta = self.theta_eff();
         let small = CLOSURE_SMALL * self.closure_relax_scale;
         let gas_ids: Vec<usize> = (0..self.reg.phases.len()).filter(|&k| self.reg.phases[k].is_gas()).collect();
         let (nx, ny) = (self.nx, self.ny);
@@ -1023,7 +1049,7 @@ impl MultiphaseSim {
                     }
                 });
             }
-            let st = self.build_stencil(&kappa, dt, darcy.as_ref());
+            let st = self.build_stencil(&kappa, dt, darcy.as_ref(), theta * theta);
             // (vitesses de face A (w* − dt ∇p/ρ) : la part A (1 − A) V de `face_velocities` y compense celle que `mixture_to_flux` a
             // ôtée de us, à la même vitesse des corps)
             let (ut, vt) = self.face_velocities(us, vs, &total(&pk, &sig), dt);
@@ -1037,11 +1063,20 @@ impl MultiphaseSim {
                         continue;
                     }
                     let mut d_new = self.divergence_of(&ut, &vt, i, j);
+                    // schéma θ (FORLATER.md A1) : la fermeture anticipe la part θ du transport suivant, θ uⁿ⁺¹ + (1 − θ) uⁿ, et ce pas
+                    // réalise ce que la précédente n'avait pas anticipé — la part θ de son transport l'était (d_old). θ = 1 : tout
+                    // le transport suivant, Euler implicite
+                    if theta < 1.0 {
+                        d_new = theta * theta * d_new + theta * (1.0 - theta) * self.divergence_of(cu, cv, i, j);
+                    }
                     // (place que les corps rendront au fluide, bornée par celle de la maille, `body_room_rate`)
                     if extra.is_some() || overlap.is_some() {
                         d_new += self.body_room_rate(c, dt, extra.as_ref(), overlap.as_deref());
                     }
                     let mut d_old = self.divergence_of(un, vn, i, j);
+                    if theta < 1.0 {
+                        d_old *= theta;
+                    }
                     if let Some((qu, qv)) = &qt {
                         d_new += self.divergence_of(qu, qv, i, j);
                     }

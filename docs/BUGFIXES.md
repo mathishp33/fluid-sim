@@ -92,9 +92,15 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   frottement implicite du GPU reste préconditionné en Jacobi (multigrille sur le CPU).
 
 ### Numérique
-- **Son amorti** : pour une onde sonore, le schéma est exactement un Euler implicite (mesuré à 4 chiffres,
-  `acoustic_standing_wave_probe`) : 9 % d'amplitude perdue par période à c dt/dx = 1 sur 200 mailles par longueur d'onde, 61 % à
-  c dt/dx = 10. Le son perdu devient de la chaleur (énergie totale à 1e-15). Schéma sans perte proposé : FORLATER.md A1.
+- **Son amorti** : par défaut (θ = 1), pour une onde sonore, le schéma est exactement un Euler implicite (mesuré à 4 chiffres) :
+  9 % d'amplitude perdue par période à c dt/dx = 1 sur 200 mailles par longueur d'onde, 61 % à c dt/dx = 10. Le son perdu devient
+  de la chaleur (énergie totale à 1e-15). `réglage theta` (FORLATER.md A1) : sans perte à θ = ½, 1 % par période à 0.55.
+- **Schéma θ = ½ neutre en 2D** (2026-12-17) : sans amortissement, le bruit à l'échelle de la maille d'un résonateur de Helmholtz
+  ouvert grandit (500 Pa → 9.6 kPa en 8 ms, puis divergence) ; à θ = 0.55, il décroît. Une onde plane dans un tube fermé reste
+  exacte à θ = ½. Cause probable : le couplage non linéaire (transport, pas variable), hors de l'analyse linéaire du son.
+- **Schéma θ < 1 : énergie totale à 1e-11 – 1e-9 dans les tubes à choc** (2026-12-17 ; 1e-13 à θ = 1, 1e-15 pour une onde
+  sonore à θ < 1). Le flux p̄ Δ du travail de pression est conservatif au bit près ; sans lui, l'écart existe déjà (1.2e-11 à
+  θ = 0.6). Cause non trouvée. Les chocs se calculent à θ = 1.
 - **Compression d'une maille en un pas bornée à γ/(γ − 1)** (2026-12-17, FORLATER.md S2) : le travail de pression du pas,
   −p^(n+1) ΔV, chauffe un gaz comprimé linéairement en p ; son volume ne descend pas sous (R/c_p) V₀, V₀ le volume, à la
   pression de la maille, de ce que le transport y a mis. À une discontinuité forte du départ (membrane d'un tube à choc à 60 bar

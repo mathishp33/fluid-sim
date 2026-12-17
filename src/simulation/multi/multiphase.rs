@@ -245,6 +245,15 @@ pub struct MultiphaseSim {
     /// énergie cinétique perdue ou créée par le schéma (transport, projection, remise à zéro des mailles épinglées) rendue à
     /// l'énergie interne (`mp_kinetic.rs`) ; false : comportement d'avant le 2026-12-11 (comparaisons)
     pub kinetic_heat: bool,
+    /// Schéma θ du couple transport–pression (FORLATER.md A1), θ ∈ [½ ; 1] : les masses, l'énergie et la quantité de mouvement sont
+    /// transportées par θ uⁿ + (1 − θ) uⁿ⁻¹, et la fermeture n'anticipe que la part θ du transport suivant. Pour une onde sonore, le
+    /// facteur d'amplification par pas vaut 1/√(1 + a²) à θ = 1 (Euler implicite, a = c dt k : 9 % d'amplitude perdue par période à
+    /// c dt/dx = 1), 1 à θ = ½ (Crank–Nicolson, sans perte), (1 − θ)/θ pour a → ∞ entre les deux. 1 par défaut. Sans effet avec des
+    /// corps en mouvement ou le prédicteur-correcteur (`theta_eff`)
+    pub theta: f64,
+    /// vitesses de fin du pas précédent, uⁿ⁻¹ (schéma θ < 1 seulement) ; vides : inconnues (premier pas), le transport prend uⁿ
+    pub(crate) u_prev: Vec<f64>,
+    pub(crate) v_prev: Vec<f64>,
     /// Prédicteur-correcteur : le pas est d'abord calculé normalement (prédiction de u^{n+1}), puis refait depuis l'état n en
     /// advectant masses et énergie avec (u^n + u^{n+1})/2 (CPU et GPU, mêmes formules ; coût ~2 pas). Option, désactivée par défaut :
     /// la « boucle thermoacoustique » des flammes qu'il supprimait venait en fait de la correction de fermeture, qui recorrigeait
@@ -297,6 +306,10 @@ pub struct MultiphaseSim {
     pub smooth_solids: Vec<super::mp_ib::SmoothSolid>,
     /// entrée de bord par côté (gauche, droite, bas, haut) ; n'agit que si le bord est fermé (`Bc::Wall`)
     pub inlet: [Option<MpInlet>; 4],
+    /// bord ouvert NON RÉFLÉCHISSANT par côté (FORLATER.md A3) : la pression de la face du bord est celle du dehors plus l'impédance
+    /// du fluide, p_b = p_dehors + ρ c u_sortant (Engquist & Majda 1977, premier ordre) ; une onde sonore qui l'atteint de face sort
+    /// sans revenir (le bord ouvert ordinaire, à pression imposée, la renvoie inversée). Sans effet sur un bord fermé
+    pub nonreflecting: [bool; 4],
     /// paroi ADHÉRENTE par côté (gauche, droite, bas, haut) : vitesse tangentielle de la paroi (m/s ; vx en bas et en haut, vy à
     /// gauche et à droite ; 0 : immobile), à laquelle le fluide qui la touche est entraîné (non-glissement, viscosité) ; None :
     /// glissement libre. N'agit que sur un bord fermé sans entrée (voir `wall_slide`)
@@ -562,6 +575,9 @@ impl MultiphaseSim {
             conservative_momentum: true,
             face_pressure: true,
             kinetic_heat: true,
+            theta: 1.0,
+            u_prev: vec![],
+            v_prev: vec![],
             predictor_corrector: false,
             flame_thermo_substeps: 4,
             cfl_flame: 0.1,
@@ -580,6 +596,7 @@ impl MultiphaseSim {
             solid_surface: vec![None; n],
             smooth_solids: vec![],
             inlet: [None; 4],
+            nonreflecting: [false; 4],
             no_slip: [None; 4],
             energy_input: 0.0,
             pin: vec![None; n],

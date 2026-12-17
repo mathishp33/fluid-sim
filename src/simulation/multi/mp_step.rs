@@ -72,6 +72,7 @@ impl StepProfile {
 
 pub(crate) struct Snapshot {
     mass: Vec<Vec<f64>>, alpha: Vec<Vec<f64>>, e: Vec<f64>, temp: Vec<f64>, p: Vec<f64>, u: Vec<f64>, v: Vec<f64>,
+    u_prev: Vec<f64>, v_prev: Vec<f64>,
     q_u: Vec<f64>, q_v: Vec<f64>, sigma: Vec<f64>, skel: Vec<bool>,
     eg: Vec<Vec<f64>>, tg: Vec<Vec<f64>>,
     rho_mix: Vec<f64>, mu_cell: Vec<f64>, k_cell: Vec<f64>, boundary_flux: Vec<f64>, transferred: Vec<f64>, frozen: Vec<f64>, fusion_front: Vec<Vec<f64>>,
@@ -298,7 +299,7 @@ impl MultiphaseSim {
         Snapshot {
             mass: self.mass.clone(), alpha: self.alpha.clone(), e: self.e.clone(), temp: self.temp.clone(), p: self.p.clone(),
             eg: self.eg.clone(), tg: self.tg.clone(),
-            u: self.u.clone(), v: self.v.clone(), rho_mix: self.rho_mix.clone(), mu_cell: self.mu_cell.clone(), k_cell: self.k_cell.clone(),
+            u: self.u.clone(), v: self.v.clone(), u_prev: self.u_prev.clone(), v_prev: self.v_prev.clone(), rho_mix: self.rho_mix.clone(), mu_cell: self.mu_cell.clone(), k_cell: self.k_cell.clone(),
             q_u: self.q_u.clone(), q_v: self.q_v.clone(), sigma: self.sigma.clone(), skel: self.skel.clone(),
             boundary_flux: self.boundary_flux.clone(), transferred: self.transferred.clone(), frozen: self.frozen.clone(), fusion_front: self.fusion_front.clone(),
             energy_input: self.energy_input, tp_mix: self.tp_mix.clone(),
@@ -323,14 +324,14 @@ impl MultiphaseSim {
     /// P6). La déstructuration complète fait refuser la compilation si un champ de `Snapshot` n'y est pas copié.
     fn capture(&self, s: &mut Snapshot) {
         let Snapshot {
-            mass, alpha, e, temp, p, u, v, q_u, q_v, sigma, skel, eg, tg, rho_mix, mu_cell, k_cell, boundary_flux, transferred, frozen,
+            mass, alpha, e, temp, p, u, v, u_prev, v_prev, q_u, q_v, sigma, skel, eg, tg, rho_mix, mu_cell, k_cell, boundary_flux, transferred, frozen,
             fusion_front, energy_input, tp_mix, flame_factor, heat_release, chem_heat, radiated, reacted, dt_chem, mfx, mfy, m_tot_old,
             flux_acc, time, last_dt, last_pressure_iters, step_count, dt_phase, pressure_clamped, last_newton_iters, last_friction_iters,
             friction_heat, viscous_heat, pc_dvol, bodies, contact_springs, mechanisms, joints, body_force, body_force_visc,
             body_contact, body_applied, body_links, diag, dissolved,
         } = s;
         mass.clone_from(&self.mass); alpha.clone_from(&self.alpha); e.clone_from(&self.e); temp.clone_from(&self.temp); p.clone_from(&self.p);
-        u.clone_from(&self.u); v.clone_from(&self.v); q_u.clone_from(&self.q_u); q_v.clone_from(&self.q_v); sigma.clone_from(&self.sigma);
+        u.clone_from(&self.u); v.clone_from(&self.v); u_prev.clone_from(&self.u_prev); v_prev.clone_from(&self.v_prev); q_u.clone_from(&self.q_u); q_v.clone_from(&self.q_v); sigma.clone_from(&self.sigma);
         skel.clone_from(&self.skel); eg.clone_from(&self.eg); tg.clone_from(&self.tg);
         rho_mix.clone_from(&self.rho_mix); mu_cell.clone_from(&self.mu_cell); k_cell.clone_from(&self.k_cell);
         boundary_flux.clone_from(&self.boundary_flux); transferred.clone_from(&self.transferred); frozen.clone_from(&self.frozen);
@@ -356,6 +357,7 @@ impl MultiphaseSim {
         self.mass.clone_from(&s.mass); self.alpha.clone_from(&s.alpha); self.e.clone_from(&s.e); self.temp.clone_from(&s.temp);
         self.eg.clone_from(&s.eg); self.tg.clone_from(&s.tg);
         self.p.clone_from(&s.p); self.u.clone_from(&s.u); self.v.clone_from(&s.v); self.rho_mix.clone_from(&s.rho_mix);
+        self.u_prev.clone_from(&s.u_prev); self.v_prev.clone_from(&s.v_prev);
         self.q_u.clone_from(&s.q_u); self.q_v.clone_from(&s.q_v); self.sigma.clone_from(&s.sigma); self.skel.clone_from(&s.skel);
         self.mu_cell.clone_from(&s.mu_cell); self.k_cell.clone_from(&s.k_cell);
         self.boundary_flux.clone_from(&s.boundary_flux); self.transferred.clone_from(&s.transferred); self.frozen.clone_from(&s.frozen); self.fusion_front.clone_from(&s.fusion_front);
@@ -529,6 +531,16 @@ impl MultiphaseSim {
         self.probe("début");
         lap(&mut prof, P_OTHER);
         let (un, vn) = (self.u.clone(), self.v.clone());
+        // schéma θ (FORLATER.md A1) : masses, énergie et quantité de mouvement transportées par θ uⁿ + (1 − θ) uⁿ⁻¹ (uⁿ⁻¹ inconnue au
+        // premier pas : uⁿ)
+        let theta = self.theta_eff();
+        let theta_adv = theta < 1.0 && self.adv_vel.is_none();
+        if theta_adv {
+            let blend = |a: &[f64], b: &[f64]| -> Vec<f64> {
+                if b.len() == a.len() { a.iter().zip(b).map(|(x, y)| theta * x + (1.0 - theta) * y).collect() } else { a.to_vec() }
+            };
+            self.adv_vel = Some((blend(&un, &self.u_prev), blend(&vn, &self.v_prev)));
+        }
         // corps en mouvement (mp_bodies.rs) : la quantité de mouvement transportée est celle du MÉLANGE fluide + corps des faces,
         // w = u + (1 − A) V_corps, régulière (rigide dans les corps, la vitesse du fluide autour) ; le débit u, nul dans les corps et
         // réduit à A V au bord, ne se transporte pas comme une vitesse : un disque qui avance avec le courant laissait le fluide qui le
@@ -724,6 +736,9 @@ impl MultiphaseSim {
             lap(&mut prof, P_FORCES);
         }
         let (mut ua, mut va) = match &self.adv_vel { Some((a, b)) => (a.clone(), b.clone()), None => (un.clone(), vn.clone()) };
+        if theta_adv {
+            self.adv_vel = None;
+        }
         // (divergence de la vitesse qui a transporté les masses, corps en mouvement : débit relatif u − A V plus fluide porté, au débit
         // du mélange u − A V + V̄ moins l'aire des corps qui passe chaque face — et cette aire est exactement la place qu'ils prennent
         // ou rendent aux mailles)
@@ -768,13 +783,14 @@ impl MultiphaseSim {
         self.apply_smooth_forcing(dt, &mut us, &mut vs);
         // corps en mouvement : pression d'avant la projection, pour le travail de la place qu'ils balaient (`pressure_work`)
         let p_before = if self.has_moving_bodies() { Some(self.p.clone()) } else { None };
-        self.last_pressure_iters = self.solve_pressure(dt, &us, &vs, &ua, &va, &err0);
+        self.last_pressure_iters = self.solve_pressure(dt, &us, &vs, &ua, &va, &un, &vn, &err0);
         // clapets anti-retour : fermés là où la projection inverse l'écoulement, avant le travail de pression
         self.close_reversed_check_valves();
         self.probe("pression");
         lap(&mut prof, P_PRESSURE);
         // 7. travail de pression et état final
-        self.pressure_work(dt, p_before.as_deref(), body_room.as_deref());
+        let theta_flux = if theta < 1.0 { Some(self.theta_energy_flux(theta, &un, &vn, &ua, &va)) } else { None };
+        self.pressure_work(dt, p_before.as_deref(), body_room.as_deref(), theta_flux.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice())));
         if let Some(mut kh) = kh {
             if let Some((au, av)) = &u_adv {
                 self.projection_dissipation(&mut kh, au, av);
@@ -793,6 +809,14 @@ impl MultiphaseSim {
         self.time += dt;
         self.last_dt = dt;
         self.step_count += 1;
+        // (uⁿ devient uⁿ⁻¹ du pas suivant)
+        if theta < 1.0 {
+            self.u_prev = un;
+            self.v_prev = vn;
+        } else if !self.u_prev.is_empty() {
+            self.u_prev = vec![];
+            self.v_prev = vec![];
+        }
         dt
     }
 
@@ -813,6 +837,57 @@ impl MultiphaseSim {
     pub(crate) fn face_speed(&self, c: usize) -> f64 {
         let (i, j) = (c % self.nx, c / self.nx);
         [self.u[self.uidx(i, j)], self.u[self.uidx(i + 1, j)], self.v[self.vidx(i, j)], self.v[self.vidx(i, j + 1)]].iter().fold(0.0f64, |a, &b| a.max(b.abs()))
+    }
+
+    /// Schéma θ (FORLATER.md A1) : flux d'énergie p̄_f Δ_f des faces (au bord du domaine, p de la maille), Δ = uⁿ⁺¹ − ŵ,
+    /// ŵ = (1 − θ) wⁿ + θ² uⁿ⁺¹ + θ (1 − θ) uⁿ, wⁿ la vitesse qui a transporté ce pas. La fermeture a réalisé la compression dt ∇·ŵ
+    /// (le reste de ce que la précédente n'avait pas anticipé, plus la part θ du transport suivant) : le travail isentropique est
+    /// −p dt ∇·ŵ. Le travail −p dt ∇·uⁿ⁺¹ — dual exact de celui du gradient de pression sur l'énergie cinétique — en diffère de
+    /// p dt ∇·Δ, au PREMIER ordre de l'onde (p ≈ p₀) : la température prenait une erreur linéaire, qui amortissait le son (0.28 % par
+    /// période à θ = ½, 2000 pas par période). Ajouter dt ∇·(p̄ Δ) — la divergence d'un flux, conservative au bit près — donne
+    /// −p₀ dt ∇·ŵ au premier ordre, et laisse l'énergie totale exacte ; l'écart restant, (p̄_f − p) Δ, est du second ordre.
+    pub(crate) fn theta_energy_flux(&self, theta: f64, un: &[f64], vn: &[f64], wu: &[f64], wv: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let (nx, ny) = (self.nx, self.ny);
+        let k = 1.0 - theta;
+        let delta = |u1: f64, u0: f64, w: f64| k * ((1.0 + theta) * u1 - theta * u0 - w);
+        let mut fu = vec![0.0; self.u.len()];
+        let mut fv = vec![0.0; self.v.len()];
+        // (faces du bord du domaine : la pression de leur maille — un bord ouvert où Δ ≠ 0 y laissait l'erreur linéaire, et le bruit
+        // de la maille du bord grandissait jusqu'à faire diverger un résonateur ouvert à θ = 0.55 ; l'énergie p Δ qui passe le bord
+        // est le travail d'écoulement de la face. Murs et faces à vitesse imposée constante : Δ = 0)
+        let pf = |a: Option<usize>, b: Option<usize>| -> Option<f64> {
+            match (a, b) {
+                (Some(a), Some(b)) => (!self.is_solid(a) && !self.is_solid(b)).then(|| 0.5 * (self.p[a] + self.p[b])),
+                (Some(c), None) | (None, Some(c)) => (!self.is_solid(c)).then(|| self.p[c]),
+                (None, None) => None,
+            }
+        };
+        for j in 0..ny {
+            for i in 0..=nx {
+                let (a, b) = ((i > 0).then(|| self.idx(i - 1, j)), (i < nx).then(|| self.idx(i, j)));
+                if let Some(p) = pf(a, b) {
+                    let f = self.uidx(i, j);
+                    fu[f] = p * delta(self.u[f], un[f], wu[f]);
+                }
+            }
+        }
+        for j in 0..=ny {
+            for i in 0..nx {
+                let (a, b) = ((j > 0).then(|| self.idx(i, j - 1)), (j < ny).then(|| self.idx(i, j)));
+                if let Some(p) = pf(a, b) {
+                    let f = self.vidx(i, j);
+                    fv[f] = p * delta(self.v[f], vn[f], wv[f]);
+                }
+            }
+        }
+        (fu, fv)
+    }
+
+    /// θ du schéma transport–pression en vigueur (FORLATER.md A1) : `theta`, ou 1 avec des corps en mouvement (la place qu'ils
+    /// balaient est anticipée en entier par la projection) ou le prédicteur-correcteur (qui transporte déjà par la moyenne des
+    /// vitesses du pas)
+    pub fn theta_eff(&self) -> f64 {
+        if self.theta < 1.0 && !self.predictor_corrector && !self.has_moving_bodies() { self.theta.clamp(0.5, 1.0) } else { 1.0 }
     }
 
     /// prédicteur-correcteur demandé (option, voir le champ `predictor_corrector`)

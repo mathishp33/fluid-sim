@@ -1,0 +1,39 @@
+# Résonateur de Helmholtz plan (FORLATER.md A5). Une cavité d'air fermée (L_CAV × H_CAV) s'ouvre sur l'air libre par un col de
+# largeur W et de longueur L (l'épaisseur de sa paroi). Partie à P0 + DP, elle « sonne » : l'air du col oscille comme une masse
+# sur le ressort de la cavité, à f = (c/2π) √(W / (S L_eff)) (S = L_CAV × H_CAV par mètre de profondeur ; L_eff = L + les
+# corrections d'extrémité du col, de l'ordre de W de chaque côté). Le son rayonné sort par les bords non réfléchissants ; schéma
+# θ = 0.55 (le son presque sans amortissement numérique ; θ = ½, neutre, laisse grandir le bruit en 2D). « son » écrit le spectre et le fichier WAV de la pression dans la cavité.
+
+paramètre MAILLE = 2.5 mm
+paramètre NX = 200
+paramètre NY = 120
+paramètre L_CAV = 10 cm
+paramètre H_CAV = 10 cm
+paramètre W = 2 cm                    # largeur du col
+paramètre L = 2 cm                    # longueur du col (épaisseur de la paroi)
+paramètre E = 1 cm                    # épaisseur des autres parois
+paramètre DP = 500 Pa
+paramètre DUREE = 30 ms
+
+départ scénario "cuve vide" grille $NX x $NY maille $MAILLE gravité 0
+réglage theta = 0.55
+réglage pas max = 0.05 ms
+réglage tension de surface = non
+paramètre H = $(NY * MAILLE)
+paramètre X0 = 4 cm
+paramètre Y0 = $((H - H_CAV) / 2)
+bord gauche absorbant
+bord droite absorbant
+bord haut absorbant
+bord bas absorbant
+remplir partout avec "air" à 20 °C
+# parois : la cavité de X0 à X0 + L_CAV, le col au milieu de la paroi de droite
+solide rect ($(X0 - E), $(Y0 - E)) ($(X0 + L_CAV + L), $Y0) "acier"
+solide rect ($(X0 - E), $(Y0 + H_CAV)) ($(X0 + L_CAV + L), $(Y0 + H_CAV + E)) "acier"
+solide rect ($(X0 - E), $Y0) ($X0, $(Y0 + H_CAV)) "acier"
+solide rect ($(X0 + L_CAV), $Y0) ($(X0 + L_CAV + L), $(H / 2 - W / 2)) "acier"
+solide rect ($(X0 + L_CAV), $(H / 2 + W / 2)) ($(X0 + L_CAV + L), $(Y0 + H_CAV)) "acier"
+remplir rect ($X0, $Y0) ($(X0 + L_CAV), $(Y0 + H_CAV)) avec "air" à 20 °C à $(101325 + DP) Pa
+mesurer toutes les 0.05 ms : p en ($(X0 + L_CAV / 2), $(H / 2)) comme "p cavité", vx en ($(X0 + L_CAV + L / 2), $(H / 2)) comme "vx col"
+son "p cavité"
+simuler $DUREE

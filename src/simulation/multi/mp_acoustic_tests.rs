@@ -172,8 +172,9 @@ fn max_signal_speed(s: &MultiphaseSim) -> f64 {
 }
 
 /// Onde stationnaire (mode 1) dans un tube d'air fermé de 1 m : amortissement par période et fréquence, mesurés pour plusieurs
-/// nombres de Courant acoustiques C = c dt/dx, comparés au schéma d'Euler implicite (même mode, même pas) : par pas, le
-/// facteur d'amplification λ = 1/(1 + i a), a = ω_h dt, ω_h = (2c/dx) sin(k dx/2) la pulsation de la grille MAC.
+/// nombres de Courant acoustiques C = c dt/dx, comparés au schéma θ linéarisé (même mode, même pas ; `ONDE_THETA`, 1 par défaut) :
+/// par pas, λ racine de D (λ − 1)² + a² (2θλ + 1 − 2θ) = 0, D = 1 + θ² a², a = ω_h dt, ω_h = (2c/dx) sin(k dx/2) la pulsation de
+/// la grille MAC — |λ|² = (1 + (1 − θ)² a²)/D, Re λ = 1 − θ a²/D ; θ = 1 : λ = 1/(1 + i a), Euler implicite.
 #[test]
 #[ignore]
 fn acoustic_standing_wave_probe() {
@@ -184,10 +185,12 @@ fn acoustic_standing_wave_probe() {
     let k = std::f64::consts::PI / len;
     let wh = 2.0 * c / dx * (0.5 * k * dx).sin();
     let list: String = env_or("ONDE_C", "0.1,0.3,1,3,10".to_string());
+    let theta: f64 = env_or("ONDE_THETA", 1.0);
     eprintln!("onde stationnaire : {nx} mailles, c = {c:.2} m/s, f exacte c/2L = {:.3} Hz, f de la grille = {:.3} Hz", c / (2.0 * len), wh / (2.0 * std::f64::consts::PI));
-    eprintln!("     C |  pas/période | rapport par période : mesuré   Euler implicite |  f mesurée   f Euler impl. (Hz) | énergie");
+    eprintln!("     C |  pas/période | rapport par période : mesuré   schéma θ = {theta} |  f mesurée   f du schéma (Hz) | énergie");
     for cc in list.split(',').filter_map(|v| v.trim().parse::<f64>().ok()) {
         let (mut s, air) = air_tube(nx, 4, dx);
+        s.theta = theta;
         // onde isentropique : T = T0 (p/p0)^((γ−1)/γ)
         set_pt(&mut s, air, |x| {
             let p = p0 + amp * (k * x).cos();
@@ -196,7 +199,7 @@ fn acoustic_standing_wave_probe() {
         let dt = cc * dx / c;
         s.dt_max = dt;
         let period = 2.0 * std::f64::consts::PI / wh;
-        let t_end = 4.0 * period;
+        let t_end = env_or("ONDE_PERIODES", 4.0) * period;
         let probe = s.idx(0, 1);
         let e0 = total_energy(&s);
         let mut sig: Vec<(f64, f64)> = vec![(0.0, s.p[probe] - p0)];
@@ -227,17 +230,135 @@ fn acoustic_standing_wave_probe() {
             f64::NAN
         };
         let f_meas = if zeros.len() >= 3 { (zeros.len() - 1) as f64 / (2.0 * (zeros[zeros.len() - 1] - zeros[0])) } else { f64::NAN };
-        let a = wh * dt;
-        let ratio_be = (1.0 + a * a).powf(-0.5 * period / dt);
-        let f_be = a.atan() / dt / (2.0 * std::f64::consts::PI);
+        let (ratio_be, f_be) = theta_scheme(theta, wh * dt, period, dt);
         eprintln!(
-            "{cc:6.2} | {:12.1} | {:27.4} {:17.4} | {f_meas:10.3} {f_be:13.3}      | {:+.2e}",
+            "{cc:6.2} | {:12.1} | {:27.5} {:17.5} | {f_meas:10.3} {f_be:13.3}      | {:+.2e}",
             period / dt,
             ratio,
             ratio_be,
             (total_energy(&s) - e0) / e0
         );
     }
+}
+
+/// Onde stationnaire de `acoustic_standing_wave_probe` (tube d'air fermé de 1 m, 100 mailles, mode 1, 100 Pa) au schéma θ, sur
+/// `periods` périodes à C = c dt/dx : (amplitude gardée par période, fréquence en Hz, écart relatif d'énergie totale, schéma θ
+/// linéarisé : amplitude et fréquence)
+fn standing_wave(theta: f64, cc: f64, periods: f64) -> (f64, f64, f64, f64, f64) {
+    let nx = 100;
+    let (len, p0, t0, amp) = (1.0, 101325.0, 293.15, 100.0);
+    let dx = len / nx as f64;
+    let c = (G_AIR * R_AIR * t0).sqrt();
+    let k = std::f64::consts::PI / len;
+    let wh = 2.0 * c / dx * (0.5 * k * dx).sin();
+    let (mut s, air) = air_tube(nx, 4, dx);
+    s.theta = theta;
+    set_pt(&mut s, air, |x| {
+        let p = p0 + amp * (k * x).cos();
+        (p, t0 * (p / p0).powf((G_AIR - 1.0) / G_AIR))
+    });
+    let dt = cc * dx / c;
+    s.dt_max = dt;
+    let period = 2.0 * std::f64::consts::PI / wh;
+    let probe = s.idx(0, 1);
+    let e0 = total_energy(&s);
+    let mut sig: Vec<(f64, f64)> = vec![(0.0, s.p[probe] - p0)];
+    while s.time < periods * period - 1e-12 {
+        s.step();
+        sig.push((s.time, s.p[probe] - p0));
+    }
+    let mut zeros = Vec::new();
+    for w in sig.windows(2) {
+        let ((ta, a), (tb, b)) = (w[0], w[1]);
+        if a > 0.0 && b <= 0.0 || a < 0.0 && b >= 0.0 {
+            zeros.push(ta + (tb - ta) * a / (a - b));
+        }
+    }
+    let mut peaks = Vec::new();
+    for z in zeros.windows(2) {
+        if let Some(&(t, v)) = sig.iter().filter(|(t, _)| *t > z[0] && *t < z[1]).max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
+            peaks.push((t, v.abs().ln()));
+        }
+    }
+    let n = peaks.len() as f64;
+    let (mt, ml) = (peaks.iter().map(|p| p.0).sum::<f64>() / n, peaks.iter().map(|p| p.1).sum::<f64>() / n);
+    let slope = peaks.iter().map(|p| (p.0 - mt) * (p.1 - ml)).sum::<f64>() / peaks.iter().map(|p| (p.0 - mt).powi(2)).sum::<f64>();
+    let f_meas = (zeros.len() - 1) as f64 / (2.0 * (zeros[zeros.len() - 1] - zeros[0]));
+    let (r_th, f_th) = theta_scheme(theta, wh * dt, period, dt);
+    ((slope * period).exp(), f_meas, (total_energy(&s) - e0) / e0, r_th, f_th)
+}
+
+/// Schéma θ (FORLATER.md A1) : une onde sonore stationnaire garde son amplitude à θ = ½ (Crank–Nicolson), à tout pas — 1.00000
+/// par période sur 40 périodes à c dt/dx = 1 et 10, 0.99988 à 30 —, et s'amortit comme le schéma linéarisé pour θ > ½ ; θ = 1,
+/// Euler implicite, perd 9 % par période à c dt/dx = 1. Fréquence du schéma, 2 atan(a/2)/dt à θ = ½ ; énergie totale exacte.
+#[test]
+fn the_theta_scheme_keeps_a_standing_sound_wave() {
+    for (theta, cc, periods) in [(0.5, 1.0, 10.0), (0.5, 10.0, 20.0), (0.55, 10.0, 6.0), (1.0, 1.0, 4.0)] {
+        let (r, f, de, r_th, f_th) = standing_wave(theta, cc, periods);
+        eprintln!("θ = {theta}, c dt/dx = {cc} : {r:.5} par période (schéma {r_th:.5}), f {f:.3} Hz ({f_th:.3}), énergie {de:+.1e}");
+        assert!((r / r_th - 1.0).abs() < 5e-3, "θ = {theta}, C = {cc} : {r} par période pour {r_th}");
+        assert!((f / f_th - 1.0).abs() < 2e-4, "θ = {theta}, C = {cc} : {f} Hz pour {f_th}");
+        assert!(de.abs() < 1e-13, "énergie {de:e}");
+        if theta == 0.5 {
+            assert!(r > 0.999 && r < 1.001, "θ = ½ : {r} par période");
+        }
+    }
+}
+
+/// Impulsion sonore plane (gaussienne de demi-largeur 4 cm, 200 Pa, isentropique, u = p′/(ρ c) : elle va vers la droite) dans un
+/// tube d'air de 1 m (5 mm), partie de x = 0.4 m, schéma θ = ½ (sans perte) à c dt/dx = 0.5 ; bord droit `right`. Rapport signé du
+/// pic qui revient (relevé quand l'impulsion réfléchie serait revenue à x = 0.4 m) à l'amplitude de départ.
+fn pulse_reflection(right: Option<bool>) -> f64 {
+    let (nx, dx) = (200, 0.005);
+    let (p0, t0, amp, x0, w) = (101325.0, 293.15, 200.0, 0.4, 0.04);
+    let (mut s, air) = air_tube(nx, 4, dx);
+    s.theta = 0.5;
+    let pulse = |x: f64| amp * (-((x - x0) / w).powi(2)).exp();
+    set_pt(&mut s, air, |x| {
+        let p = p0 + pulse(x);
+        (p, t0 * (p / p0).powf((G_AIR - 1.0) / G_AIR))
+    });
+    let rho = s.reg.phases[air].rho(p0, t0);
+    let c = (G_AIR * R_AIR * t0).sqrt();
+    for j in 0..s.ny {
+        for i in 1..s.nx {
+            let f = s.uidx(i, j);
+            s.u[f] = pulse(i as f64 * dx) / (rho * c);
+        }
+    }
+    if let Some(nonreflecting) = right {
+        s.bc[1] = super::multiphase::Bc::Open { p: p0 };
+        s.nonreflecting[1] = nonreflecting;
+    }
+    s.dt_max = 0.5 * dx / c;
+    run_to(&mut s, 1.2 / c);
+    let j = s.ny / 2;
+    let peak = |a: f64, b: f64| {
+        (0..s.nx).filter(|&i| (a..b).contains(&s.center(i, j).0)).map(|i| s.p[s.idx(i, j)] - p0).max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap()
+    };
+    // (réfléchie par le bord droit : centrée en x = 0.4 ; la part de l'impulsion de départ partie vers la gauche, renvoyée par le
+    // mur de gauche, est vers 0.8)
+    peak(0.15, 0.65) / amp
+}
+
+/// Bord ouvert non réfléchissant (FORLATER.md A3) : une impulsion plane qui l'atteint de face sort sans revenir (−1.5 % revient),
+/// quand le bord ouvert ordinaire (pression imposée) la renvoie inversée (−0.98) et le mur telle quelle (+0.99). (La part de
+/// l'impulsion de départ partie vers la gauche, 2.6 % — la grille décalée ne la rend pas exactement progressive —, est hors de la
+/// fenêtre de mesure.)
+#[test]
+fn a_nonreflecting_boundary_lets_a_sound_pulse_out() {
+    let (wall, open, absorbing) = (pulse_reflection(None), pulse_reflection(Some(false)), pulse_reflection(Some(true)));
+    eprintln!("impulsion revenue / partie : mur {wall:+.4}, ouvert {open:+.4}, ouvert non réfléchissant {absorbing:+.4}");
+    assert!(wall > 0.95 && open < -0.95, "mur {wall}, ouvert {open}");
+    assert!(absorbing.abs() < 0.02, "non réfléchissant : {absorbing}");
+}
+
+/// Schéma θ linéarisé (voir `acoustic_standing_wave_probe`) pour a = ω dt : (amplitude gardée par période, fréquence en Hz)
+fn theta_scheme(theta: f64, a: f64, period: f64, dt: f64) -> (f64, f64) {
+    let d = 1.0 + theta * theta * a * a;
+    let r = ((1.0 + (1.0 - theta).powi(2) * a * a) / d).sqrt();
+    let arg = ((1.0 - theta * a * a / d) / r).clamp(-1.0, 1.0).acos();
+    (r.powf(period / dt), arg / dt / (2.0 * std::f64::consts::PI))
 }
 
 /// Tube à choc : tube d'air fermé de longueur `len`, membrane en `x0`, gaz parfait à gauche (`l`) et à droite (`r`), vitesses de
@@ -799,3 +920,35 @@ fn the_mach_3_step_stops_the_flow_at_the_rayleigh_pitot_pressure() {
     eprintln!("marche Mach 3 : point d'arrêt {:.3} p₁ (Rayleigh {pitot:.3} p₁), {} pas", p_face / 1e5, s.step_count);
     assert!((p_face / 1e5 / pitot - 1.0).abs() < 0.03, "pression d'arrêt {} p₁ pour {pitot}", p_face / 1e5);
 }
+
+/// Résonateur de Helmholtz plan (FORLATER.md A5, `experiences/resonateur_helmholtz.exp`) : cavité de 10 × 10 cm, col de 2 cm de
+/// large et de long, bords non réfléchissants, schéma θ = 0.55, mailles de 2.5 mm. La pression de la cavité oscille à
+/// f = (c/2π) √(W/(S L_eff)) : 315.7 Hz mesurés (`son`), soit L_eff = L + 2δ, δ = 1.00 W — la correction d'extrémité d'une
+/// fente plane est de l'ordre de sa largeur (logarithmique en 2D, ≈ 1.4 W côté rayonnement à cette fréquence) ; sans correction,
+/// 546 Hz. Le son rayonné sort : l'amplitude décroît (rayonnement et viscosité), sans bruit qui grandit.
+#[test]
+fn a_helmholtz_resonator_rings_at_its_frequency() {
+    let r = run_example("resonateur_helmholtz.exp", &[]);
+    let col = |name: &str| r.columns.iter().position(|c| c.starts_with(name)).unwrap();
+    let k = col("p cavité");
+    let samples: Vec<(f64, f64)> = r.rows.iter().map(|row| (row[0], row[k])).collect();
+    let a = super::mp_sound::analyse(&samples).unwrap();
+    let (f, _) = a.peak.unwrap();
+    let c = (G_AIR * R_AIR * 293.15).sqrt();
+    let (w, s, l) = (0.02, 0.01, 0.02);
+    let l_eff = w / (s * (2.0 * std::f64::consts::PI * f / c).powi(2));
+    let delta = 0.5 * (l_eff - l) / w;
+    // enveloppe : |p′| max des 3 premières et des 3 dernières millisecondes
+    let env = |t0: f64, t1: f64| samples.iter().filter(|(t, _)| (t0..t1).contains(t)).map(|(_, p)| (p - 101325.0).abs()).fold(0.0, f64::max);
+    let (first, last) = (env(0.0, 3e-3), env(27e-3, 30.1e-3));
+    eprintln!(
+        "Helmholtz : pic à {f:.1} Hz, L_eff {:.2} cm (δ = {delta:.2} W) ; |p′| {first:.0} Pa → {last:.0} Pa ; {} pas",
+        100.0 * l_eff,
+        r.sim.steps_done()
+    );
+    assert!((0.6..1.4).contains(&delta), "correction d'extrémité {delta} W (pic à {f} Hz)");
+    assert!(last < 0.5 * first, "le son ne décroît pas : {first} → {last} Pa");
+    assert!(r.sim.steps_done() < 700, "pas refaits ou réduits : {}", r.sim.steps_done());
+    assert!(r.log.iter().any(|l| l.contains("son « p cavité")), "relevé du son absent du journal");
+}
+

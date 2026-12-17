@@ -1135,7 +1135,10 @@ impl MultiphaseSim {
     /// pour la place qu'ils balaient ; `body_room`, place qu'ils ont rendue au fluide pendant le pas au-delà de celle que la
     /// projection précédente avait prévue (fraction de maille, voir `step_raw`)
     /// (en parallèle : chaque cellule ne dépend que d'elle-même ; énergies de groupe mises à jour puis températures, comme `cell_sync`)
-    pub(crate) fn pressure_work(&mut self, dt: f64, p_before: Option<&[f64]>, body_room: Option<&[f64]>) {
+    /// `theta_flux` (schéma θ < 1) : flux d'énergie p̄_f Δ_f des faces, Δ = uⁿ⁺¹ − ŵ — voir `theta_energy_flux`.
+    pub(crate) fn pressure_work(
+        &mut self, dt: f64, p_before: Option<&[f64]>, body_room: Option<&[f64]>, theta_flux: Option<(&[f64], &[f64])>,
+    ) {
         let (nx, ny) = (self.nx, self.ny);
         let ng = self.groups.len();
         // corps en mouvement : divergence de la vitesse du mélange fluide + corps (voir `body_mixture_extra`)
@@ -1179,7 +1182,15 @@ impl MultiphaseSim {
                         da += r[c] / dt;
                     }
                 }
-                let raw = this.divergence_of(&this.u, &this.v, i, j) + da + dq;
+                let pc = this.p[c].max(0.0);
+                let mut raw = this.divergence_of(&this.u, &this.v, i, j) + da + dq;
+                // (schéma θ : la compression que la fermeture a réalisée, ∇·ŵ, et non ∇·uⁿ⁺¹ — le travail −p ∇·u avec la divergence du
+                // flux p̄ Δ, conservatif, `theta_energy_flux`)
+                if let Some((fu, fv)) = theta_flux {
+                    if pc > 0.0 {
+                        raw -= this.divergence_of(fu, fv, i, j) / pc;
+                    }
+                }
                 let d = (dt * raw).clamp(-0.5, 0.5) / dt;
                 // au plus −50 % / +100 % de T par pas, et pas de refroidissement sous T_PW_MIN : une cellule presque vide (liquide
                 // arraché, poche de gaz raréfiée par un écoulement violent) a une capacité calorifique quasi nulle et p·∇·u y donnerait des
@@ -1196,7 +1207,6 @@ impl MultiphaseSim {
                 this.cell_closure_g(c, this.p[c], &tgs[..ng], chi, &mut gam[..ng], &mut ks[..ng]);
                 let ksum: f64 = (0..ng).map(|g| ks[g].max(0.0)).sum();
                 let asum: f64 = (0..ng).map(|g| this.group_alpha(g, c)).sum::<f64>().max(1e-300);
-                let pc = this.p[c].max(0.0);
                 // (place que les corps balaient, da : à la pression moyenne du pas, ½ (p avant + p après la projection). La projection
                 // l'anticipe — p^{n+1} est la pression une fois le corps passé — et le travail au seul p^{n+1} (Euler implicite)
                 // chauffait trop le gaz qu'un piston comprime à grands pas. Le reste, le fluide redistribué entre les mailles, garde

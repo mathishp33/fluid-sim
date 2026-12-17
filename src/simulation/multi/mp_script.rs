@@ -1411,6 +1411,13 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             }
             proto.images.push((period, display, ln));
         }
+        "son" => {
+            // son "colonne" : à la fin, spectre, niveau sonore et fichier WAV de la colonne des mesures qui commence par ce nom
+            // (FORLATER.md A4, mp_sound.rs) — une pression relevée souvent : `mesurer toutes les 20 µs : p en (x, y)`
+            let name = p.string("le nom de la colonne des mesures (son \"p micro\")")?;
+            p.end()?;
+            proto.sounds.push((name, ln));
+        }
         "video" => {
             // vidéo "nom" [toutes les] <dt> [affichage] [zones [du protocole]] [cellules [spéciales]] [sans légende] : GIF animé,
             // une image tous les dt de temps simulé à partir d'ici (plusieurs vidéos à la fois), bandeau de légende sous l'image
@@ -2681,6 +2688,14 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 }
                 // sortie libre (supersonique) : rien d'imposé
                 "sortie" if p.eat_w("libre") || p.eat_w("supersonique") => BoundarySpec::FreeOutlet,
+                // ouvert non réfléchissant (ou « absorbant ») : le son sort sans revenir (impédance ρ c, FORLATER.md A3)
+                "absorbant" => BoundarySpec::Absorbing(if p.done() { P_ATM } else { p.quantity(Dim::Pressure, "la pression du bord")? }),
+                "ouvert" if p.eat_w("non") => {
+                    if !(p.eat_w("reflechissant") || p.eat_w("réfléchissant")) {
+                        return p.err("« ouvert non réfléchissant » attendu");
+                    }
+                    BoundarySpec::Absorbing(if p.done() { P_ATM } else { p.quantity(Dim::Pressure, "la pression du bord")? })
+                }
                 "ouvert" | "sortie" => BoundarySpec::Open(if p.done() { P_ATM } else { p.quantity(Dim::Pressure, "la pression du bord")? }),
                 "entree" => {
                     // entrée (vx, vy) [à T] [à p] ["fluide"] : avec sa pression, l'état entrant est tout imposé (supersonique)
@@ -2702,7 +2717,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 }
                 o => {
                     return p.err(format!(
-                        "bord « {o} » : mur, ouvert [pression], entrée (vx, vy) [à T] [à p] [\"fluide\"], sortie (vx, vy) ou sortie libre"
+                        "bord « {o} » : mur, ouvert [pression], ouvert non réfléchissant [pression], entrée (vx, vy) [à T] [à p] [\"fluide\"], \
+                         sortie (vx, vy) ou sortie libre"
                     ))
                 }
             };

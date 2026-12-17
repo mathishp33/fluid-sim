@@ -576,7 +576,7 @@ fn the_pressure_work_bounds_count_the_energy_they_create() {
     let e0: Vec<f64> = (0..n).map(|c| etot(&s, c)).collect();
     let raw: Vec<f64> = (0..n).map(|c| s.divergence_of(&s.u, &s.v, c % nx, c / nx)).collect();
     let p = s.p.clone();
-    s.pressure_work(dt, None, None);
+    s.pressure_work(dt, None, None, None);
     let created: f64 = (0..n).filter(|&c| !s.is_solid(c)).map(|c| etot(&s, c) - e0[c] + dt * p[c].max(0.0) * raw[c]).sum::<f64>() * dx2;
     assert_eq!(s.diag.pw_clipped, 3);
     assert!(created > 1.0, "énergie créée {created} J/m");

@@ -191,7 +191,15 @@ Riemann est déjà dans les essais).
 
 ### 4. Étapes : acoustique
 
-- **A1 — Schéma θ du couple transport–pression**, θ ∈ [½ ; 1]. θ = 1 est le schéma actuel, inchangé.
+- **A1 — Schéma θ du couple transport–pression. Fait le 2026-12-17** (CPU ; `réglage theta`, 1 par défaut). Mesuré : onde
+  stationnaire à θ = ½, 1.00000 par période sur 40 périodes à c dt/dx = 1 et 10 ; fréquence 2 atan(a/2)/dt au chiffre près ;
+  énergie à 1e-15. Ajout au plan : le travail de pression −p ∇·uⁿ⁺¹ n'est plus celui de la compression que la fermeture réalise,
+  ∇·ŵ, ŵ = (1 − θ) wⁿ + θ² uⁿ⁺¹ + θ (1 − θ) uⁿ ; l'écart, au premier ordre de l'onde (p₀ ∇·Δ), amortissait le son (0.28 % par
+  période à θ = ½) — corrigé par la divergence du flux p̄_f Δ_f, conservative (aux faces du bord : la pression de la maille ;
+  sans elle un résonateur ouvert divergeait à 0.55). Limites : θ = ½ est neutre, et en 2D le bruit d'un résonateur ouvert y
+  grandit (0.55 conseillé) ; énergie à 1e-11 – 1e-9 dans les tubes à choc (BUGFIXES.md) ; corps en mouvement et
+  prédicteur-correcteur : θ = 1 ; GPU : la scène passe au CPU. Pas variable : poids constants (non refait).
+  Plan d'origine :
   - **Le schéma.**
     - Le transport prend θ uⁿ + (1 − θ) uⁿ⁻¹ (masses, énergie, quantité de mouvement).
     - La fermeture anticipe la part θ du transport suivant : κ pⁿ⁺¹ = σⁿ⁺¹ − θ dt D (θ uⁿ⁺¹ + (1 − θ) uⁿ).
@@ -218,17 +226,20 @@ Riemann est déjà dans les essais).
 - **A2 — Borne acoustique du pas** (S2). Avec θ = ½, l'erreur de fréquence vaut −a²/12 (arg λ = 2 atan(a/2)) : a ≤ 0.35, soit au
   moins 18 pas par période, pour 1 %. En espace, la grille MAC donne ω_h = (2c/dx) sin(k dx/2) : −1.6 % à 10 mailles par
   longueur d'onde, −0.4 % à 20.
-- **A3 — Bord ouvert non réfléchissant.**
+- **A3 — Bord ouvert non réfléchissant. Fait le 2026-12-17** (CPU ; `bord … absorbant`) : impulsion plane, 1.5 % revient
+  (−0.98 par le bord ouvert, +0.99 par le mur).
   - Impédance p′ = ρ c u_n (Engquist & Majda 1977, premier ordre), implicite dans la projection comme le bord ouvert actuel
     (condition de Robin sur δp). Le bord à pression imposée d'aujourd'hui réfléchit une onde avec R = −1.
   - En incidence oblique φ, il reste (1 − cos φ)/(1 + cos φ) de réflexion : la couche éponge existe pour cela.
   - Mesure : impulsion envoyée sur le bord.
-- **A4 — Mesures.**
+- **A4 — Mesures. Faites le 2026-12-17** : `son "colonne"` (`mp_sound.rs`) — spectre (FFT sous fenêtre de Hann, amplitude et dB
+  SPL), niveau global, pic, WAV à 44.1 kHz ; les sondes sont les colonnes des mesures, à la période des mesures.
   - Sondes relevées à chaque pas (existent).
   - Spectre d'une sonde (FFT) dans les sorties du protocole : fréquences de résonance.
   - Niveau sonore en dB.
   - Export WAV d'une sonde, rééchantillonné à 44.1 kHz : écouter la simulation.
-- **A5 — Validations.**
+- **A5 — Validations. En partie le 2026-12-17** : onde stationnaire (essai) et résonateur de Helmholtz plan (exemple et essai :
+  315.7 Hz, δ = 1.00 W). Restent : son dans l'eau et l'eau bulleuse, surface eau–air, tube de Rijke.
   - Onde stationnaire : la sonde actuelle devient un essai, ≥ 0.999 gardé par période avec θ = ½.
   - Résonateur de Helmholtz.
   - Vitesse du son dans l'eau (1480 m/s) et dans l'eau bulleuse (quelques dizaines de m/s).
@@ -241,7 +252,7 @@ Riemann est déjà dans les essais).
 
 1. S1 (une masse de face), avec Sod en essai : fait le 2026-12-16.
 2. S2 / A2 (borne acoustique), puis les tubes de Lax et de Mach 3 en essais : fait le 2026-12-17.
-3. A1, A3, A4 (schéma θ, bord à impédance, spectre et WAV), et A5.
+3. A1, A3, A4 (schéma θ, bord à impédance, spectre et WAV), et A5 en partie : faits le 2026-12-17.
 4. S3, S4 (chocs forts, bords supersoniques), puis S5 (dièdre, marche, tuyère, jet), S5 b (pression aux faces) : faits le
    2026-12-17.
 5. Le miroir GPU à chaque étape.

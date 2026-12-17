@@ -535,6 +535,8 @@ pub enum BoundarySpec {
     /// sortie LIBRE (supersonique, FORLATER.md S4) : rien d'imposé, chaque face du bord prend la vitesse sortante de sa voisine
     /// intérieure (`MpInlet::free`)
     FreeOutlet,
+    /// bord ouvert NON RÉFLÉCHISSANT (FORLATER.md A3) à cette pression : p_b = p + ρ c u_sortant (`MultiphaseSim::nonreflecting`)
+    Absorbing(f64),
 }
 
 /// Grandeur d'un champ de valeurs (conditions initiales).
@@ -1391,6 +1393,9 @@ pub struct Protocol {
     pub period: Option<f64>,
     /// séries d'images PNG à intervalles réguliers : (période, affichage, ligne)
     pub images: Vec<(f64, super::mp_view::MpDisplay, usize)>,
+    /// `son "colonne"` (FORLATER.md A4) : à la fin, spectre, niveau et fichier WAV de la colonne des mesures qui commence par ce nom
+    /// (`mp_sound.rs`) : (nom, ligne)
+    pub sounds: Vec<(String, usize)>,
     pub measures: Vec<(Measure, usize)>,
     pub steps: Vec<(Step, usize)>,
     /// texte du protocole : paramètres et balayage remplacés, composants développés (copié dans le dossier des résultats, il se
@@ -2093,6 +2098,7 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
                 BoundarySpec::NoSlip { v } => Some(*v),
                 _ => None,
             };
+            sim.nonreflecting[k] = matches!(spec, BoundarySpec::Absorbing(_));
             match spec {
                 BoundarySpec::Wall | BoundarySpec::NoSlip { .. } => {
                     sim.bc[k] = Bc::Wall;
@@ -2114,7 +2120,7 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
                         }
                     }
                 }
-                BoundarySpec::Open(p) => {
+                BoundarySpec::Open(p) | BoundarySpec::Absorbing(p) => {
                     sim.bc[k] = Bc::Open { p: *p };
                     sim.inlet[k] = None;
                 }
@@ -5042,11 +5048,58 @@ impl Runner {
             }
         }
         self.close_videos();
+        self.analyse_sounds();
         self.sync_host();
         let wall = self.wall.elapsed().as_secs_f64();
         self.note(format!("fin de l'expérience : {} pas, {:.1} s de calcul", self.sim.steps_done(), wall));
         self.state = RunState::Finished;
         self.close_files();
+    }
+
+    /// `son "colonne"` : spectre (`spectre-<nom>.csv` : fréquence, amplitude, niveau), son (`son-<nom>.wav`) et, au journal, niveau
+    /// global et pic de la colonne des mesures qui commence par ce nom (`mp_sound.rs`)
+    fn analyse_sounds(&mut self) {
+        for k in 0..self.proto.sounds.len() {
+            let (name, line) = self.proto.sounds[k].clone();
+            let Some(col) = self.columns.iter().position(|c| c.starts_with(name.as_str())) else {
+                self.note(format!("ligne {line} : son « {name} » : aucune colonne des mesures ne commence par ce nom"));
+                continue;
+            };
+            let samples: Vec<(f64, f64)> = self.rows.iter().map(|r| (r[0], r[col])).filter(|(_, v)| v.is_finite()).collect();
+            let Some(a) = super::mp_sound::analyse(&samples) else {
+                self.note(format!("ligne {line} : son « {name} » : trop peu de relevés ({})", samples.len()));
+                continue;
+            };
+            let slug: String = name
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { '_' })
+                .collect::<String>()
+                .trim_matches('_')
+                .to_string();
+            let mut files = String::new();
+            if let Some(dir) = &self.out_dir {
+                let mut csv = format!("f (Hz){CSV_SEP}amplitude{CSV_SEP}niveau (dB)\n");
+                for (f, amp) in &a.spectrum {
+                    csv += &format!("{}{CSV_SEP}{}{CSV_SEP}{}\n", fmt_num(*f), fmt_num(*amp), fmt_num(super::mp_sound::db_spl(amp / 2f64.sqrt())));
+                }
+                let (fs, fw) = (format!("spectre-{slug}.csv"), format!("son-{slug}.wav"));
+                match std::fs::write(dir.join(&fs), csv).and_then(|_| std::fs::write(dir.join(&fw), super::mp_sound::wav_bytes(a.h, &a.signal))) {
+                    Ok(()) => files = format!(" ; {fs}, {fw}"),
+                    Err(e) => files = format!(" ; fichiers non écrits : {e}"),
+                }
+            }
+            let pk = a.peak.map_or(String::new(), |(f, amp)| format!(", pic à {f:.1} Hz ({amp:.4e} d'amplitude)"));
+            let msg = format!(
+                "ligne {line} : son « {} » : {} relevés toutes les {:.4e} s (jusqu'à {:.0} Hz), niveau {:.1} dB SPL ({:.4e} efficaces){pk}{files}",
+                self.columns[col],
+                a.signal.len(),
+                a.h,
+                0.5 / a.h,
+                a.level_db,
+                a.p_rms
+            );
+            self.note(msg);
+        }
     }
 
     fn close_files(&mut self) {
@@ -5330,6 +5383,7 @@ fn describe(a: &Action) -> String {
                     format!("bord {s} : entrée à {} m/s sous {} Pa", fmt_point(*v), fmt_num(*p))
                 }
                 BoundarySpec::FreeOutlet => format!("bord {s} : sortie libre"),
+                BoundarySpec::Absorbing(p) => format!("bord {s} : ouvert non réfléchissant à {} Pa", fmt_num(*p)),
                 BoundarySpec::Outlet { v } => format!("bord {s} : sortie à {} m/s", fmt_point(*v)),
             }
         }

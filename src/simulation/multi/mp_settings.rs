@@ -142,7 +142,7 @@ const FLAMES: &str = "Flammes";
 const BOILING: &str = "Ébullition";
 const HEATING: &str = "Chauffage";
 
-static TABLE: [Setting; 43] = [
+static TABLE: [Setting; 44] = [
     // ---- pas de temps
     setting!(
         "cfl", ["courant"], STEP, "Nombre de Courant de l'écoulement",
@@ -255,6 +255,14 @@ static TABLE: [Setting; 43] = [
         Unit::None, Kind::Bool, Where::Both, flag!(maccormack),
         "semi-lagrangien moins diffusif, qui crée de l'énergie cinétique entre l'eau et l'air (sans transport conservatif \
          seulement)",
+    ),
+    setting!(
+        "theta", ["schéma_theta"], TRANSPORT, "Schéma θ du couple transport–pression",
+        Unit::None, real(0.5, 1.0), Where::Cpu, num!(theta),
+        "masses, énergie et quantité de mouvement transportées par θ uⁿ + (1 − θ) uⁿ⁻¹, la fermeture anticipant la part θ du \
+         transport suivant : 1, Euler implicite (le son s'amortit, 9 % par période à c dt/dx = 1) ; ½, Crank–Nicolson (le son sans \
+         perte, mais neutre : en 2D, le bruit peut y grandir) ; 0.55 pour le son d'une scène (1 % par période à 200 pas par \
+         période) ; sans effet avec des corps en mouvement ou le prédicteur-correcteur",
     ),
     setting!(
         "prédicteur_correcteur", [], TRANSPORT, "Prédicteur-correcteur",

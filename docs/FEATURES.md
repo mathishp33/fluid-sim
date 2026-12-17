@@ -272,6 +272,11 @@ Voir EXPERIENCES.md.
 - Validations 2D des écoulements rapides (2026-12-17, FORLATER.md S5) : composant `soufflerie_supersonique.exp` ; choc oblique
   d'un dièdre (β à 1° de θ–β–M à 3.125 mm, premier ordre), marche à Mach 3 de Woodward & Colella (pression d'arrêt à −2.6 %),
   tuyère de Laval plane (débit bloqué, Mach de sortie 2.19 extrapolé pour 2.20), jet plan sous-détendu (exemple).
+- Acoustique (2026-12-17, FORLATER.md A1 à A5), CPU : schéma θ du couple transport–pression (`réglage theta`, 1 par défaut :
+  à θ = ½ une onde stationnaire garde 1.00000 de son amplitude par période, à 0.55 elle perd 1 % à 200 pas par période contre 9 %
+  à θ = 1) ; bord ouvert non réfléchissant (`bord … absorbant` : impédance ρ c, 1.5 % d'une impulsion revient) ; `son "colonne"`
+  (spectre, niveau en dB SPL, fichier WAV d'une sonde, `mp_sound.rs`) ; résonateur de Helmholtz plan
+  (`experiences/resonateur_helmholtz.exp` : 315.7 Hz, correction d'extrémité d'une largeur de col de chaque côté).
 - Pression reconstruite aux faces (2026-12-17, FORLATER.md S5 b), CPU et GPU, `réglage pression_aux_faces` (oui par défaut) : la
   masse volumique transportée est celle de l'état de face, ρ(p_f, T_f), p_f reconstruite comme T_f (van Leer) ; problème
   « 1-2-3 » à 0.5 % en L1 (1.4 % avant), choc réfléchi de Mach 10 à 0.07 % de Rankine–Hugoniot (0.3 %).
