@@ -9,18 +9,23 @@ Le CPU calcule en f64 (référence), le GPU en f32.
 - Cœur :
   - `multiphase.rs` (état `MultiphaseSim`), `phases.rs` (phases, réactions, registre), `vof.rs` (géométrie PLIC) ;
   - `mp_step.rs` (pas de temps, filet de sécurité), `mp_advect.rs` (transport) ;
-  - `mp_pressure.rs` et `mp_mg.rs` (pression implicite, multigrille), `mp_force.rs` (forces) ;
-  - `mp_thermo.rs` (conduction, changements d'état, travail de pression), `mp_groups.rs` (une température par groupe de phases),
-    `mp_species.rs` (diffusion, chimie) ;
-  - `mp_cells.rs` (cellules spéciales), `mp_ib.rs` (solides lisses : frontière immergée), `mp_par.rs` (calcul parallèle).
+  - `mp_pressure.rs` et `mp_mg.rs` (pression implicite, multigrille, bords ouverts non réfléchissants), `mp_force.rs` (forces),
+    `mp_curvature.rs` (courbure de l'interface), `mp_kinetic.rs` (énergie cinétique du schéma rendue en chaleur) ;
+  - `mp_thermo.rs` (conduction, changements d'état, travail de pression), `mp_film.rs` (ébullition en film), `mp_groups.rs`
+    (une température par groupe de phases), `mp_species.rs` (diffusion, chimie) ;
+  - `mp_cells.rs` (cellules spéciales), `mp_ib.rs` (solides lisses : frontière immergée), `mp_settings.rs` (réglages du solveur,
+    `réglage`), `mp_par.rs` (calcul parallèle).
 - Grains (GRANULAIRE.md) : `mp_granular.rs`, `mp_friction.rs`, `mp_percolation.rs`.
-- Corps rigides (SOLID.md) : `mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`, `mp_mechanism.rs` (mécanismes).
+- Corps rigides (SOLID.md) : `mp_bodies.rs`, `mp_contacts.rs`, `mp_body_heat.rs`, `mp_mechanism.rs` (mécanismes), `mp_links.rs`
+  (liaisons et ressorts entre corps).
 - Expériences (EXPERIENCES.md) : `mp_script.rs` (lecture), `mp_compose.rs` (paramètres, composants inclus), `mp_experiment.rs`
-  (actions, mesures, `Runner`), `mp_fields.rs` (champs de valeurs), `mp_video.rs` (vidéos).
+  (actions, mesures, `Runner`), `mp_fields.rs` (champs de valeurs), `mp_video.rs` (vidéos MP4 par ffmpeg ou GIF), `mp_sound.rs`
+  (spectre, niveau et WAV d'une sonde ou d'un micro).
 - Scénarios, pinceaux et rendu, sans egui : `mp_view.rs` ; état complet : `mp_state.rs` ; bibliothèque de matériaux :
   `mp_materials.rs`.
 - GPU : `gpu_multiphase.rs` (hôte wgpu) et `mp_gpu/*.wgsl` (noyaux, assemblés à la compilation).
-- Essais : `mp_tests.rs`, `mp_chem_tests.rs`, `mp_gpu_tests.rs`, `mp_experiment_tests.rs`, `mp_perf_tests.rs`, et les `mod tests`
+- Essais : `mp_tests.rs`, `mp_chem_tests.rs`, `mp_gpu_tests.rs`, `mp_experiment_tests.rs`, `mp_acoustic_tests.rs` (son, chocs,
+  écoulements rapides), `mp_perf_tests.rs`, et les `mod tests`
   des modules.
 - Les lois de propriétés (`PropertyLaw`, `materials.rs`) sont communes avec le solveur monophasique (`src/simulation/mono/`, figé),
   dont le multiphasique est indépendant.

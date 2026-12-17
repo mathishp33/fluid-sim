@@ -1,9 +1,10 @@
 # Défauts — connus et corrigés
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
-du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md, les
-tâches à venir dans TODO.md. Mis à jour le 2026-12-16 ; le détail des corrections de l'audit numérique (constats A1 à P7, N1 à
-N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
+du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md,
+les tâches à venir dans TODO.md. Mis à jour le 2026-12-17 ; les corrections d'avant le 2026-12-10 sont résumées en index ; le
+détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : méthodes comparées, mesures, essais) est dans AUDIT.md §
+5.
 
 ## 1. Défauts connus
 
@@ -21,8 +22,9 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Vapeur « verrouillée » sur son liquide** au-delà de 50 % de la masse de son groupe : seuil arbitraire.
 - **Poches de gaz très détendues** (quelques centaines de Pa) refroidies jusqu'au plancher de 60 K ; la conduction des voisines
   devrait les réchauffer plus vite.
-- **Types de bords** : mur (glissant, adhérent ou mobile), ouvert à pression imposée (hydrostatique), entrée et sortie à vitesse
-  imposée ; ni bords périodiques, ni sortie convective (une couche éponge absorbe les ondes qui arrivent à un bord).
+- **Types de bords** : mur (glissant, adhérent ou mobile), ouvert à pression imposée (hydrostatique), ouvert non réfléchissant
+  (impédance ρ c), entrée et sortie à vitesse imposée, entrée et sortie libre supersoniques ; ni bords périodiques, ni sortie
+  convective (essayée et écartée, § 2).
 - **Cuve vide ouverte en haut** (pas un défaut, un piège) : de l'eau qui l'emplit jusqu'au bord en sort en se dilatant, avec son
   énergie comptée depuis 0 K ; les bilans d'énergie le voient (laisser une couche d'air en haut).
 
@@ -60,7 +62,6 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Écart de température entre les rangées du gaz qu'un piston comprime à grands pas** : vilebrequin en 49 pas, 537 et 569 K près
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
-- **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
 - **Liaisons et ressorts** (2026-12-16 ; commandes le 2026-12-17) : un engrenage ne lie que les rotations (sans dents, les roues
   ne se touchent pas). Le frottement sec décolle un pas après que la charge a dépassé f ; le rebond sur une butée suit le rebond
   demandé à ±0.1 (il dépend de l'entrée dans le choc, 3 à 5 pas). Les ressorts sont explicites : le pas descend à 1/20 de la
@@ -141,10 +142,20 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   les noyaux du GPU, sans couche fantôme : un bord périodique demande une fonction de voisinage partagée par tous.
 - **Angle de contact** : 90° seulement, aux parois de la courbure. Tension liquide–liquide (matériaux `huile_et_eau`) et
   dissolution des gaz : CPU seulement (le GPU refuse ces scènes).
-- **Suite de tests** : environ 20 min en release sur la machine de développement libre (`--skip simulation::mono` ; 339 essais
-  le 2026-12-16), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
+- **Suite de tests** : environ 26 min en release sur la machine de développement libre (`--skip simulation::mono` ; 395 essais
+  le 2026-12-17), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Choc de deux corps libres (2026-12-17)
+- **Restitution 0.777 pour 0.8** (`contact_forces`) : l'amortisseur d'un contact est implicite sur la vitesse du corps, la vitesse
+  de l'autre corps d'une paire libre explicite (celle du pas précédent), et plafonné à c dt = m pour que leurs vitesses ne
+  s'échangent pas d'un pas à l'autre : la paire ne suivait pas la loi de restitution réglée pour un corps contre un mur.
+- **Corrigé** : chaque corps de la paire relaxe vers la vitesse normale de leur centre de masse, V_c = (i_l v_k + i_k v_l)/(i_k
+  + i_l) (i : inverse de la masse effective au point de contact), avec c_k = c (i_k + i_l)/i_k. Alors v_k' − V_c = (v_k −
+  V_c)/(1 + c dt/μ) pour chacun : la vitesse relative s'amortit exactement comme celle d'un corps de masse μ contre un mur, et la
+  quantité de mouvement de la paire est gardée ; le plafond n'a plus lieu d'être. Choc frontal de deux disques : e = 0.799,
+  quantité de mouvement ×0.9996 (la traînée de l'air). Deux corps d'un même groupe de liaisons gardent l'ancien traitement.
 
 ### Vitesse relevée d'un corps libre (2026-12-17)
 - **Demi-pas d'avance** (`corps n vx | vy | rotation`) : le saute-mouton des corps libres garde dans `vel` la vitesse de dérive du
@@ -444,7 +455,7 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   fermée de `experiences/valve.exp` ne s'emplit plus (0.1 kg/m d'eau au lieu de 4.3 : la réserve en avalait l'air).
 
 ### Audit numérique : corrections (2026-12-10)
-Détail, méthodes comparées et essais : AUDIT.md § 12.
+Détail, méthodes comparées et essais : AUDIT.md § 5.
 - **Vitesse parasite aux fronts thermiques** (+7.5 % à un front 293 → 600 K, +14 % → 1200 K, sans convergence en dt) → la masse
   d'une bande de gaz était lue à la masse volumique moyenne de la donneuse, son énergie à la température reconstruite à la face
   → masse prise à cette température : vitesse exacte à 1e-5 m/s près (A1).
@@ -487,249 +498,43 @@ Détail, méthodes comparées et essais : AUDIT.md § 12.
   à 320 × 240, médiane de 4 passes : −1 à −33 % sur 1 fil, −8 à −27 % sur 8 fils (flamme −29 et −23 %, feu de charbon −33 et
   −27 %) ; les corrections ajoutent du travail aux postes des forces (B3, D4, N3) et de la conduction (D1).
 
-### Percolation : grilles d'une maille, maille en amont (2026-12-07)
-- **Air chauffé de 9.6 K juste en amont d'une grille, débit à travers elle 10 % au-dessus d'Ergun** (gaine d'air, grille d'une
-  maille à trous de 1 mm sous 20 Pa : 0.126 m/s pour 0.114 ; flux de Darcy de 0.109 et 0.118 m/s sur ses deux faces en régime
-  établi) → deux causes. (1) La correction d'Ergun (terme en q²) était évaluée au gradient Δp/dx de la face, alors qu'entre une
-  maille poreuse et une maille libre toute la chute se fait sur la demi-maille poreuse : gradient 2 Δp/dx. (2) `percolate` lisait
-  le fluide de la maille amont en m/α, α étant celui d'avant l'advection du pas : en amont d'une grille, où le mélange entre sans
-  pouvoir sortir, la maille est trop pleine (m/α 12 % au-dessus de ρ) et le volume q dt emportait 12 % de masse de trop ; la
-  projection compensait en abaissant q, d'où une divergence parasite de part et d'autre de la grille, que le travail de pression
-  changeait en chaleur → gradient doublé sur les faces poreuse–libre ; fluide de la donneuse mesuré par son volume
-  Σ m_k / ρ_k(p, T_k) (CPU et GPU) : 0.11402 m/s pour 0.11402 (Ergun), air en amont à 0.0002 K
-  (`a_membrane_lets_gas_through_at_the_ergun_rate_of_a_grille`). Lits de grains : chiffres de MESURES.md inchangés à 0.5 % près.
+### Plus anciens (2026-11-21 → 2026-12-07) : index
 
-### Corps : masse ajoutée qui croissait d'un pas à l'autre (2026-12-04)
-- **Masse ajoutée apparente qui croissait d'un pas à l'autre** (disque lâché dans l'eau : C_a 0.91 au premier pas, 1.08 au 8e,
-  1.15 au 40e, au même rythme à tout pas de temps) → la projection donne au fluide d'une face partiellement couverte la vitesse du
-  mélange transporté : son glissement par rapport au corps perdait à chaque pas la part 1 − A (A l'ouverture de la face), quels
-  que soient le pas et la viscosité, et le fluide des faces coupées suivait peu à peu le corps, qui paraissait grossir d'une
-  demi-maille → les faces au moins à moitié ouvertes gardent le glissement de leur fluide, ajouté au débit prédit
-  (`cut_face_slip`) ; les faces surtout couvertes gardent le non-glissement étalé sur une maille, sans quoi leurs petites mailles
-  se vident ou débordent (canal autour d'un disque fixe fermé à 8 % près, barrage contre deux corps à 5.8 m/s)
-  (`a_disc_dropped_in_water_keeps_its_added_mass_from_step_to_step` : C_a 0.95 à 1.02 du 2e au 40e pas).
-- Traînées remesurées (SOLID.md § 8) : disque fixe à Re = 20 et 40, C_D 1.89 → 1.99 et 1.42 → 1.51 (Dennis & Chang : 2.05 et
-  1.52) ; disque tiré, 1.93 → 1.96 dans un domaine de 45 × 15 diamètres, 2.06 → 2.09 dans un canal de 10 diamètres (2.11 →
-  2.17 à 20 mailles par diamètre ; le canal relève la traînée d'environ 0.13) ; disque qui sédimente dans l'huile, +6.0 % →
-  +3.7 % ; disque accéléré, C_a aux pas 2 à 8 à pas de 0.25 ms, 0.98–1.06 → 0.95.
-- Essai du temps moteur : pression relevée toutes les 0.25 ms au lieu de 1 ms, le pic, bref, pouvant tomber entre deux relevés
-  (2.24 MPa relevés pour 2.38) ; à relevé égal, 2.50 → 2.38 MPa au plus, vilebrequin relancé jusqu'à 4093 → 4069 °/s.
+Une ligne par sujet : les défauts corrigés, sans leur analyse (causes, mesures avant / après, essais : `git log -p --
+docs/BUGFIXES.md`).
 
-### Corps : poches de mailles vides, traces des mailles couvertes (2026-12-03)
-- **Poche de mailles presque vides au bord d'un corps en mouvement** → seule une voisine remplissait une maille dont le fluide
-  n'occupe plus la moitié de sa place ; au fond d'une poche, presque vide elle aussi, elle ne lui donnait presque rien (moteur
-  4 temps : 48 000 sous-pas de conduction demandés) → la remplit la maille du côté du fluide la plus proche qui soit remplie au
-  moins à moitié, de proche en proche à travers la poche ; une donneuse cède au plus la moitié de son fluide, partagée au prorata
-  du manque et comptée aux débits de chaque face du chemin (`a_pocket_of_nearly_empty_cells_beside_a_moving_body_is_refilled` :
-  maille du fond remplie à 0.36 de sa place, 2e-9 avant).
-- **Pas refusés, trace d'une maille couverte sous zéro kelvin** (moteur 4 temps : −31 K à 0.012 s) → chaque corps échangeait sa
-  chaleur avec les mailles qu'il borde à partir de leur température du début du pas : une trace que bordent le vilebrequin et sa
-  bielle, de capacité quasi nulle, était tirée deux fois jusqu'à l'acier (577 K → −31 K) → chaque corps part de la température que
-  lui laissent les précédents (`a_trace_between_two_bodies_takes_their_temperature_without_overshooting` : 600 K → 300.02 K,
-  0.06 K avant).
-- **Trace à 2316 K après le transport** (même moteur, 0.088 s ; l'échange avec l'acier la passait ensuite sous zéro) → le
-  balayage reconstruit à la face (ordre 2) la température et la composition du fluide qui part ; une maille presque couverte que
-  le balayage vide à 99.9 % gardait l'écart, quelques kelvins, multiplié par mille → une maille qu'un corps couvre en partie et
-  que le balayage vide de plus de moitié envoie son fluide à sa température et à sa composition ; sans corps, rien ne change
-  (`a_cell_drained_by_the_transport_keeps_its_temperature` : 350 K gardés, 22 828 K avant).
-- Moteur 4 temps sur 5 s (relevé `stats`) : 12 pas refaits → 7, tous à l'ouverture de la lumière d'échappement (jet de 15 m/s
-  au-delà du nombre de Courant d'un pas choisi lumière fermée, repris à dt/4) ; allumé à chaque cycle, 6 → 6, tous à la lumière
-  (avant : deux traces). Les poches n'en causaient aucun.
-
-### Pas refusé : retour au bit près (2026-12-03)
-- **Chaleur du frottement des grains comptée par les essais refusés** → ce relevé cumulé gagnait celle de chaque essai refait, et en
-  prédicteur-correcteur celle du prédicteur (deux fois par pas) ; après une divergence, les itérations de Newton et du frottement
-  affichées étaient celles du dernier essai raté → elles reviennent avec l'état, comme le volume du changement de phase. Un pas
-  refusé à tous ses essais rend l'état au bit près, forces des corps, ressorts des contacts et débits suivis compris, dans les 18
-  scénarios et deux scènes à corps (contacts, corps chaud, vilebrequin dans une flamme)
-  (`a_refused_step_leaves_the_state_exactly_as_it_was`). Le GPU garde son état dans ses tampons et ne pose ces relevés qu'au pas
-  accepté.
-
-### Tas de poudre sur un bas ouvert : bords ouverts et changements d'état (2026-12-03)
-- **Tas de poudre noire qui diverge dès le lancement dans la fenêtre multiphasique**, pas dans la fenêtre d'expérience : l'écran de
-  départ y ouvrait le bas (« Outlet »), et le gaz qui sortait par ce bord au pied du tas accélérait sans fin — 1000 m/s en 18 pas,
-  puis pas effondré (1e-12 s) et divergence au 29e, à toute taille de grille (16 × 16 mailles pour 100 × 100 pixels en précision 10,
-  comme 100 × 100), avec les matériaux de l'utilisateur comme avec ceux par défaut → l'advection de la quantité de mouvement ne
-  touche pas les faces du bord : la seule pression accélérait celle où le fluide sort, tant que la maille voisine restait au-dessus
-  de la pression du dehors (gaz produit sur place) → à une face où il SORT plus vite que le centre de la maille, sa pression
-  statique gagne ½ ρ (w² − w_c²) (Bernoulli depuis le centre ; vitesses prédites, fixes pendant la résolution ; CPU et GPU). Sortie
-  sous 500 m/s ; sans sol, le souffle chasse 92 % du tas par le bas avant qu'il brûle
-  (`a_gunpowder_heap_on_an_open_bottom_has_no_runaway_jet`).
-- **Pas refaits en série** (100 × 100 à bas ouvert, dès 7 ms : 291 sur 1400 pas) → une trace d'eau de masse dénormale (3e-321 kg/m³)
-  a, dans l'échange entre groupes, une capacité plafonnée à 1e-300 J/K : a = dt G/C débordait, (T + a T_i)/(1 + a) = ∞/∞ = NaN, que
-  l'échange avec les grains propageait à la maille puis à la projection → T_g = T_i au-delà de a = 1e300 (le GPU écrivait déjà
-  T + (T_i − T) a/(1 + a)) (`a_denormal_trace_group_takes_the_interface_temperature_without_nan`).
-- **Pas refusé à tout dt** (100 × 100 à bas ouvert, 11 ms : eau liquide à −35 K) → la chaleur latente d'une évaporation se partage
-  entre le liquide et les groupes qui lui sont couplés au prorata de leurs capacités, mais celle du liquide, prise d'avant le
-  transfert, n'était portée que par le liquide qui reste : 97 % d'une eau évaporée d'un coup (Dalton), les autres groupes refroidis
-  de 10 K, le reste d'eau de 330 K → capacité du liquide qui reste (C_l − dm c_l), dans le partage comme dans l'équilibre de
-  Dalton ; CPU et GPU (`the_last_drops_of_an_evaporating_liquid_cool_no_more_than_the_air_around_them`).
-- **Pas refusé à tout dt** (100 × 100 à bas ouvert, 18 ms : poudre à 39 K dans des fumées à 2000 K) → les grains prenaient leur part
-  χ C_g de la chaleur latente de l'eau qui s'évaporait à côté d'eux, comme le gaz, mais ne la regagnaient que par leur surface
-  (`exchange_grains`, ~1 s) : 22 K de moins à chaque évaporation → les groupes granulaires restent hors du partage (λ fini), comme
-  `exchange_heat` les laisse déjà ; CPU et GPU (`grains_beside_evaporating_water_give_it_no_latent_heat`). Le 100 × 100 à bas ouvert
-  tient désormais 1400 pas (62 ms) sans pas refait. Le bas fermé non plus (1400 pas, 20 ms).
-
-### Corps et mécanismes : moteur 4 temps (2026-12-03)
-- **« Divergence » sans que le pas baisse** (`vrai_moteur_4_temps.exp`, 0.09 s) → le transport avait vidé de sa trace une maille
-  entièrement couverte ; sa masse volumique nulle donnait un pas nul à la borne de viscosité près des corps, nul aussi à dt/1024 →
-  les mailles entièrement couvertes, aux faces fermées, n'entrent plus dans cette borne.
-- **NaN dans tout le domaine** (même moteur, vers 0.4 s) → une pièce découvrait une maille qu'une autre couvrait sans qu'une face y
-  porte de fluide (4e-11 de fluide pour 8e-3 de place) : capacité quasi nulle derrière des faces ouvertes, 890 000 sous-pas de
-  conduction demandés, bornés à 2000 → sa voisine du côté du fluide la remplit (`carry_fluid`) ; au plafond de sous-pas, les liens
-  des nœuds trop raides sont ralentis au rapport que permet le sous-pas (`conduct`).
-- **Mécanisme perdu après un pas refait** (même moteur, 2.41 s : mesures du vilebrequin vides jusqu'à la fin, le fluide continuait
-  sans moteur) → le retour en arrière ne rendait pas les forces du fluide sur les corps ; refait à dt/4, le pas faisait avancer le
-  vilebrequin libre avec celles, NaN, du pas raté → elles reviennent avec l'état ; un corps ou un mécanisme non fini rend l'état
-  invalide.
-
-### Corps : symétrie (2026-12-03)
-- **Disque qui sédimente au milieu d'une cuve, qui tourne et dérive** (0.25 rad/s et 1.1 mm sur 28 cm ; 0.15 rad/s avant le bilan de
-  volume) → sur la diagonale d'un disque centré sur un nœud, deux voisines du côté du fluide sont à égalité exacte, et l'arrondi des
-  fractions départageait une maille et sa symétrique différemment (`push_target`) : poussé de biais dès le premier pas (5.6e-4 N/m),
-  le disque tournait → à égalité près de 1e-9, la première direction l'emporte des deux côtés : 1e-12 m sur 28 cm, 6e-9 rad/s.
-
-### Corps : bilan de volume des mailles balayées (2026-12-03)
-- **Bruit de pression des corps en mouvement dans l'eau, traînée fausse, sédimentation trop lente** : un disque qui suit le courant
-  (où toute force est un défaut) recevait de −12 à +10 ½ρU²d d'un pas à l'autre selon sa place dans sa maille ; un disque tiré à
-  Re = 20 traînait C_D 2.68 à 10 mailles par diamètre et 1.61 à 20 (2.05) ; un disque libre sédimentait 23 % trop lentement ; le
-  niveau de pression d'une cuve fermée d'eau où coule un disque oscillait de ±26 kPa → le fluide balayé dans une maille passait
-  aussitôt à UNE voisine (`push_fluid`) : juste en somme, faux maille par maille, la projection corrigeait l'écart à chaque pas →
-  le fluide qui avance avec le corps passe chaque face, moins l'aire exacte du corps qui la traverse pendant le pas
-  (`carry_fluid`) ; la projection tient la divergence du mélange fluide + corps : C_D 2.06 et 2.11 (1.93 dans un domaine ouvert,
-  comme un disque fixe), disque qui suit le courant à moins de 0.001 ½ρU²d, cuve fermée à ±1 kPa, saut de pression d'une sonde
-  près d'un disque tiré 9.87 → 0.23 Pa.
-- **Fausse source où deux corps de groupes différents se croisent** (15 % d'une maille par pas, pointes de 50 kPa dans l'air entre
-  deux pendules) : le mélange d'une face partagée prenait la vitesse du seul corps qui couvrait le plus la maille la plus couverte →
-  chaque corps prend sa part au prorata de la longueur de la face qu'il couvre seul (`for_face_shares`), la place que prend l'union
-  où un corps passe le bord d'un autre entre dans la projection (`body_overlap_source`).
-- **Masse emportée trop faible dans les mailles coupées** : le balayage PLIC lisait la masse volumique de la donneuse en m/α avec α
-  rapporté au fluide de la maille, et comptait en fractions de maille (une maille à moitié couverte que l'écoulement traverse
-  gardait la moitié de ce qui y entrait) → α de travail α (1 − α_c) ; disque fixe à Re = 20 : C_D 1.83 → 1.89.
-- **Bloc aligné sur la grille qui basculait en entrant à plat dans un bloc d'un autre groupe** (couple de 0.4 à 3.6 N·m/m en un pas,
-  16°, il retombait sur un coin) : l'air pincé entre leurs faces restait dans des mailles presque fermées (2.5 bar) → une maille
-  dont la place de fluide passe sous 0.1 % donne le fluide qui n'a pas pu en sortir à sa voisine du côté du fluide : il traverse
-  à plat (0.04°).
-- **Travail de la place balayée** : au seul p^{n+1}, que la projection anticipe, le gaz qu'un vilebrequin comprime en 49 pas
-  chauffait trop (p × 9.80 pour 9.52 adiabatique) → pression moyenne du pas, plus l'écart entre la place balayée et celle que la
-  projection précédente avait prévue (`body_planned_room`) : × 9.42 ; plus de travail dans les mailles entièrement couvertes, dont
-  la trace chauffait sans fin dans un bloc entré dans un autre.
-
-### Mesures (2026-12-02)
-- **Force sur un solide en mailles trop faible** (`force x | y sur <zone>`) : un cylindre de mailles adhérentes à Re = 20 traînait
-  C_D = 1.91 (10 mailles par diamètre) quand le bilan de quantité de mouvement d'une boîte qui l'entoure en donnait 2.23 ; on en
-  avait conclu qu'un bord courbe en escalier frotte moins qu'un cercle (le fluide « piégé dans les marches »), et l'allée de Kármán
-  traînait 1.24 → la mesure ne comptait, aux faces contre le solide, que la pression des mailles fluides voisines, et non leur
-  contrainte visqueuse normale (σ = −p + τ : τxx ou τyy, que le schéma applique à la maille par la face fermée contre le solide),
-  15 % de la traînée à Re = 20 → elle est comptée : 2.256 pour un bilan de 2.231. Un cylindre en escalier traîne autant qu'un
-  cylindre lisse (C_D 2.26 et 2.30 à 10 mailles par diamètre, 2.05 en milieu libre ; MESURES.md) ; l'allée de Kármán, 1.36.
-
-### Interface (2026-11-26)
-- **« Launch Simulation » muet, case « Multiphase solver » décochée** : depuis le 2026-11-19, `app.rs` ne lançait plus que la
-  fenêtre multiphasique ; la fenêtre monophasique (`FluidWindow`, `main_window.rs`) et le choix entre les deux (`SimWindow`)
-  restaient → fenêtre monophasique retirée (elle ne sert plus), avec la case et les réglages du monophasique de l'écran de départ
-  (fluide, viscosité, conductivités, itérations de pression, couleur et traceur des bords) ; `popups.rs`, inutilisé depuis le
-  2026-11-08, retiré. Le solveur monophasique reste, avec ses essais.
-
-### Bords ouverts, pas de temps (2026-11-27)
-- **Air aspiré par un bord ouvert qui s'emballe** (multiphasique, CPU et GPU) : une roue à aubes sous un jet, dans une cuve ouverte
-  en haut vidée par un puits fort (2 m/s) — une face du bord haut, contre la paroi gauche, aspirait l'air de plus en plus vite (30
-  m/s, puis 1000 m/s en 15 ms) ; même derrière un simple obstacle, la vitesse la plus grande montait sans fin (3.4 à 4.7 m/s en 2
-  s). Le bord imposait au fluide qui entre la pression statique du dehors : un filet plus rapide, à la pression plus basse en dedans
-  (Bernoulli), recevait plus d'énergie que ses voisins → à une face où le fluide du dehors ENTRE, sa pression totale est celle du
-  dehors : p = p_bord − ½ ρ v² (Bernoulli depuis le repos), v la vitesse de la face au début du pas (la vitesse prédite porte la
-  pesanteur du pas, que l'hydrostatique compense : avec elle, de l'air au repos sous des côtés ouverts se mettait à 0.1 m/s). L'air
-  aspiré à 1 m/s a en dedans la pression du dehors moins 0.602 Pa (½ ρ v²), l'écoulement derrière l'obstacle s'établit à 3.815 m/s,
-  l'air au repos sous des côtés ouverts reste à 5e-8 m/s, la roue sous le puits fort va au bout.
-- **Simulation figée sans message** : une vitesse qui monte vers la limite (1000 m/s) fait accepter des pas toujours plus courts
-  sans jamais d'état invalide — dt tombait à 1e-20 s, le temps n'avançait plus → sous 1e-12 s (quand ce n'est pas l'échéance qui
-  borne le pas), la simulation s'arrête : « le pas de temps s'effondre à t = … (dt = …) : une vitesse s'emballe (… m/s, la limite
-  est de 1000 m/s) ».
-
-### Bords ouverts (2026-11-26)
-- **Vent parasite des bords ouverts** (multiphasique) : de l'air au repos dans une cuve aux côtés ouverts se mettait en mouvement,
-  de plus en plus vite (4 mm/s après 5 s, sans fin). Le bord suivait l'hydrostatique d'une colonne d'air à masse volumique
-  constante, l'air intérieur celle de ρ(p), compressible : 1e-4 Pa d'écart au pied d'une colonne de 40 cm, qui ne s'annule jamais →
-  colonne compressible au second ordre, p = po + ρ_a Φ (1 + ½ ρ' Φ), plus le décalage de la demi-maille du haut de l'intérieur
-  (⅛ ρ_a ρ' (g dx)²), sur le CPU et le GPU : 7.6e-8 m/s après 5 s, au niveau des arrondis.
-
-### Corps et mécanismes (2026-11-27)
-- **Remplir une maille à demi couverte par un corps** (`remplir`, `allumer`, champs, pinceaux, cellules épinglées) la remplissait en
-  entier, comme si le corps n'y était pas : Σ m/ρ dépassait 1 − α_corps, d'où un pic de pression au pas suivant (la charge fraîche
-  d'un cylindre, posée contre le piston) → le remplissage prend la place que les corps laissent (`fill_pure`, `fill_mixture`).
-
-### Solides mobiles (2026-11-24 → 26)
-- **Raideur de contact qui suivait le pas** → le ressort ne rendait pas à la détente l'énergie de la compression (rebond à 0.29 pour
-  e = 0.8) → ressort figé pendant le contact, puis un ressort par contact réglé sur la vitesse d'approche (367bbc6).
-- **Amortisseur de contact explicite** : au-delà de ζ ≈ 0.5, il renvoyait le corps plus vite qu'il n'arrivait (1.9 → 11 m/s) →
-  implicite (367bbc6).
-- **Calibrage de l'amortisseur hors de l'ordre du calcul** : le corps entrait d'un pas entier dans l'obstacle avant toute force ; à
-  8 pas par période, cette entrée seule le renvoyait à e ≈ 0.85, ζ partait en butée et le rebond dépendait de l'instant d'entrée
-  (0.01 à 0.82 pour 0.8) → calibrage dans l'ordre du calcul, ressort qui part de zéro là où le contact est vu (367bbc6).
-- **Seize ressorts en parallèle sous un bloc posé sur des mailles solides** (tous les coins de mailles) → coins saillants
-  seulement ; **contact en coin trop rapide** (masse effective sans la rotation) → masse effective au point de contact (367bbc6).
-- **Eau qui fuyait à travers les bords du domaine** par le débit collé à un corps sur les faces de bord → faces intérieures
-  (367bbc6).
-- **Deux blocs empilés qui s'agitaient** : le contact entre les blocs prenait la raideur du contact bloc-sol (une raideur par corps
-  au lieu d'une par contact) ; signe de l'amortisseur inversé sur le second corps d'une paire ; détendre un ressort en gardant sa
-  force rendait de l'énergie (+20 % par détente au fond d'un rebond) (367bbc6).
-- **Film de fluide de quelques microns sous un bloc posé à plat** : à chaque frémissement du bloc, son volume variait de plusieurs
-  fois le sien en un pas, la détente y rendait la température négative (pas refaits sans fin, bloc relancé à 0.8 m/s, deux blocs
-  empilés non calculés en 25 minutes) → peau de contact de 0.4 maille (367bbc6).
-- **Traînée d'un corps en mouvement 2× trop forte et non convergente** (C_D 4.3 → 6.7 en raffinant) : le fluide collé au corps
-  comptait deux fois (déplacé et transporté) → débits relatifs, vitesse du mélange transportée (08a746e).
-- **Masse ajoutée comptée deux fois** (C_a 1.4–1.9) → frottement calculé sur la vitesse du mélange, linéarisé implicitement ;
-  **viscosité implicite qui explosait avec des corps en mouvement** (6000 m/s) → explicite près des corps (8b381c9).
-- **Cuve fermée d'huile où coule un disque** : le volume déplacé, anticipé par la projection, était pris pour une erreur de
-  fermeture (niveau à ±5 kPa) → `push_src` ; la pression des mailles entièrement couvertes tombait au plancher, la cavité partait
-  dans le sillage → `body_trace` (8b381c9).
-
-### Grains, lits, feux (2026-11-22 → 24)
-- **Jet de méthane qui s'éteignait en moins d'une seconde** (cuve fermée sur les côtés, la buse baignait dans les fumées) → côtés
-  ouverts, combustion au rythme du mélange (c440fef).
-- **Braséro dont la flamme s'éteignait en 1.3 s** : flamme décollée du lit, cinétique globale du méthane à la température moyenne
-  d'une maille de 1 cm (15 % brûlé) ; une boîte d'air ouverte sur les côtés à pression constante se mettait à 9 m/s → recharge au
-  centre, flammes de diffusion au rythme du mélange (`diffusion_mixing`), bords ouverts à pression HYDROSTATIQUE (d0b8017).
-- **Lits à deux pressions** : cellules quasi vides (σ' de 1e7 Pa sous une flamme), cellules de surface dont le poids poussait l'air
-  dans le tas, dilatation d'un squelette surtassé accumulée dans σ', frottement qui figeait σ', grilles posées après
-  l'initialisation, banc GPU qui ne copiait pas σ' ; pas fixé par des traces de grains (braséro en 14 600 pas au lieu de 6 500)
-  (b4c64e4).
-- **Suite de tests figée** (dix essais GPU, ou les deux essais de fenêtre, bloqués pour toujours) : plusieurs fils sur le
-  périphérique partagé → verrou `GPU_IO` (b4c64e4).
-- **Lit poussé par la traînée sans que son poids s'y oppose** (la pression du mélange portait tout le poids) ; une cellule tassée
-  décollée de son appui restait poreuse (le mélange s'y resserrait sans limite) (b7dd08f).
-- **Grain plus léger que l'eau qui remontait dans l'air** et y retombait (va-et-vient à 0.4 m/s, pas borné à 1.5 ms) ; **viscosité
-  explicite d'un liquide très visqueux contre l'air** (celle de la lave appliquée à des faces d'air : 100 m/s en quelques pas)
-  (7240465).
-- **Inversion e → T d'une trace de 1e-165 kg à −802 K** (capacité au carré hors de la plage f64, CPU) → forme adimensionnée
-  (162bda5).
-- **Pyrolyse 1 − e^(−k dt) en f32 avec annulation** (0.17 % d'écart en un pas pour la houille, GPU) (a08b55d).
-- **Pic à 3786 K après un pas court imposé par la chimie** : les vitesses de la projection vidaient une maille au pas suivant →
-  croissance du pas bornée à ×2 (a62145b).
-- **Couche de surface d'un lit qui le scellait** ; **reste d'énergie de la chimie donné à une trace** (7000 K sur le GPU) (46ede4f).
-- **Tas qui fluaient sans fin** (u* portait dt·g sur les faces de paroi, le frottement cisaillait la couche du fond) ; `tau_from`
-  d'une trace hors plage (T = −490 K, GPU) (310507f).
-- **Aire PLIC f32 instable** (~1 % perdu près d'un axe) ; **échange d'une trace qui débordait** (T = ∞, pas refait) (d51a6d4).
-
-### Solveur, flammes, GPU (2026-11-21 → 23)
-- **Fuite de mémoire GPU** : chaque solveur créait son instance et son périphérique, que le pilote ne rendait pas (30 solveurs : 82
-  → 440 Mo réservés) ; la suite s'arrêtait net (0xc0000409, « Not enough memory left ») → un périphérique par processus (5bfd344).
-- **CPU plus lent sur 16 fils que sur un seul**, résultats non reproductibles au-delà de 16 384 cellules (sommes de rayon) → groupe
-  de fils propre, sommes par blocs fixes : identique au bit près quel que soit le nombre de fils (a1d0c3e).
-- **Erreur de remplissage corrigée deux fois** (oscillateur neutre de 6 pas) : barrage de 1.9 kPa à 93 bar, vapeur à l'impact ;
-  flammes trop rapides (0.47–0.49 m/s) et boucle thermoacoustique → correction sur l'erreur qui restera après l'advection (de2a84a).
-- **Débits chimiques fantômes** (réactif absent avec un ordre négatif, traces qui bornaient les sous-pas) : coût ÷5 à ÷70 (8693448).
-- **Flammes non convergées en temps** : capteur de flamme dans les gaz brûlés, bloc thermique en sous-pas, borne de pas des flammes,
-  prédicteur-correcteur en option (bb33cf3, 4aaa624).
-- **Huile à 2000 K sur l'eau chaude** (670 pas refaits, 300 m/s, pause du GPU) : la cavité de vapeur comblait tout le déficit de
-  volume quel que soit dt ; borne de chaleur latente sur le seul liquide ; le p·ΔV d'une vapeur qui se condense allait à l'air
-  voisin (porté à 5000 K) (7cd112f).
-- **Une température par cellule mixte** : air des cellules mixtes porté à ~1900 K par de l'huile à 2000 K, vaporisation éclair
-  d'huile à 600 K sur l'eau → une température par groupe de phases ; en route, trace de liquide portée à 560 K par la condensation,
-  trace de vapeur de 1e-17 kg qui imposait χ = 1 à toute la cellule.
-- **Huile chaude au pinceau dans une cuve fermée** : Newton de pression linéarisé (poche recomprimée devenue puits, puis p < 0),
-  vitesses produites jamais contrôlées, cavités vides dans l'huile, T < 0 à la détente, chaleur latente extrapolée négative au-delà
-  de 1450 K, vaporisation d'un bloc quel que soit dt, grosse erreur de fermeture corrigée en un pas.
-- **Téléporteur** : seule la première source d'un bloc était servie, les autres détruisaient le fluide ; composition de la dernière
-  source ; GPU plafonné à 256 sources (1132f69).
-- **NaN du scénario « barrage »** → filet de sécurité (pas refait à dt/4, pause au lieu de NaN).
+- **Percolation : grilles d'une maille, maille en amont (2026-12-07)** : Air chauffé de 9.6 K juste en amont d'une grille, débit à
+  travers elle 10 % au-dessus d'Ergun.
+- **Corps : masse ajoutée qui croissait d'un pas à l'autre (2026-12-04)** : Masse ajoutée apparente qui croissait d'un pas à
+  l'autre.
+- **Corps : poches de mailles vides, traces des mailles couvertes (2026-12-03)** : Poche de mailles presque vides au bord d'un
+  corps en mouvement ; Pas refusés, trace d'une maille couverte sous zéro kelvin ; Trace à 2316 K après le transport.
+- **Pas refusé : retour au bit près (2026-12-03)** : Chaleur du frottement des grains comptée par les essais refusés.
+- **Tas de poudre sur un bas ouvert : bords ouverts et changements d'état (2026-12-03)** : Tas de poudre noire qui diverge dès le
+  lancement dans la fenêtre multiphasique ; Pas refaits en série ; Pas refusé à tout dt ; Pas refusé à tout dt.
+- **Corps et mécanismes : moteur 4 temps (2026-12-03)** : « Divergence » sans que le pas baisse ; NaN dans tout le domaine ;
+  Mécanisme perdu après un pas refait.
+- **Corps : symétrie (2026-12-03)** : Disque qui sédimente au milieu d'une cuve, qui tourne et dérive.
+- **Corps : bilan de volume des mailles balayées (2026-12-03)** : Bruit de pression des corps en mouvement dans l'eau, traînée
+  fausse, sédimentation trop lente ; Fausse source où deux corps de groupes différents se croisent ; Masse emportée trop faible
+  dans les mailles coupées ; Bloc aligné sur la grille qui basculait en entrant à plat dans un bloc d'un autre groupe ; Travail de
+  la place balayée.
+- **Mesures (2026-12-02)** : Force sur un solide en mailles trop faible.
+- **Interface (2026-11-26)** : « Launch Simulation » muet, case « Multiphase solver » décochée.
+- **Bords ouverts, pas de temps (2026-11-27)** : Air aspiré par un bord ouvert qui s'emballe ; Simulation figée sans message.
+- **Bords ouverts (2026-11-26)** : Vent parasite des bords ouverts.
+- **Corps et mécanismes (2026-11-27)** : Remplir une maille à demi couverte par un corps.
+- **Solides mobiles (2026-11-24 → 26)** : Raideur de contact qui suivait le pas ; Amortisseur de contact explicite ; Calibrage de
+  l'amortisseur hors de l'ordre du calcul ; Seize ressorts en parallèle sous un bloc posé sur des mailles solides ; contact en
+  coin trop rapide ; Eau qui fuyait à travers les bords du domaine ; Deux blocs empilés qui s'agitaient ; Film de fluide de
+  quelques microns sous un bloc posé à plat ; Traînée d'un corps en mouvement 2× trop forte et non convergente ; Masse ajoutée
+  comptée deux fois ; viscosité implicite qui explosait avec des corps en mouvement ; Cuve fermée d'huile où coule un disque.
+- **Grains, lits, feux (2026-11-22 → 24)** : Jet de méthane qui s'éteignait en moins d'une seconde ; Braséro dont la flamme
+  s'éteignait en 1.3 s ; Lits à deux pressions ; Suite de tests figée ; Lit poussé par la traînée sans que son poids s'y oppose ;
+  Grain plus léger que l'eau qui remontait dans l'air ; viscosité explicite d'un liquide très visqueux contre l'air ; Inversion e
+  → T d'une trace de 1e-165 kg à −802 K ; Pyrolyse 1 − e^(−k dt) en f32 avec annulation ; Pic à 3786 K après un pas court imposé
+  par la chimie ; Couche de surface d'un lit qui le scellait ; reste d'énergie de la chimie donné à une trace ; Tas qui fluaient
+  sans fin ; Aire PLIC f32 instable ; échange d'une trace qui débordait.
+- **Solveur, flammes, GPU (2026-11-21 → 23)** : Fuite de mémoire GPU ; CPU plus lent sur 16 fils que sur un seul ; Erreur de
+  remplissage corrigée deux fois ; Débits chimiques fantômes ; Flammes non convergées en temps ; Huile à 2000 K sur l'eau chaude ;
+  Une température par cellule mixte ; Huile chaude au pinceau dans une cuve fermée ; Téléporteur ; NaN du scénario « barrage ».

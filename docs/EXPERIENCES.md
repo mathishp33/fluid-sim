@@ -365,7 +365,7 @@ mesurer toutes les 10 ms : stats, T en (0.2, 0.1), moyenne p dans rect (0, 0) (0
   - `stats` : dt, itérations de pression, pas refaits, masse de chaque fluide, énergies cinétique et interne, T et p extrêmes,
     vitesse maximale, chaleur injectée, et, s'il y a de la chimie, chaleur de réaction, puissance chimique, énergie rayonnée et
     mailles où la chimie a atteint son plafond de sous-pas (« chimie tronquée », signalée aussi au journal la première fois).
-    Suivent les garde-fous numériques, nuls dans un calcul sain (AUDIT.md § 12 ; comptés par le CPU depuis le début du calcul ou
+    Suivent les garde-fous numériques, nuls dans un calcul sain (AUDIT.md § 5 ; comptés par le CPU depuis le début du calcul ou
     la reprise d'un état complet) : plancher d'énergie (mailles, énergie ajoutée), travail de pression borné (mailles, énergie
     créée), quantité de mouvement écrêtée (faces), diffusion des espèces limitée (flux) et sous-pas plafonnés, pas refaits pour un
     état invalide et pour le nombre de Courant.
@@ -545,6 +545,9 @@ allées au bout. `--sortie` change la racine des résultats ; `--fils` fixe le n
   sur une action. Les valeurs calculées `{…}` vont dans les actions, les durées, les nombres de tours, les seuils, les repères et
   `soit`, pas dans les autres commandes (période d'une répétition, instant d'une action datée, départ, mesures). Au-delà du
   troisième tour d'une boucle ou de la troisième fois d'une règle, le journal se tait (les comptes sont notés à la fin).
+- Son et vidéos : `micro` relève à chaque pas sur le CPU seulement (sur le GPU, `son` sur une mesure) ; `bord … absorbant` et
+  `réglage theta` font passer la scène au CPU ; les vidéos sont en MP4 si ffmpeg est trouvé (PATH, winget, `FLUIDSIM_FFMPEG`), en
+  GIF sinon.
 - Une ligne de débit est horizontale ou verticale (elle suit les faces des mailles) ; un débit à travers une ligne oblique se
   mesure en ligne brisée, par plusieurs mesures.
 - La commande `corps` pose des corps fixes, à mouvement imposé ou libres. Exemples : `experiences/piston.exp`,

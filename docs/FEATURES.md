@@ -22,7 +22,7 @@ première section.
   fils.
 - GPU résident (f32) : tout ce que fait le CPU (sauf les corps rigides libres), accord pas à pas à l'arrondi f32 près ; un seul
   périphérique par processus (fuite de mémoire corrigée).
-- Audit numérique (2026-12-09) et ses corrections (2026-12-10, AUDIT.md § 12), CPU et GPU : flux de masse et d'énergie cohérents aux
+- Audit numérique (2026-12-09) et ses corrections (2026-12-10, AUDIT.md § 5), CPU et GPU : flux de masse et d'énergie cohérents aux
   fronts thermiques, flux des bords, courbure par fonctions de hauteur, force capillaire de l'état transporté, viscosité
   harmonique et déviatorique, chauffage visqueux, pesanteur aux interfaces, bords ouverts transparents au cisaillement, normales
   MYC ; fermeture cohérente avec e(T) ; garde-fous numériques comptés ; pression −22 à −38 % d'itérations, frottement préconditionné
@@ -61,7 +61,7 @@ Voir GRANULAIRE.md.
 - Fluidisation des lits de 1 mm et plus ; lits de grains fins perméables à deux pressions (fluide des pores, contacts).
 - Jet de méthane dont la flamme tient à l'air libre (bords ouverts à pression hydrostatique, combustion au rythme du mélange).
 
-## Corps rigides et mécanismes (2026-11-24 → 12-16)
+## Corps rigides et mécanismes (2026-11-24 → 12-17)
 
 Voir SOLID.md.
 
@@ -72,7 +72,8 @@ Voir SOLID.md.
 - Étape 3 : corps LIBRES (axes bloqués, pivot, masse volumique propre), pression et corps résolus ensemble, force du fluide
   mesurable ; traînée des corps en mouvement corrigée (le fluide collé au corps comptait deux fois) ; mouvement intégré par
   saute-mouton à pas variable : un pendule libre ne perd que le travail de l'air, quel que soit le pas (2026-12-16).
-- Étape 4 : contacts (bords, solides fixes, autres corps ; restitution et frottement ; peau de contact).
+- Étape 4 : contacts (bords, solides fixes, autres corps ; restitution et frottement ; peau de contact). Choc de deux corps libres
+  amorti sur leur vitesse relative (2026-12-17) : restitution 0.799 pour 0.8 ; vitesses relevées à l'instant de la position.
 - Étape 5, chaleur : une température par corps, échangée avec le fluide qui le borde (option `à T`, mesure `corps n température`).
 - Étape 5, GPU : les corps FIXES se calculent sur le GPU (place du fluide, ouvertures des faces, glissement des faces coupées,
   chaleur des corps, force relue), accord CPU / GPU à l'arrondi f32 près (2026-12-16).
@@ -293,8 +294,10 @@ Voir EXPERIENCES.md.
 - Affichage « Vorticité » (rotationnel ∂v/∂x − ∂u/∂y rapporté à son maximum), dans les fenêtres, les images et les séries d'images
   des protocoles ; CPU et GPU.
 
-## Documentation et organisation (2026-11-26)
+## Documentation et organisation (2026-11-26 ; 2026-12-17)
 
+- Documentation élaguée le 2026-12-17 : journaux et analyses d'étapes faites (SOLID.md § 8, AUDIT.md, anciennes corrections de
+  BUGFIXES.md, feuille de route générique de FORLATER.md) ramenés à leur résultat, le détail dans l'historique git.
 - TODO trié et élagué ; MESURES.md (la simulation face aux références) et BUGFIXES.md (défauts connus et corrigés) ; documents
   rangés dans `docs/` ; README refait.
 - Code rangé en deux dossiers : `src/simulation/mono/` (monophasique) et `src/simulation/multi/` (multiphasique), lois de propriétés
