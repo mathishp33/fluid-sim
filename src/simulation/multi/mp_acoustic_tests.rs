@@ -627,7 +627,8 @@ fn the_123_problem_empties_its_middle_and_its_free_outlets_reflect_nothing() {
     let out: f64 = s.boundary_flux.iter().sum();
     let mass_err = (s.total_mass_all() - m0 - out) / m0;
     // bords : l'état de départ, à l'écart près que la détente de droite étale en aval (balayage PLIC dans l'ordre des indices :
-    // −3e-3 à 12 mailles du bord droit, −6e-5 à gauche, BUGFIXES.md) ; l'écart décroît jusqu'au bord, rien n'y est réfléchi
+    // −5e-5 à 12 mailles du bord droit, −1e-13 à gauche, BUGFIXES.md ; −3e-3 et −6e-5 sans la pression aux faces) ; l'écart
+    // décroît jusqu'au bord, rien n'y est réfléchi
     let dev = |i: usize| (s.p[s.idx(i, j)] / p0 - 1.0).abs();
     let (first, last) = (0, s.nx - 1);
     let edge = |x: f64| s.p[s.idx((x * s.nx as f64) as usize, j)] / p0 - 1.0;
@@ -739,9 +740,11 @@ fn an_oblique_shock_on_a_wedge_follows_the_theta_beta_mach_relation() {
 
 /// Tuyère de Laval plane (FORLATER.md S5, `experiences/tuyere_laval.exp`) : réservoir à 10 bar et 293 K, col de 2 cm, sortie de
 /// 4 cm, mailles de 2 mm. Débit bloqué au col (47.2 kg/s/m en écoulement unidimensionnel) et Mach de sortie de la relation
-/// aire–Mach (2.20), relevés sur la dernière milliseconde d'un régime établi. Mesuré : débit −6.3 % et Mach 1.96 à 2 mm, −5.1 %
-/// et 2.07 à 1 mm (`MAILLE_FINE`) ; extrapolés (Richardson, premier ordre) : −3.8 % — le coefficient de décharge d'un col plan à
-/// angle vif, ~0.96 — et Mach 2.18.
+/// aire–Mach (2.20), relevés sur la dernière milliseconde d'un régime établi. Mesuré : débit −7.4 % et Mach 1.97 à 2 mm, −6.0 %
+/// et 2.08 à 1 mm (`MAILLE_FINE`) ; extrapolés (Richardson, premier ordre) : −4.5 % — le coefficient de décharge d'un col plan à
+/// angle vif, ~0.96 — et Mach 2.19. (Densité transportée prise à la donneuse, avant la pression aux faces : −6.3 % et −5.1 %. Dans
+/// la détente du col, ρ décroît vers l'aval : la donneuse surestimait le flux ρ u de la face, ce qui compensait en partie la
+/// couche de paroi du premier ordre le long des parois inclinées.)
 #[test]
 fn a_laval_nozzle_chokes_and_reaches_its_area_mach_number() {
     let r = if std::env::var("MAILLE_FINE").is_ok() {
@@ -773,7 +776,7 @@ fn a_laval_nozzle_chokes_and_reaches_its_area_mach_number() {
         "tuyère : débit au col {q_col:.2} kg/s/m, en sortie {q_out:.2} (bloqué {m_dot:.2}, {:+.2} %) ; sortie : Mach {mach:.3} (aire–Mach {m_exit:.3}), p {pe:.0} Pa",
         100.0 * (q_col / m_dot - 1.0)
     );
-    let (tol_q, tol_m) = if std::env::var("MAILLE_FINE").is_ok() { (0.055, 0.06) } else { (0.07, 0.11) };
+    let (tol_q, tol_m) = if std::env::var("MAILLE_FINE").is_ok() { (0.065, 0.06) } else { (0.08, 0.11) };
     assert!((q_col / m_dot - 1.0).abs() < tol_q && (q_out / q_col - 1.0).abs() < 0.01, "débits {q_col}, {q_out} pour {m_dot}");
     assert!((mach / m_exit - 1.0).abs() < tol_m, "Mach de sortie {mach} pour {m_exit}");
     assert!(s.diag.rollback_state + s.diag.rollback_courant < 20, "pas refaits {}", s.diag.rollback_state);

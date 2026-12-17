@@ -125,6 +125,7 @@ poser d'autres) :
 | `itérations_frottement` | 3000 | entier, 10 à 100000 | plafond d'itérations du gradient conjugué du frottement des grains. |
 | **Transport** | | | |
 | `transport_conservatif` (aussi `quantité_de_mouvement_conservative`) | oui | oui, non | transport de la quantité de mouvement par les flux de masse (sinon semi-lagrangien). |
+| `pression_aux_faces` | oui | oui, non | la masse volumique transportée est celle de l'état reconstruit à la face, ρ(p, T) (second ordre à travers un choc) ; sinon la pression de la maille donneuse. |
 | `maccormack` | non | oui, non | semi-lagrangien moins diffusif, qui crée de l'énergie cinétique entre l'eau et l'air (sans transport conservatif seulement). |
 | `prédicteur_correcteur` | non | oui, non | masses et énergie transportées par la moyenne des vitesses du début et de la fin du pas (≈ 2 fois plus lent). |
 | `chaleur_cinétique` (aussi `énergie_cinétique_du_schéma`) | oui | oui, non | l'énergie cinétique que le transport et la projection perdent ou créent va à l'énergie interne. |

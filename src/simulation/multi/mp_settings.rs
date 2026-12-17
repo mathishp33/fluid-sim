@@ -142,7 +142,7 @@ const FLAMES: &str = "Flammes";
 const BOILING: &str = "Ébullition";
 const HEATING: &str = "Chauffage";
 
-static TABLE: [Setting; 42] = [
+static TABLE: [Setting; 43] = [
     // ---- pas de temps
     setting!(
         "cfl", ["courant"], STEP, "Nombre de Courant de l'écoulement",
@@ -243,6 +243,12 @@ static TABLE: [Setting; 42] = [
         "transport_conservatif", ["quantité_de_mouvement_conservative"], TRANSPORT, "Quantité de mouvement conservative",
         Unit::None, Kind::Bool, Where::Both, flag!(conservative_momentum),
         "transport de la quantité de mouvement par les flux de masse (sinon semi-lagrangien)",
+    ),
+    setting!(
+        "pression_aux_faces", [], TRANSPORT, "Pression reconstruite aux faces",
+        Unit::None, Kind::Bool, Where::Both, flag!(face_pressure),
+        "la masse volumique transportée est celle de l'état reconstruit à la face, ρ(p, T) (second ordre à travers un choc) ; sinon \
+         la pression de la maille donneuse",
     ),
     setting!(
         "maccormack", [], TRANSPORT, "MacCormack (semi-lagrangien)",

@@ -147,7 +147,7 @@ impl MultiphaseSim {
     }
 
     fn plic_sweep_in(&mut self, dir: usize, dt: f64, aw: &mut Vec<Vec<f64>>, sc: &mut PlicScratch) {
-        let PlicScratch { an, ag, ad, agn, plic, ff, donor, recv, inflow_ghost, ghost_t, face_t, face_g, t_old, outsum, bval, bkind } = sc;
+        let PlicScratch { an, ag, ad, agn, plic, ff, donor, recv, inflow_ghost, ghost_t, face_t, face_p, face_g, t_old, outsum, bval, bkind } = sc;
         let (nx, ny) = (self.nx, self.ny);
         let np = self.reg.phases.len();
         // groupes de phases miscibles : un groupe se comporte comme UNE phase pour l'interface (pas d'interface entre membres miscibles)
@@ -257,6 +257,8 @@ impl MultiphaseSim {
         refill(ghost_t, nf, self.t_ambient);
         // température reconstruite à la face (MUSCL, limiteur de van Leer) ; NaN = celle de la cellule donneuse
         refill(face_t, nf, f64::NAN);
+        // pression reconstruite à la face, de même (réglage `face_pressure`) ; NaN = celle de la cellule donneuse
+        refill(face_p, nf, f64::NAN);
         // groupe concerné par la reconstruction de la face (le seul présent à 99 % dans les trois cellules)
         refill(face_g, nf, usize::MAX);
         t_old.clone_from(&self.tg);
@@ -269,6 +271,7 @@ impl MultiphaseSim {
             let ffp = SyncPtr(ff.as_mut_ptr());
             let (dop, rcp, igp) = (SyncPtr(donor.as_mut_ptr()), SyncPtr(recv.as_mut_ptr()), SyncPtr(inflow_ghost.as_mut_ptr()));
             let (gtp, ftp, fgp) = (SyncPtr(ghost_t.as_mut_ptr()), SyncPtr(face_t.as_mut_ptr()), SyncPtr(face_g.as_mut_ptr()));
+            let fpp = SyncPtr(face_p.as_mut_ptr());
             let (an, ag, agn, plic, t_old, groups, disp, nd, drained) = (&an, &ag, &agn, &plic, &t_old, &groups, &disp, &nd, &drained);
             let this = &*self;
             for_rows(fj, fi, MIN_HEAVY, |fj_| {
@@ -385,6 +388,12 @@ impl MultiphaseSim {
                                     *ftp.at(f) = td + 0.5 * (1.0 - xi) * van_leer(td - tu, tr - td);
                                     *fgp.at(f) = gs;
                                 }
+                                // pression aussi : la masse volumique du flux est celle de l'état reconstruit, ρ(p_f, T_f) — à travers
+                                // un choc, p et T sautent ensemble ; avec la seule température, ρ restait au premier ordre
+                                if this.face_pressure {
+                                    let (pu, pd, pr) = (this.p[uc], this.p[dc], this.p[rcv]);
+                                    unsafe { *fpp.at(f) = pd + 0.5 * (1.0 - xi) * van_leer(pd - pu, pr - pd) };
+                                }
                             }
                             // flux du groupe → membres, au prorata de leur composition (reconstruite à la face si possible)
                             for g in 0..ng {
@@ -474,6 +483,7 @@ impl MultiphaseSim {
             let fap = SyncPtr(self.flux_acc.as_mut_ptr());
             let (bvp, bkp) = (SyncPtr(bval.as_mut_ptr()), SyncPtr(bkind.as_mut_ptr()));
             let (ffr, dr, rr, igr, gtr, ftr, fgr, t_old) = (&ff, &donor, &recv, &inflow_ghost, &ghost_t, &face_t, &face_g, &t_old);
+            let fpr = &face_p;
             let this = &*self;
             let (lines, len) = if dir == 0 { (ny, fi) } else { (nx, fj) };
             for_rows(lines, len, MIN_HEAVY, |line| {
@@ -540,7 +550,13 @@ impl MultiphaseSim {
                                     // emportait le volume f_k tf/T̄ : vitesse parasite de 7 % (front 293 → 600 K), 14 % (→ 1200 K), sans
                                     // convergence en dt.
                                     let tb = tbar[gk];
-                                    let q = if tb.is_finite() && tb > 0.0 && tf != tb { ph.rho(this.p[d], tf) / ph.rho(this.p[d], tb) } else { 1.0 };
+                                    // (pression reconstruite à la face, celle de la donneuse sinon)
+                                    let pf = if fgr[f] == gk && fpr[f].is_finite() { fpr[f] } else { this.p[d] };
+                                    let q = if tb.is_finite() && tb > 0.0 && (tf != tb || pf != this.p[d]) {
+                                        ph.rho(pf, tf) / ph.rho(this.p[d], tb)
+                                    } else {
+                                        1.0
+                                    };
                                     if q.is_finite() && q > 0.0 { rho * q } else { rho }
                                 } else {
                                     ph.rho(this.p[d], tf)
@@ -716,6 +732,7 @@ pub(crate) struct PlicScratch {
     inflow_ghost: Vec<bool>,
     ghost_t: Vec<f64>,
     face_t: Vec<f64>,
+    face_p: Vec<f64>,
     face_g: Vec<usize>,
     t_old: Vec<Vec<f64>>,
     outsum: Vec<f64>,

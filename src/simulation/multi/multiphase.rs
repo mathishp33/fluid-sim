@@ -239,6 +239,9 @@ pub struct MultiphaseSim {
     pub flux_acc: Vec<f64>,
     /// advection de la quantité de mouvement conservative, cohérente avec les flux de masse du VOF (défaut) ; false = semi-lagrangien
     pub conservative_momentum: bool,
+    /// transport des masses : pression reconstruite aux faces (MUSCL), comme la température — la masse volumique du flux est celle de
+    /// l'état reconstruit ρ(p_f, T_f), au second ordre à travers un choc ; false : la pression de la donneuse
+    pub face_pressure: bool,
     /// énergie cinétique perdue ou créée par le schéma (transport, projection, remise à zéro des mailles épinglées) rendue à
     /// l'énergie interne (`mp_kinetic.rs`) ; false : comportement d'avant le 2026-12-11 (comparaisons)
     pub kinetic_heat: bool,
@@ -557,6 +560,7 @@ impl MultiphaseSim {
             flux_slot_v: vec![],
             flux_acc: vec![],
             conservative_momentum: true,
+            face_pressure: true,
             kinetic_heat: true,
             predictor_corrector: false,
             flame_thermo_substeps: 4,

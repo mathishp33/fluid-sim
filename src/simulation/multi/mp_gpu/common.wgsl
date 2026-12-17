@@ -28,7 +28,7 @@ struct Params {
     ns_l: u32, ns_r: u32, ns_b: u32, ns_t: u32,   // paroi adhérente (non-glissement) de chaque côté (1), sinon glissement libre (0)
     uw_l: f32, uw_r: f32, uw_b: f32, uw_t: f32,   // sa vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut)
     pblo_l: f32, pblo_r: f32, pblo_b: f32, pblo_t: f32,   // reste de la pression des bords ouverts : p − pb_* (pb_rel)
-    body_speed: f32, cfl_grains: f32, cfl_ac: f32, bres2: f32,   // vitesse maximale de la surface des corps en mouvement (pas de temps) ; Courant des grains ; Courant acoustique (0 : sans) ; réserve
+    body_speed: f32, cfl_grains: f32, cfl_ac: f32, face_p: f32,   // vitesse maximale de la surface des corps en mouvement (pas de temps) ; Courant des grains ; Courant acoustique (0 : sans) ; pression reconstruite aux faces (1 : oui)
     t_min: f32, t_max: f32, cap_trace: f32, bres3: f32,   // bornes de T d'un état valide ; capacité d'une maille presque vide (borne acoustique ; 3e38 : sans) ; réserve
 };
 // drapeaux (Params.flags)

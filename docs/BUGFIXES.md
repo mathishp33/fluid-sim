@@ -102,7 +102,12 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   Newton s'emballe (90 bar, 1660 m/s), le pas est refusé et refait au quart. Le calcul reste juste. Avec la borne acoustique, le
   refus ne tient plus à la limite de vitesse : l'écrêtage du travail de pression qui l'accompagne rend le pas invalide (S3). Sans
   elle, l'écrêtage agit en silence, compté dans `pw_clipped`.
-- **Problème « 1-2-3 »** (deux détentes, quasi-vide au milieu) : 167 Pa au milieu pour 190 (−12 %, schéma du premier ordre).
+- **Problème « 1-2-3 »** (deux détentes, quasi-vide au milieu) : 228 Pa au milieu pour 190.5 (+20 %, sur les 2 à 3 mailles où
+  p ≈ 0.005 p₀ ; −12 % avant la pression aux faces, FORLATER.md S5 b), pour des écarts L1 de 0.5 % ailleurs.
+- **Parois inclinées sur la grille, écoulements rapides** : couche de paroi du premier ordre. Le choc oblique d'un dièdre à Mach 3
+  sort 2.3° trop ouvert à 6.25 mm, 1° à 3.125 mm, avec une rampe en corps comme en escalier de mailles ; un col de tuyère perd
+  6 à 7 % de débit. Le polygone lisse réduit l'écart sur une rampe (p₂ +2.3 %, +3.7 % en corps), mais sa paroi adhère et
+  rétrécit un col (−16 %). Paroi lisse glissante essayée, divergente sans ouvertures de faces (FORLATER.md S5 b, S7).
 - **Boîte emplie par une réserve à 3 bar : +0.2 % d'énergie** (`a_reserve_gives_a_closed_box_its_total_enthalpy`) : +531 J/kg
   en maille de 1 cm, +594 en 0.5 cm, sur le GPU +929 et +589. Indépendant de la maille et de l'énergie cinétique du schéma (§ 2) :
   à 1.5 bar, l'écart tombe à +59 J/kg en 0.5 cm. Avant le 2026-12-11, l'erreur de l'énergie cinétique, de signe opposé, le
@@ -114,8 +119,8 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
   s'emplit 10 % moins vite, sans changer l'état final.
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
-  l'air. Dans un écoulement rapide vers +x, une détente s'étale en aval bien plus que vers −x (problème « 1-2-3 » : −3e-3 à
-  12 mailles de la sortie de droite contre −6e-5 à gauche). Une maille qui se vide peut garder une énergie hors des températures en jeu (limiteur essayé et écarté, § 2,
+  l'air. Dans un écoulement rapide vers +x, une détente s'étale en aval bien plus que vers −x (problème « 1-2-3 » : −5e-5 à
+  12 mailles de la sortie de droite contre −1e-13 à gauche ; −3e-3 et −6e-5 sans la pression aux faces). Une maille qui se vide peut garder une énergie hors des températures en jeu (limiteur essayé et écarté, § 2,
   « Leidenfrost »).
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
   dans un Poiseuille qui sort).

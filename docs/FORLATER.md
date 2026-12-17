@@ -158,11 +158,36 @@ Riemann est déjà dans les essais).
   - jet plan sous-détendu (`jet_sous_detendu.exp`, réservoir à 5 bar, fente de 1 cm) : exemple seulement ; les cellules de choc
     se voient à la sortie de la fente. La relation du disque de Mach, x/D ≈ 0.67 √(p0/pa) (Crist, Sherman & Glass 1966), est
     celle d'un jet rond : à reprendre avec l'axisymétrique (S7).
+- **S5 b — Pression reconstruite aux faces. Faite le 2026-12-17**, CPU et GPU (`réglage pression_aux_faces`, oui par défaut) :
+  - Le flux de masse d'une face vaut m_f = f_k (m/α)_d q, q = ρ(p_f, T_f)/ρ(p_d, T̄_d) : la masse volumique de l'état reconstruit
+    à la face. T_f l'était déjà (MUSCL, van Leer) ; p_f restait celle de la donneuse, au premier ordre. Désormais
+    p_f = p_d + ½ (1 − ξ) φ_vL(p_d − p_u, p_r − p_d), même limiteur et même facteur de Courant que T_f, dans la branche « lisse »
+    du balayage (donneuse, amont et receveuse d'un seul groupe à 99 %). Hors d'elle, p_f = p_d.
+  - Le flux d'énergie m_f e_k(T_f) suit la même masse : la cohérence masse–énergie (AUDIT.md A1) reste exacte. L'état de face
+    (p_f, T_f) est borné par ses voisins (TVD), ρ(p_f, T_f) > 0.
+  - Comparé : (a) donneuse, premier ordre ; (b) ρ reconstruite directement (MUSCL sur ρ) ; (c) p et T reconstruites, retenue.
+    (b) casse l'équilibre de pression d'un contact (ρ et T sautent ensemble, p non : reconstruire ρ seule y crée une pression de
+    face fausse, Abgrall 1996). (c) garde p uniforme à un contact (φ_vL = 0 sur p) et ne change que ce qui varie : la masse
+    volumique de face dans une onde de pression.
+  - Mesuré (400 mailles par mètre, borne acoustique 0.5) : « 1-2-3 », écarts L1 p 0.52 % et u 0.36 % (1.44 et 0.84 avant) ;
+    bords libres −1e-13 et −5e-5 (−6e-5 et −3e-3) ; Mach 10 réfléchi, plateau à −0.00 % et ρ à −0.07 % (−0.34 et −0.26) ; Lax,
+    écarts L1 ρ, u, p 0.53, 0.73, 0.47 % (0.58, 0.88, 0.58) ; Mach 3, 0.34, 0.53, 0.30 % (0.45, 0.82, 0.40), gaz moteur détendu
+    −0.53 % (−0.95), contact 1.4 cm plus près ; Sod, plateau à 4e-5 (2e-5). Le milieu du « 1-2-3 », un quasi-vide, passe de
+    167 Pa à 228 Pa pour 190.5 : l'écart s'y inverse (−12 % → +20 %), sur 2 à 3 mailles où p ≈ 0.005 p₀.
+  - En 2D, rien ne change : dièdre β 34.55°, p₂ +3.66 % à 6.25 mm (34.44°, +3.5 %), 33.28° et +1.54 % à 3.125 mm ; tuyère
+    −7.4 % et Mach 1.97 à 2 mm, −6.0 % et 2.08 à 1 mm (−6.3 et −5.1 % avant : la donneuse surestimait ρ u dans la détente du col).
+    L'erreur y est la couche de paroi du premier ordre le long d'une paroi inclinée sur la grille : une rampe en escalier de mailles
+    solides donne le même β (34.32°) que la rampe en corps aux bords lissés. Une rampe en polygone lisse (frontière immergée) la
+    réduit à 34.30° et +2.3 %, mais sa paroi adhère : dans une tuyère, le col rétrécit (−16 %). Une paroi lisse GLISSANTE (seule la
+    vitesse normale imposée) a été essayée : elle diverge (mailles coupées en pointillés vivantes / mortes le long de la paroi,
+    dont la projection dissipe la vitesse tangentielle en chaleur, 5000 K). Il faudrait des ouvertures de faces dans la projection
+    et le transport (mailles coupées de Cartésien, comme les corps) : S7.
 - **S6 — Miroir GPU** de chaque étape, avec les essais d'accord CPU / GPU comme aujourd'hui (le f32 suffit aux chocs).
 - **S7 — Plus tard** :
   - 2D axisymétrique : tuyères et fusées, vrai gain de réalisme ; termes de métrique dans tous les opérateurs, gros chantier ;
   - loi d'état NASG pour les chocs dans les liquides (AUDIT.md C5 c) ;
-  - gaz réel et dissociation au-delà de 3000 K (l'option des radicaux existe).
+  - gaz réel et dissociation au-delà de 3000 K (l'option des radicaux existe) ;
+  - parois inclinées du second ordre : solides lisses glissants à ouvertures de faces (mailles coupées, S5 b).
 
 ### 4. Étapes : acoustique
 
@@ -217,7 +242,8 @@ Riemann est déjà dans les essais).
 1. S1 (une masse de face), avec Sod en essai : fait le 2026-12-16.
 2. S2 / A2 (borne acoustique), puis les tubes de Lax et de Mach 3 en essais : fait le 2026-12-17.
 3. A1, A3, A4 (schéma θ, bord à impédance, spectre et WAV), et A5.
-4. S3, S4 (chocs forts, bords supersoniques), puis S5 (dièdre, marche, tuyère, jet) : faits le 2026-12-17.
+4. S3, S4 (chocs forts, bords supersoniques), puis S5 (dièdre, marche, tuyère, jet), S5 b (pression aux faces) : faits le
+   2026-12-17.
 5. Le miroir GPU à chaque étape.
 6. Plus tard : axisymétrie, NASG, Ffowcs Williams–Hawkings.
 

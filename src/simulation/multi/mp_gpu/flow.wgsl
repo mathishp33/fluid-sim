@@ -1253,6 +1253,11 @@ fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
         let tu = tgrp(gs, uc); let td = tgrp(gs, dc); let tr = tgrp(gs, rc);
         S[O_ftf + f] = td + 0.5 * (1.0 - xi) * van_leer(td - tu, tr - td);
         S[O_ftg + f] = f32(gs);
+        // pression aussi (réglage `face_pressure`, miroir de plic_sweep) : la masse volumique du flux est ρ(p_f, T_f)
+        if (P.face_p > 0.5) {
+            let pu = S[O_prel + uc]; let pd = S[O_prel + dc]; let pr = S[O_prel + rc];
+            S[O_ffp + f] = pd + 0.5 * (1.0 - xi) * van_leer(pd - pu, pr - pd);
+        }
     }
     for (var gi = 0u; gi < ng; gi++) {
         if (fg[gi] <= 0.0) { continue; }
@@ -1356,8 +1361,12 @@ fn k_sweep_seq(@builtin(global_invocation_id) g: vec3<u32>) {
                         rho_d = qq;
                         // masse du flux cohérente avec son énergie (AUDIT.md A1) : volume f_k à t_d, écart de remplissage gardé
                         let tb = tbar[group_k(k)];
-                        if (tb > 0.0 && t_d != tb) {
-                            let q = rho_k(k, S[O_prel + dc], t_d) / rho_k(k, S[O_prel + dc], tb);
+                        // (pression reconstruite à la face, celle de la donneuse sinon)
+                        let pdc = S[O_prel + dc];
+                        var pf = pdc;
+                        if (P.face_p > 0.5 && S[O_ftf + f] > 0.0 && S[O_ftg + f] == f32(group_k(k))) { pf = S[O_ffp + f]; }
+                        if (tb > 0.0 && (t_d != tb || pf != pdc)) {
+                            let q = rho_k(k, pf, t_d) / rho_k(k, pdc, tb);
                             if (q > 0.0 && q < 1e30) { rho_d = qq * q; }
                         }
                     }

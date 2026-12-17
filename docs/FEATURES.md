@@ -268,10 +268,13 @@ Voir EXPERIENCES.md.
   (`température_min`, `température_max`) ; avec la borne acoustique, un écrêtage du travail de pression hors d'une maille presque
   vide refait le pas (une compression qu'un pas ne résout pas) ; entrée supersonique (`bord … entrée (vx, vy) à T à p` : tout
   l'état entrant imposé) et sortie libre (`bord … sortie libre` : rien d'imposé). Choc réfléchi de Mach 10 à 0.3 % de
-  Rankine–Hugoniot (6000 K derrière le choc), problème « 1-2-3 » à 1.4 % (L1).
+  Rankine–Hugoniot (6000 K derrière le choc), problème « 1-2-3 » à 1.4 % (L1) — 0.07 % et 0.5 % avec la pression aux faces.
 - Validations 2D des écoulements rapides (2026-12-17, FORLATER.md S5) : composant `soufflerie_supersonique.exp` ; choc oblique
   d'un dièdre (β à 1° de θ–β–M à 3.125 mm, premier ordre), marche à Mach 3 de Woodward & Colella (pression d'arrêt à −2.6 %),
-  tuyère de Laval plane (débit bloqué, Mach de sortie 2.18 extrapolé pour 2.20), jet plan sous-détendu (exemple).
+  tuyère de Laval plane (débit bloqué, Mach de sortie 2.19 extrapolé pour 2.20), jet plan sous-détendu (exemple).
+- Pression reconstruite aux faces (2026-12-17, FORLATER.md S5 b), CPU et GPU, `réglage pression_aux_faces` (oui par défaut) : la
+  masse volumique transportée est celle de l'état de face, ρ(p_f, T_f), p_f reconstruite comme T_f (van Leer) ; problème
+  « 1-2-3 » à 0.5 % en L1 (1.4 % avant), choc réfléchi de Mach 10 à 0.07 % de Rankine–Hugoniot (0.3 %).
 
 ## Interface, matériaux, état
 

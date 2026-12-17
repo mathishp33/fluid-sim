@@ -548,7 +548,7 @@ impl MultiphaseGpu {
         }
         sl.add("scale", np * n);
         sl.add("fl_vol", nf * np);
-        for name in ["fdon", "frcv", "fghost", "ftf", "ftg"] {
+        for name in ["fdon", "frcv", "fghost", "ftf", "ftg", "ffp"] {
             sl.add(name, nf);
         }
         sl.add("mfx", nfu);
@@ -1729,6 +1729,7 @@ impl MultiphaseGpu {
         w[84] = f(if sim.has_moving_bodies() { sim.body_surface_speed() } else { 0.0 });
         w[85] = f(sim.cfl_grains);
         w[86] = f(sim.cfl_acoustic);
+        w[87] = f(if sim.face_pressure { 1.0 } else { 0.0 });
         // bornes de la température d'un état valide ; borne acoustique : capacité des mailles presque vides (`trace_capacity`)
         w[88] = f(sim.t_min);
         w[89] = f(sim.t_max);
