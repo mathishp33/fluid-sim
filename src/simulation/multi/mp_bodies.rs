@@ -5104,7 +5104,8 @@ mod tests {
         assert!(b.vel[0] > a.vel[0], "pas de choc");
         // la traînée de l'air freine un peu les deux disques
         assert!((p1 / p0 - 1.0).abs() < 0.03, "quantité de mouvement ×{}", p1 / p0);
-        assert!((e_eff / e - 1.0).abs() < 0.1, "restitution {e_eff} au lieu de {e}");
+        // (amortisseur de la paire sur la vitesse relative, vers leur centre de masse : 0.799 ; 0.777 avant)
+        assert!((e_eff / e - 1.0).abs() < 0.02, "restitution {e_eff} au lieu de {e}");
         assert!(a.vel[1].abs() < 0.01 && b.vel[1].abs() < 0.01, "choc frontal dévié");
     }
 

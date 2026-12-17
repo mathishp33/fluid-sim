@@ -433,12 +433,34 @@ impl MultiphaseSim {
                 None => b.restitution,
             };
             let zeta = damping_for_restitution(restitution, 2.0 * std::f64::consts::PI / (w * dt));
-            let (ks, mut cs) = (m * w2, 2.0 * zeta * m * w);
-            if free_other.is_some() {
-                // deux corps libres : chacun voit la vitesse de l'autre au pas précédent ; au-delà de c dt = m, leurs vitesses
-                // s'échangeraient d'un pas à l'autre au lieu de s'égaliser
-                cs = cs.min(m / dt);
-            }
+            let (ks, cs) = (m * w2, 2.0 * zeta * m * w);
+            // Deux corps libres (hors d'un même groupe de liaisons) : l'amortisseur agit sur leur vitesse RELATIVE. Chacun, implicite
+            // sur sa seule vitesse, relaxe vers la vitesse normale du centre de masse de la paire, V_c = (i_l v_k + i_k v_l)/(i_k + i_l)
+            // (i = 1/masse effective au point de contact), avec c_k = c (i_k + i_l)/i_k : M_k (v_k' − v_k)/dt = −c_k (v_k' − V_c)
+            // donne v_k' − V_c = (v_k − V_c)/(1 + c dt/μ), μ la masse de la paire — la vitesse relative s'amortit comme celle d'un corps
+            // contre un mur (la loi de restitution est réglée pour elle), la quantité de mouvement de la paire est gardée. Avant,
+            // chacun voyait la vitesse de l'autre au pas précédent, c plafonné à m/dt : choc frontal de deux disques à e = 0.777 pour
+            // 0.8.
+            let pair_relax = free_other.filter(|&l| {
+                !matches!((mob.slot[k], mob.slot[l]), (Some((gk, _)), Some((gl, _))) if gk == gl)
+            });
+            let single = |j: usize, d: [f64; 2]| -> f64 {
+                let bj = &self.bodies[j];
+                let (mj, ij) = (self.body_mass(j), self.body_inertia(j));
+                if let Some((gi, mm)) = mob.slot[j] {
+                    let (n, wm) = (&mob.groups[gi].0, &mob.groups[gi].1);
+                    let ej = [d[0], d[1], cross(sub(c.point, bj.pos), d)];
+                    let dd = 3 * n;
+                    return (0..3).map(|r| (0..3).map(|q| ej[r] * wm[(3 * mm + r) * dd + 3 * mm + q] * ej[q]).sum::<f64>()).sum();
+                }
+                match bj.pivot {
+                    Some(q) => {
+                        let gq = sub(bj.pos, q);
+                        cross(sub(c.point, q), d).powi(2) / (ij + mj * dot(gq, gq)).max(1e-300)
+                    }
+                    None => 1.0 / mj + cross(sub(c.point, bj.pos), d).powi(2) / ij.max(1e-300),
+                }
+            };
             let vo = c.other().map_or([0.0, 0.0], |l| self.bodies[l].velocity_at(c.point));
             let vb = b.velocity_at(c.point);
             let vr = sub(vb, vo);
@@ -448,23 +470,33 @@ impl MultiphaseSim {
             let fnrm = (ks * (c.depth - offset)).max(0.0);
             if vn < 0.0 {
                 let ek = [c.normal[0], c.normal[1], cross(sub(c.point, b.pos), c.normal)];
-                let von = dot(vo, c.normal);
+                let (von, vkn) = (dot(vo, c.normal), dot(vb, c.normal));
+                // cible le long de n et coefficients de k et de l (paire libre : centre de masse de la paire, `pair_relax`)
+                let (target, ck, cl) = match pair_relax {
+                    Some(l) => {
+                        let (ik, il) = (single(k, c.normal), single(l, c.normal));
+                        let s = (ik + il).max(1e-300);
+                        ((il * vkn + ik * von) / s, cs * s / ik.max(1e-300), cs * s / il.max(1e-300))
+                    }
+                    None => (von, cs, cs),
+                };
                 for r in 0..3 {
                     for q in 0..3 {
-                        damp[k][r][q] += cs * ek[r] * ek[q];
+                        damp[k][r][q] += ck * ek[r] * ek[q];
                     }
-                    f[k][r] += cs * von * ek[r];
+                    f[k][r] += ck * target * ek[r];
                 }
                 if let Some(l) = free_other {
                     let bl = &self.bodies[l];
                     let el = [-c.normal[0], -c.normal[1], -cross(sub(c.point, bl.pos), c.normal)];
-                    let vkn = dot(vb, c.normal);
+                    // (cible de l le long de −n : −V_c ; hors paire, la vitesse de k)
+                    let tl = if pair_relax.is_some() { target } else { vkn };
                     for r in 0..3 {
                         for q in 0..3 {
-                            damp[l][r][q] += cs * el[r] * el[q];
+                            damp[l][r][q] += cl * el[r] * el[q];
                         }
                         // (le signe était inversé : quand le bloc du dessous s'enfonçait, celui du dessus était relancé vers le haut)
-                        f[l][r] -= cs * vkn * el[r];
+                        f[l][r] -= cl * tl * el[r];
                     }
                 }
             }
