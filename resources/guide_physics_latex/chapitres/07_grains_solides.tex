@@ -1,0 +1,44 @@
+\chapter{Grains, milieux poreux et corps rigides}
+\section{Grains : une phase dispersée}
+Le solveur ne représente pas nécessairement chaque grain individuellement. Il peut représenter un grand ensemble par une fraction volumique \(\alpha_s\), une masse et des propriétés moyennes dans chaque maille. C'est une approche eulérienne : on décrit ce qui se trouve en chaque position de l'espace plutôt que de suivre chaque particule.
+
+\section{Sédimentation et vitesse terminale}
+Un grain qui tombe dans un fluide subit son poids, la poussée d'Archimède et une force de traînée. À la vitesse terminale, la résultante est nulle : le grain ne continue plus à accélérer. Le document utilise la corrélation de Ferguson--Church, qui relie cette vitesse au diamètre du grain, à la différence de densité et à la viscosité du fluide.
+
+Dans un nuage dense, les grains se gênent mutuellement. La vitesse de chute est alors réduite par un facteur de type Richardson--Zaki dépendant de la fraction solide.
+
+\section{Tassement et frottement granulaire}
+La fraction solide ne peut pas augmenter indéfiniment : un empilement atteint une fraction maximale. Le frottement de Coulomb indique que l'effort tangent transmis par contact est limité par la force normale :
+\[
+\|\vect F_t\|\leq \mu_g F_n.
+\]
+Le modèle continu de type Drucker--Prager représente cette résistance au cisaillement à l'échelle de la maille. Il permet à un tas de tenir sous son angle de talus puis de s'écouler si la contrainte devient suffisante.
+
+\section{Écoulement dans un milieu poreux}
+Un lit de grains contient des vides connectés. Un fluide peut les traverser. La loi de Darcy relie, dans le régime lent, le débit à la perte de pression. La correction de Forchheimer ajoute un terme non linéaire lorsque l'inertie devient importante. La loi d'Ergun est une forme pratique combinant les deux contributions.
+
+La porosité \(\varepsilon\) est la fraction de volume libre. Quand le lit est tassé, la pression du fluide dans les pores et la contrainte portée par le squelette granulaire ne sont pas identiques. La contrainte effective de Terzaghi représente la part supportée par les grains.
+
+\section{Corps rigides : translation et rotation}
+En deux dimensions, un corps rigide possède trois degrés de liberté : deux coordonnées de translation et un angle. Pour un point \(P\) du corps :
+\[
+\vect v(P)=\vect V+\vect\omega\times(\vect P-\vect G).
+\]
+\(\vect V\) est la vitesse du centre de masse \(G\), et \(\omega\) la vitesse angulaire. Les équations de Newton--Euler sont
+\[
+M\frac{\dd\vect V}{\dd t}=\vect F,\qquad
+I\frac{\dd\omega}{\dd t}=\Gamma.
+\]
+La première décrit la translation, la seconde la rotation.
+
+\section{Contacts, ressorts et liaisons}
+Un contact souple est modélisé par un ressort qui se comprime et un amortisseur qui dissipe de l'énergie. Le frottement tangent est limité par la loi de Coulomb. Le coefficient de restitution \(e\) compare la vitesse de séparation à la vitesse d'approche : \(e=0\) correspond à un choc sans rebond dans le modèle idéal, \(e=1\) à un choc parfaitement élastique.
+
+Les liaisons imposent des relations géométriques entre corps : un pivot autorise une rotation relative mais interdit certaines translations ; une glissière autorise une translation suivant un axe ; une soudure interdit tout mouvement relatif. Les multiplicateurs de Lagrange sont des inconnues mathématiques qui calculent les forces nécessaires pour respecter ces contraintes.
+
+\section{Couplage fluide--solide}
+Le fluide exerce des forces sur les corps et les corps déplacent le fluide. Si le couplage est trop faible ou traité explicitement, un corps léger dans un fluide dense peut devenir numériquement instable. Le document inclut les vitesses des corps libres dans la résolution de pression : fluide et solide sont alors corrigés ensemble. C'est le couplage monolithique.
+
+\begin{niveau}
+Les notions de masse ajoutée, de multiplicateurs de Lagrange, de méthode SHAKE et d'intégrateur Störmer--Verlet sont des sujets avancés. Pour les comprendre, il faut approfondir la mécanique analytique, les systèmes différentiels et l'analyse numérique.
+\end{niveau}

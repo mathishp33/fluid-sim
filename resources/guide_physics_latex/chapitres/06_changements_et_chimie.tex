@@ -1,0 +1,61 @@
+\chapter{Changements d'état, chimie et combustion}
+\section{Chaleur latente}
+Faire fondre ou vaporiser une substance demande de l'énergie sans nécessairement augmenter sa température pendant le changement d'état. La chaleur latente massique \(L\) est l'énergie nécessaire par kilogramme. Pour une masse \(m\), l'énergie échangée vaut \(Q=mL\).
+
+Le document fait dépendre \(L\) de la température :
+\[
+L(T)=L_{\rm réf}+(c_{p,v}-c_{p,l})(T-T_{\rm réf}).
+\]
+Cette correction vient du fait que les capacités thermiques de la vapeur et du liquide ne sont pas identiques.
+
+\section{Pression de vapeur saturante}
+À une température donnée, il existe une pression à laquelle liquide et vapeur peuvent coexister à l'équilibre : la pression de vapeur saturante \(p_{\rm sat}(T)\). La relation de Clausius--Clapeyron décrit comment cette pression varie avec la température. Une forme approchée courante, lorsque la vapeur est assimilée à un gaz parfait et le volume liquide négligé, est
+\[
+\frac{\dd\ln p_{\rm sat}}{\dd T}\simeq\frac{L}{R_vT^2}.
+\]
+Ainsi, la pression de vapeur saturante augmente fortement avec la température.
+
+\section{Ébullition, condensation et cavitation}
+À l'interface, si le liquide est plus chaud que la température de saturation correspondant à la pression locale, une partie peut s'évaporer. À l'inverse, une vapeur au contact d'une paroi froide peut se condenser. La masse transférée est limitée par la quantité de liquide ou de vapeur disponible et par l'énergie latente disponible.
+
+La cavitation correspond à la formation de vapeur lorsque la pression locale devient inférieure à la pression de saturation à la température considérée. Elle est importante dans les pompes, les hélices et les écoulements fortement accélérés.
+
+\section{Évaporation dans un mélange gazeux}
+Dans un mélange, la vapeur ne « voit » pas la pression totale comme si elle était seule. Sa pression partielle est
+\[
+p_v=x_v p,
+\]
+où \(x_v\) est sa fraction molaire. L'équilibre de saturation s'écrit \(x_vp=p_{\rm sat}(T)\). C'est la loi de Dalton appliquée à la vapeur.
+
+\section{Dissolution d'un gaz : loi de Henry}
+Un gaz peut se dissoudre dans un liquide. À l'équilibre, la concentration dissoute est proportionnelle à la pression partielle du gaz :
+\[
+c_s=H(T)\,x_gp.
+\]
+C'est la loi de Henry, avec une convention de constante \(H\) propre au document. Le transfert réel se fait progressivement : un coefficient de transfert \(k_L\) mesure la rapidité à laquelle la concentration du liquide rejoint la concentration d'équilibre.
+
+\section{Fusion et solidification}
+La méthode enthalpique suit l'énergie plutôt que de faire varier brutalement la température. Lorsqu'un matériau atteint sa température de fusion, l'énergie supplémentaire sert d'abord à faire fondre le solide ; lors du gel, l'énergie latente est libérée. Le front de changement d'état est un problème de Stefan.
+
+La surfusion désigne un liquide maintenu sous sa température de solidification sans cristalliser immédiatement. La formation de germes peut déclencher une solidification rapide, avec croissance de dendrites.
+
+\section{Cinétique chimique}
+Une réaction chimique transforme des espèces. Une loi d'Arrhenius décrit souvent la dépendance de sa constante de vitesse à la température :
+\[
+k(T)=A T^b\exp\left(-\frac{E_a}{RT}\right).
+\]
+\(A\) est un facteur préexponentiel, \(E_a\) l'énergie d'activation, \(R\) la constante des gaz parfaits. Une énergie d'activation élevée rend la réaction très sensible à la température.
+
+La vitesse de réaction dépend aussi des concentrations des réactifs. La loi d'action de masse donne une dépendance du type
+\[
+r=k(T)\prod_i c_i^{\,o_i},
+\]
+où \(o_i\) est l'ordre associé à l'espèce \(i\). Pour une réaction réversible, un facteur lié au quotient réactionnel et à la constante d'équilibre réduit la vitesse nette près de l'équilibre.
+
+\section{Thermochimie et chaleur de réaction}
+L'enthalpie de formation d'une espèce encode l'énergie chimique associée à sa formation. En choisissant correctement les références d'énergie, une réaction peut modifier la température sans ajouter artificiellement une source thermique séparée : l'énergie interne totale reste cohérente tandis que les espèces changent.
+
+\section{Combustion et flamme épaissie}
+Le document cite des mécanismes globaux pour le méthane, le monoxyde de carbone et l'hydrogène, ainsi qu'une option d'équilibre pour certains radicaux. Il emploie aussi une flamme épaissie dynamique : la diffusion est augmentée et la vitesse de réaction diminuée de façon coordonnée afin de rendre une flamme très mince calculable sur quelques mailles tout en cherchant à préserver sa vitesse de propagation.
+
+Les réactions de surface des grains combinent une limitation par la cinétique chimique et une limitation par le transport de l'oxygène jusqu'à leur surface. La pyrolyse transforme un solide chauffé (bois, charbon) en résidu solide et gaz. La poudre noire est décrite dans le fichier par une loi de régression de surface dépendant de la pression ; ce guide se limite à son interprétation générale comme loi de combustion d'un matériau énergétique.

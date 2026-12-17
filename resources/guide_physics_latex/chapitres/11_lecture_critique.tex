@@ -1,0 +1,50 @@
+\chapter{Lire PHYSICS.md avec recul}
+\section{Ce que le fichier affirme}
+\texttt{PHYSICS.md} recense les lois physiques, les modèles constitutifs et les méthodes numériques employés par le solveur multiphasique. Il précise aussi des résultats de tests : erreur sur un saut de Laplace, vitesse résiduelle hydrostatique, précision de profils de Couette, conservation d'énergie sur certains cas tests, etc.
+
+Ces valeurs sont des résultats rapportés par le document. Elles ne constituent pas, à elles seules, une validation générale de toutes les situations possibles. Un test valide un cas, une géométrie, un maillage, un régime et des métriques déterminés.
+
+\section{Trois niveaux à distinguer}
+\begin{enumerate}
+\item \textbf{La loi physique} : par exemple conservation de la masse ou loi de Fourier.
+\item \textbf{Le modèle de fermeture} : par exemple gaz parfait, Tait, viscosité de Sutherland ou loi d'Arrhenius.
+\item \textbf{La méthode numérique} : par exemple volumes finis, PLIC, Newton, multigrille ou pas adaptatif.
+\end{enumerate}
+Une même loi physique peut être discrétisée de plusieurs façons. Inversement, une méthode numérique peut servir à résoudre plusieurs modèles physiques.
+
+\section{Les hypothèses ont des conséquences}
+Le modèle utilise une vitesse commune aux phases dans une maille. Cela réduit le coût et simplifie la pression, mais empêche un glissement arbitraire entre phases locales. Le modèle suit les grains comme une phase dispersée et non comme des millions de particules individuelles. Les corps rigides sont couplés au fluide par une méthode dédiée. Ces choix déterminent les phénomènes que la simulation peut représenter correctement.
+
+\section{Questions utiles pour évaluer un modèle}
+Pour chaque loi ou fonctionnalité, demander :
+\begin{itemize}
+\item Quelles sont les hypothèses physiques ?
+\item Dans quel domaine de température, pression, vitesse et composition la corrélation est-elle valable ?
+\item Quelle grandeur est conservée ?
+\item Quelle est l'erreur de discrétisation attendue ?
+\item Le résultat converge-t-il lorsque \(\Delta x\) et \(\Delta t\) diminuent ?
+\item Existe-t-il une solution analytique ou une expérience de référence ?
+\item Le test couvre-t-il le couplage avec les autres phénomènes, ou seulement la loi isolée ?
+\end{itemize}
+
+\section{Exemple de lecture : une goutte au repos}
+Une goutte au repos illustre plusieurs modules à la fois. La tension superficielle tend à réduire sa surface et crée un saut de pression de Laplace. La pression doit équilibrer cette force. La pesanteur peut déformer la goutte, et la viscosité amortit les mouvements transitoires. Numériquement, la courbure est reconstruite sur la grille, la force de surface est distribuée, puis la projection ajuste la pression et la vitesse. Si les deux forces ne sont pas équilibrées de manière cohérente sur la grille, des courants parasites apparaissent.
+
+\section{Exemple de lecture : une goutte qui chauffe et s'évapore}
+La conduction apporte de l'énergie à l'interface. La température détermine la pression de vapeur saturante. Si l'état local favorise l'évaporation, une masse quitte le liquide et rejoint la vapeur. La chaleur latente refroidit le liquide restant et peut modifier l'énergie du gaz. Les volumes changent, donc la pression doit être recalculée par la fermeture volumique. Cet exemple montre pourquoi thermique, changement d'état, transport et pression doivent être couplés.
+
+\section{Parcours conseillé}
+Pour étudier le code, suivre cet ordre :
+\begin{enumerate}
+\item comprendre les variables stockées et les unités ;
+\item vérifier les bilans de masse et d'énergie ;
+\item comprendre l'équation d'état des matériaux ;
+\item étudier l'advection et le transport d'interface ;
+\item étudier la projection de pression ;
+\item ajouter progressivement conduction, viscosité et tension superficielle ;
+\item enfin, aborder chimie, grains, corps rigides et couplages avancés.
+\end{enumerate}
+
+\begin{idee}
+La meilleure manière de comprendre un solveur multiphysique est de suivre une grandeur : où est-elle stockée, comment est-elle transportée, quelles lois la modifient, comment ses échanges sont-ils comptabilisés, et quel test vérifie le résultat ?
+\end{idee}

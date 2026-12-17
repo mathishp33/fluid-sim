@@ -1,0 +1,37 @@
+\chapter{Chaleur et transferts thermiques}
+\section{Conduction : loi de Fourier}
+La loi de Fourier donne le flux thermique surfacique :
+\[
+\vect q=-k\grad T.
+\]
+La chaleur va spontanément des températures élevées vers les températures faibles. Le signe moins traduit précisément ce sens. Si la température varie surtout selon \(x\), alors \(q_x=-k\,dT/dx\).
+
+La conduction dans une maille est calculée à partir des températures de ses voisines. À l'interface de deux matériaux, le document emploie une moyenne harmonique de conductivité : elle représente mieux deux résistances thermiques en série qu'une moyenne arithmétique.
+
+\section{Travail de pression}
+Le terme \(-p\diver\vect u\) apparaît dans le bilan d'énergie. Si \(\diver\vect u>0\), le fluide se détend et le terme est négatif : son énergie interne diminue. Si \(\diver\vect u<0\), il est comprimé et son énergie interne augmente.
+
+\section{Dissipation visqueuse}
+Les frottements internes dissipent de l'énergie mécanique. Cette énergie ne disparaît pas : elle devient de l'énergie interne, donc de la chaleur. Le document note cette production \(\Phi=\boldsymbol{\tau}:\mat D\), où \(\mat D\) est le tenseur des taux de déformation et « : » désigne une contraction tensorielle. Dans un cisaillement simple, on retrouve l'idée que la puissance dissipée dépend de \(\mu(du/dy)^2\), donc est positive.
+
+\section{Échanges entre groupes thermiques}
+Deux fluides non miscibles peuvent être présents dans une même maille à des températures différentes. Ils échangent de la chaleur par une conductance thermique. Une conductance élevée rapproche rapidement leurs températures ; une conductance faible permet un déséquilibre durable. Le calcul implicite évite qu'un échange très rapide impose un pas de temps minuscule.
+
+\section{Rayonnement thermique}
+Tout corps chaud émet un rayonnement électromagnétique. Pour un corps noir, la puissance surfacique émise suit la loi de Stefan--Boltzmann :
+\[
+q=\sigma_{\rm SB}T^4.
+\]
+La dépendance en \(T^4\) signifie qu'à haute température le rayonnement devient très important. Le document utilise des modèles adaptés aux gaz chauds (notamment vapeur d'eau et dioxyde de carbone) et aux lits de grains.
+
+\section{Ébullition en film et échange avec les grains}
+Lorsqu'un liquide très chaud est au contact d'un liquide plus froid, une couche de vapeur peut se former et isoler thermiquement le liquide chaud : c'est le régime de film de vapeur, associé notamment à l'effet Leidenfrost. Le document construit une conductance thermique pour représenter ce film.
+
+Pour les grains immergés dans un fluide, la surface d'échange par unité de volume est approximativement \(6\alpha_s/d\) pour des grains sphériques de diamètre \(d\). Une corrélation de Nusselt relie ensuite le transfert convectif à la conductivité du fluide.
+
+\section{Sources thermiques}
+Le modèle inclut des solides à température imposée, des solides chauffés par une puissance volumique, des résistances chauffantes, des zones chauffées par une action logicielle, ainsi que des corps rigides dotés d'une capacité thermique localisée. Ces dispositifs sont des conditions ou des sources dans le bilan d'énergie.
+
+\begin{idee}
+Le bilan thermique doit comptabiliser toutes les conversions : travail de pression, dissipation visqueuse, chaleur de réaction, chaleur latente, conduction, rayonnement et échanges entre phases. Une énergie « perdue » par un mécanisme doit réapparaître ailleurs si le modèle prétend conserver l'énergie totale.
+\end{idee}

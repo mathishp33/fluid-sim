@@ -1,0 +1,57 @@
+\chapter{Matériaux : relier pression, température et propriétés}
+\section{Les équations d'état}
+Une équation d'état relie les variables qui décrivent l'état d'un matériau. Elle permet notamment de calculer sa masse volumique à partir de la pression et de la température.
+
+\subsection{Gaz parfait}
+Pour un gaz parfait,
+\[
+pV=nRT,\qquad \rho=\frac{p}{R_sT}.
+\]
+Ici \(n\) est la quantité de matière en moles, \(R\) la constante des gaz parfaits, \(R_s=R/M\) la constante massique du gaz et \(M\) sa masse molaire. À pression constante, augmenter \(T\) diminue \(\rho\) : le gaz se dilate. À température constante, augmenter \(p\) augmente \(\rho\).
+
+La vitesse du son du gaz parfait vaut \(c=\sqrt{\gamma R_sT}\), où \(\gamma=c_p/c_v\). Elle mesure la vitesse de propagation des petites perturbations de pression.
+
+\subsection{Liquides : équation de Tait}
+Les liquides changent peu de volume sous pression, mais pas exactement zéro. Le modèle de Tait est
+\[
+\frac{p+B}{p_0+B}=\left(\frac{\rho}{\rho_T(T)}\right)^n.
+\]
+\(B\) et \(n\) règlent la raideur de la réponse ; \(\rho_T(T)\) est la masse volumique de référence à la température \(T\). Le modèle permet de représenter les coups de bélier et les ondes de pression dans l'eau.
+
+\subsection{Dilatation thermique}
+Pour certains liquides, le document emploie
+\[
+\rho_T(T)=\frac{\rho_0}{1+\beta(T-T_0)}.
+\]
+Le coefficient \(\beta\) est le coefficient de dilatation volumique approché. Lorsque \(T\) augmente, le dénominateur augmente et la masse volumique diminue. L'eau est particulière : sa masse volumique atteint un maximum vers \(4\,^\circ\mathrm C\), d'où l'emploi d'une loi empirique de Kell.
+
+\section{Capacités thermiques et énergie}
+La capacité thermique massique \(c_p\) mesure l'énergie nécessaire pour augmenter d'un kelvin la température d'un kilogramme de matériau à pression constante. Pour une masse \(m\),
+\[
+\Delta Q\simeq mc_p\Delta T.
+\]
+Le document autorise \(c_p\) à dépendre de \(T\), par exemple linéairement. L'énergie interne est obtenue en intégrant une capacité thermique appropriée :
+\[
+e(T)=e_0+\int_{T_0}^{T}c_v(\vartheta)\,\dd\vartheta
+\]
+à un facteur de masse volumique près selon que l'on travaille par unité de masse ou de volume. Les constantes de référence \(e_0\) peuvent encoder des chaleurs latentes et des enthalpies de formation.
+
+\section{Viscosité et conductivité}
+La viscosité dynamique \(\mu\), en Pa\,s, quantifie la résistance d'un fluide au cisaillement. Une grande viscosité correspond à un écoulement plus difficile. La conductivité thermique \(k\), en W\,m\(^{-1}\)K\(^{-1}\), mesure la capacité à conduire la chaleur.
+
+Le modèle de Sutherland décrit la variation de viscosité des gaz avec la température :
+\[
+\mu=\mu_{\rm réf}\left(\frac{T}{T_{\rm réf}}\right)^{3/2}
+\frac{T_{\rm réf}+S}{T+S}.
+\]
+Pour certains liquides, la viscosité décroît très fortement lorsque la température augmente. Le document utilise notamment des lois de type Vogel--Fulcher--Tammann ou Arrhenius. L'idée physique est qu'un liquide chaud s'écoule souvent plus facilement qu'un liquide froid.
+
+\section{Diffusion moléculaire}
+Un constituant se diffuse des régions où sa concentration est forte vers celles où elle est faible. Le coefficient \(D\), en m\(^2\)/s, mesure la rapidité de cette diffusion. Le document emploie des corrélations différentes pour les gaz et les liquides : dans les gaz, \(D\) augmente généralement avec \(T\) et diminue avec \(p\) ; dans les liquides, il est lié à \(T/\mu\).
+
+\section{Compressibilité effective d'un mélange}
+Une maille contenant plusieurs matériaux peut avoir une réponse complexe à une variation de pression. Certains constituants se compriment, d'autres se dilatent thermiquement, et la température peut changer lors de la compression. Le solveur construit donc une compressibilité effective \(\kappa_{\rm eff}\), adaptée à son modèle d'énergie.
+
+\begin{niveau}
+La compressibilité isotherme est souvent définie par \(\kappa_T=-(1/V)(\partial V/\partial p)_T\). Le document ajoute l'effet de la variation de température associée au travail de pression. C'est une fermeture thermodynamique spécifique au modèle numérique, pas une simple formule universelle.
+\end{niveau}

@@ -1,0 +1,53 @@
+\chapter{Le cadre : conserver masse, mouvement et énergie}
+\section{Pourquoi plusieurs équations ?}
+Un fluide multiphasique contient plusieurs constituants : par exemple de l'air, de l'eau liquide, de la vapeur et des grains. La simulation doit suivre leur quantité, leur mouvement et leur état thermique. Une seule équation ne peut pas décrire tout cela.
+
+\section{Masse de chaque phase}
+Le document note \(m_k\) la masse de la phase \(k\) par unité de volume de maille. L'équation est
+\[
+\pder{m_k}{t}+\diver(m_k\vect u)=S_k.
+\]
+Le premier terme décrit la variation locale de masse. Le deuxième décrit le transport par l'écoulement : c'est l'advection. \(S_k\) regroupe les créations et disparitions dues aux changements d'état, réactions chimiques et cellules spéciales.
+
+Sans source (\(S_k=0\)), la masse d'une phase ne disparaît pas : elle se déplace. Une évaporation est représentée comme un transfert de masse de la phase liquide vers la phase vapeur ; la masse totale est conservée si les deux contributions sont comptées avec des signes opposés.
+
+\section{Quantité de mouvement : l'équation de Navier--Stokes}
+La quantité de mouvement d'une masse \(m\) animée d'une vitesse \(\vect u\) est \(m\vect u\). La deuxième loi de Newton indique que la résultante des forces modifie cette quantité de mouvement. Pour un fluide, cela conduit à une équation de type Navier--Stokes :
+\[
+\rho\left(\pder{\vect u}{t}+\vect u\cdot\grad\vect u\right)
+=-\grad p+\diver\boldsymbol{\tau}+\rho\vect g+\vect f_\sigma+\vect f_{\rm autres}.
+\]
+Le membre de gauche représente l'accélération du fluide multipliée par sa masse volumique. Le terme \(-\grad p\) est la force due aux différences de pression. \(\diver\boldsymbol{\tau}\) représente les forces visqueuses. \(\rho\vect g\) est le poids par unité de volume. \(\vect f_\sigma\) est la force de tension superficielle.
+
+Le terme \(\vect u\cdot\grad\vect u\) est l'accélération convective : même si la vitesse ne change pas au cours du temps en un point fixe, une particule peut accélérer en traversant des zones où la vitesse diffère.
+
+\section{Énergie interne}
+Le document suit une énergie interne volumique \(e_g\) pour chaque groupe thermique :
+\[
+\pder{e_g}{t}+\diver(e_g\vect u)
+=\diver(k\grad T)-p\,\diver\vect u+\text{échanges}+\text{sources}.
+\]
+Le terme de gauche transporte l'énergie. Le terme \(\diver(k\grad T)\) correspond à la conduction. Le terme \(-p\,\diver\vect u\) représente le travail des forces de pression : une compression peut chauffer un gaz, une détente peut le refroidir. Les autres termes regroupent les échanges entre groupes et les sources de chaleur.
+
+\section{Fermeture volumique : la pression remplit la maille}
+La relation centrale du solveur est
+\[
+\sum_k\frac{m_k}{\rho_k(p,T_k)}+\alpha_{\rm corps}=1.
+\]
+Pour chaque phase, \(m_k/\rho_k\) est son volume par unité de volume de maille, donc sa fraction volumique. \(\alpha_{\rm corps}\) est la fraction occupée par les solides. La somme doit valoir 1 : la maille ne doit être ni vide de manière incohérente, ni surremplie.
+
+La pression est alors déterminée pour que cette égalité soit satisfaite. Dans un liquide peu compressible, une petite variation de pression change peu le volume. Dans un gaz, le volume varie beaucoup plus fortement.
+
+\section{Fractions volumiques}
+La fraction volumique de la phase \(k\) est
+\[
+\alpha_k=\frac{m_k/\rho_k}{\sum_j m_j/\rho_j}.
+\]
+Elle indique quelle part du volume fluide est occupée par cette phase. Le solveur transporte les masses, puis recalcule les fractions volumiques. C'est important : transporter directement des fractions peut ne pas préserver correctement la masse.
+
+\section{Un modèle de mélange}
+Dans le modèle décrit, les phases présentes dans une maille partagent une vitesse commune. Cela simplifie le couplage : une seule équation de quantité de mouvement et un seul système de pression. En contrepartie, deux phases ne peuvent pas avoir librement deux vitesses locales indépendantes. Les grains disposent toutefois d'une vitesse de dérive modélisant leur sédimentation ou leur remontée.
+
+\begin{attention}
+Une « phase » et un « groupe thermique » ne sont pas la même chose. Plusieurs espèces gazeuses miscibles peuvent partager une température ; deux liquides non miscibles peuvent conserver des températures différentes dans la même maille.
+\end{attention}

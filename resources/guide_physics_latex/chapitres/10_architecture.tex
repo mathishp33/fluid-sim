@@ -1,0 +1,41 @@
+\chapter{Comment le solveur assemble les modèles}
+\section{L'état numérique}
+Le solveur stocke, par maille, les masses partielles des phases, les énergies internes des groupes thermiques et la pression. Les vitesses sont stockées sur les faces de la grille MAC. Les fractions volumiques, densités, températures, viscosités et conductivités sont recalculées à partir de ces variables fondamentales.
+
+Ce choix distingue les variables conservées des grandeurs dérivées. Les masses sont transportées parce qu'elles obéissent directement à un bilan de conservation. Une fraction volumique peut ensuite être recalculée par \(m/\rho\).
+
+\section{Un pas de temps, dans l'ordre}
+Le document décrit la séquence suivante :
+\begin{enumerate}
+\item actualiser les propriétés des matériaux et préparer les cellules spéciales ;
+\item choisir le pas de temps ;
+\item traiter le mouvement des corps et les faces qu'ils coupent ;
+\item appliquer les forces explicites et transporter les masses et les énergies ;
+\item transporter la quantité de mouvement avec les mêmes flux ;
+\item déplacer les corps, traiter la percolation et les téléporteurs ;
+\item calculer les phénomènes thermiques, chimiques et les changements d'état ;
+\item recalculer les propriétés, appliquer les forces d'interface et la viscosité implicite ;
+\item résoudre la pression et corriger les vitesses ;
+\item terminer le travail de pression et actualiser l'état.
+\end{enumerate}
+
+\section{Pourquoi cet ordre ?}
+Le transport doit d'abord déplacer les matières. La thermique et la chimie agissent ensuite sur la matière à sa nouvelle position. La pression est résolue après les phénomènes qui modifient les volumes : dilatation, réaction, vaporisation, fusion. Enfin, le travail de pression utilise la vitesse corrigée réellement retenue.
+
+\section{Correction de pression et fermeture}
+La pression est calculée par itérations de Newton. À chaque itération, un système linéaire est résolu par gradient conjugué préconditionné multigrille, ou par GMRES lorsque le couplage avec des corps libres rend le système non symétrique. L'objectif est que le volume de toutes les phases et celui des corps remplissent exactement chaque maille.
+
+\section{Grains et percolation dans la projection}
+Le débit traversant un lit poreux dépend de la pression. Plutôt que de le calculer explicitement puis de corriger ensuite la pression, le solveur ajoute la conductance poreuse au système de pression. Le débit de Darcy et le mouvement du fluide environnant sont ainsi calculés de manière couplée.
+
+\section{CPU parallèle et GPU}
+Le CPU répartit le travail en bandes de lignes et fixe l'ordre des sommes pour rendre le résultat déterministe. Le GPU garde l'état en mémoire d'un pas à l'autre et exécute des noyaux de calcul parallèles. Les deux implémentations visent les mêmes équations, mais la précision flottante diffère : double précision CPU, simple précision GPU.
+
+Certaines fonctions restent réservées au CPU lorsque leur géométrie ou leur couplage n'est pas pris en charge par la version GPU. Le document mentionne notamment les corps rigides libres et certaines frontières immergées.
+
+\section{Protocoles d'expérience}
+Un protocole est une suite d'actions et de mesures : créer une géométrie, définir des matériaux, lancer une action, enregistrer une grandeur. L'état complet sauvegardé contient aussi les compteurs et objets nécessaires à la reprise d'un calcul. Cela permet de répéter une expérience numérique et de comparer les résultats.
+
+\begin{attention}
+L'ordre d'un pas de temps est une décision de méthode numérique. Il ne faut pas le confondre avec l'ordre chronologique d'un phénomène réel : les opérations sont organisées pour obtenir une approximation stable et cohérente du couplage entre physiques.
+\end{attention}

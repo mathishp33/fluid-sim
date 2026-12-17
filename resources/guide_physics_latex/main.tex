@@ -1,0 +1,56 @@
+\documentclass[11pt,a4paper,oneside]{book}
+\input{preambule}
+\begin{document}
+\frontmatter
+\begin{titlepage}
+\centering
+\vspace*{2cm}
+{\Huge\bfseries Comprendre la physique de\\[0.3em] PHYSICS.md\par}
+\vspace{1.2cm}
+{\Large Guide progressif pour un étudiant de première année de CPGE scientifique\par}
+\vspace{2cm}
+{\large Mécanique des fluides, thermodynamique, transferts,\\
+changements d'état, combustion, milieux granulaires,\\
+corps rigides et méthodes numériques\par}
+\vfill
+{\large Document pédagogique construit à partir du fichier PHYSICS.md fourni\par}
+\vspace{0.5cm}
+{\large Décembre 2026\par}
+\end{titlepage}
+\tableofcontents
+\chapter*{Avant-propos}
+\addcontentsline{toc}{chapter}{Avant-propos}
+Ce document explique les modèles physiques et numériques recensés dans \texttt{PHYSICS.md}. Il ne s'agit pas d'un cours exhaustif de mécanique des fluides ni d'une validation indépendante du code : le but est de rendre lisibles les équations, leur rôle et leurs interactions.
+
+Le niveau de départ est celui d'une première année de CPGE. Les outils de calcul différentiel, les vecteurs, les bilans et les équations différentielles sont introduits progressivement. Certains modèles (PLIC, solveurs multigrilles, cinétique chimique détaillée, couplage fluide--structure) dépassent largement le programme de première année. Ils sont donc présentés par leur idée physique, avec les termes techniques explicités, sans prétendre en donner une démonstration complète.
+
+\paragraph{Comment lire les équations.} Une équation est toujours accompagnée de la signification des symboles et de son interprétation. Les grandeurs vectorielles sont écrites en gras lorsque cela aide la lecture. Le symbole \(\nabla\) désigne l'opérateur différentiel spatial ; ses trois formes utiles sont rappelées au chapitre 1.
+
+\mainmatter
+\include{chapitres/01_outils}
+\include{chapitres/02_conservation}
+\include{chapitres/03_materiaux}
+\include{chapitres/04_ecoulement}
+\include{chapitres/05_thermique}
+\include{chapitres/06_changements_et_chimie}
+\include{chapitres/07_grains_solides}
+\include{chapitres/08_conditions}
+\include{chapitres/09_numerique}
+\include{chapitres/10_architecture}
+\include{chapitres/11_lecture_critique}
+\backmatter
+\chapter*{Glossaire condensé}
+\addcontentsline{toc}{chapter}{Glossaire condensé}
+\begin{description}
+\item[Advection] transport d'une grandeur par le mouvement global du fluide.
+\item[Conduction] transfert thermique dû aux échanges microscopiques, sans transport macroscopique de matière.
+\item[Compressibilité] aptitude d'un matériau à changer de volume sous l'effet de la pression.
+\item[Diffusion] transport dû à un gradient de concentration ou de température.
+\item[Équation d'état] relation entre des variables thermodynamiques d'un matériau.
+\item[Maille] petit volume élémentaire de la grille de calcul.
+\item[Projection] correction de la vitesse par la pression afin de satisfaire une contrainte de volume.
+\item[Source] terme qui ajoute ou retire localement masse, énergie ou quantité de mouvement.
+\item[Volume fini] méthode numérique fondée sur des bilans de flux à travers les faces de cellules.
+\item[VOF] méthode de suivi d'interface par fraction volumique.
+\end{description}
+\end{document}

@@ -1,0 +1,57 @@
+\chapter{Méthodes numériques : transformer les équations en calcul}
+\section{Pourquoi discrétiser ?}
+Les équations physiques sont écrites en temps continu et en espace continu. Un ordinateur ne peut stocker qu'un nombre fini de valeurs. On découpe donc le domaine en mailles et le temps en pas \(\Delta t\).
+
+Une grandeur \(f(x,t)\) devient une collection de valeurs \(f_i^n\), où \(i\) désigne la maille et \(n\) l'instant discret. Une dérivée temporelle peut être approchée par
+\[
+\pder{f}{t}\approx\frac{f_i^{n+1}-f_i^n}{\Delta t}.
+\]
+Cette approximation introduit une erreur : le choix du schéma et du pas de temps est donc crucial.
+
+\section{Volumes finis}
+La méthode des volumes finis applique un bilan à chaque maille. La variation de masse dans une maille est égale à la somme des flux entrants moins les flux sortants, plus les sources. Deux mailles voisines partagent le même flux à leur interface : ce qui sort de l'une entre dans l'autre. C'est pourquoi la conservation globale est naturellement bien respectée.
+
+\section{Grille MAC décalée}
+Dans une grille MAC, pression, température et masses sont placées au centre des mailles. Les composantes de vitesse sont placées sur les faces : la vitesse horizontale sur les faces verticales et la vitesse verticale sur les faces horizontales. Ce décalage évite certains modes numériques parasites, notamment les oscillations de pression en damier.
+
+\section{Transport d'interface : VOF et PLIC}
+La méthode VOF (Volume Of Fluid) suit une fraction volumique \(\alpha\) pour distinguer les fluides. Une interface trop étalée numériquement devient floue. PLIC reconstruit localement l'interface par un segment (en 2D) ou un plan (en 3D), puis calcule géométriquement le volume de fluide qui traverse chaque face.
+
+Le document mentionne une normale reconstruite par une méthode de type MYC et des formules géométriques analytiques. L'objectif est de transporter les volumes avec précision et de conserver une interface relativement nette.
+
+\section{Transport cohérent de la quantité de mouvement}
+Le solveur transporte la quantité de mouvement avec les mêmes flux de masse que ceux employés pour les phases. C'est essentiel : si masse et quantité de mouvement utilisent des flux incohérents, une petite quantité d'eau qui entre dans une maille d'air peut lui attribuer une vitesse aberrante, surtout lorsque les densités diffèrent de plusieurs ordres de grandeur.
+
+\section{CFL et choix du pas de temps}
+Le nombre de Courant compare la distance parcourue pendant un pas à la taille d'une maille :
+\[
+\mathrm{CFL}=\frac{u\Delta t}{\Delta x}.
+\]
+Si une particule traverse beaucoup de mailles en un pas, le schéma peut manquer des détails ou devenir instable. Une condition typique est \(\Delta t\leq C\,\Delta x/u_{\max}\), où \(C\) dépend du schéma.
+
+D'autres phénomènes imposent leurs propres contraintes : gravité, tension superficielle, viscosité explicite, réactions chimiques rapides, contacts et ressorts. Le plus restrictif fixe le pas de temps accepté.
+
+\section{Explicite et implicite}
+Un schéma explicite calcule le nouvel état directement à partir de l'ancien. Il est simple, mais peut être instable si le pas est trop grand. Un schéma implicite fait intervenir l'état futur dans une équation à résoudre. Il est souvent plus stable pour les phénomènes raides, mais demande de résoudre un système algébrique.
+
+\section{Newton et systèmes linéaires}
+La fermeture en pression est non linéaire car les densités dépendent de la pression. La méthode de Newton résout progressivement une équation \(F(p)=0\) en la remplaçant localement par une approximation linéaire :
+\[
+p_{j+1}=p_j-\frac{F(p_j)}{F'(p_j)}.
+\]
+Dans une simulation, \(p\) est un champ : chaque itération conduit à un système linéaire couplant les mailles.
+
+\section{Gradient conjugué et multigrille}
+Le gradient conjugué est une méthode itérative pour résoudre certains systèmes linéaires symétriques définis positifs. Le préconditionnement améliore la convergence. Le multigrille accélère la résolution en traitant les erreurs à plusieurs échelles : les petites erreurs sont corrigées sur la grille fine, les grandes sur des grilles plus grossières.
+
+Si le système devient non symétrique, le document emploie GMRES dans certains cas. Sur GPU, il décrit une variante flexible du gradient conjugué pour tenir compte des propriétés du préconditionneur.
+
+\section{Chimie raide et sous-pas}
+Une réaction peut évoluer beaucoup plus vite que l'écoulement global. On parle de système raide. Le solveur peut alors découper un pas global en sous-pas chimiques ou thermiques, ou employer un traitement implicite, pour suivre ces évolutions rapides sans imposer à tout le calcul un pas extrêmement petit.
+
+\section{Précision CPU et GPU}
+Le CPU calcule en double précision (\texttt{f64}), tandis que le GPU utilise la simple précision (\texttt{f32}). En simple précision, les nombres proches mais très grands peuvent perdre de petits écarts par arrondi. Le document décrit des recentrages de pression et des formes algébriques adaptées pour limiter ces pertes.
+
+\begin{idee}
+La stabilité, la précision et la conservation sont trois qualités différentes. Un calcul peut rester borné mais perdre de l'énergie ; conserver une masse mais diffuser une interface ; ou être précis sur une maille mais instable à l'échelle globale.
+\end{idee}

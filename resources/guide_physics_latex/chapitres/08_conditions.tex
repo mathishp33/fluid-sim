@@ -1,0 +1,35 @@
+\chapter{Bords et cellules spéciales : imposer une expérience}
+\section{Pourquoi des conditions aux limites ?}
+Les équations décrivent ce qui se passe à l'intérieur du domaine. Pour obtenir une solution, il faut aussi préciser ce qui se passe à ses frontières : paroi, entrée, sortie, réservoir, pompe ou obstacle. Ces prescriptions sont les conditions aux limites.
+
+\section{Vitesse imposée et pression}
+Sur une face à vitesse imposée, la composante normale de la vitesse est fixée. La pression doit tenir compte du flux ainsi imposé. En mathématiques, cela correspond à une condition de type Neumann sur la correction de pression : on impose une dérivée normale ou un flux.
+
+Une maille épinglée est différente : sa composition est ramenée à une valeur cible et la correction de pression y est fixée. C'est une condition de type Dirichlet.
+
+\section{Entrées et sorties compressibles}
+À une entrée subsonique, toutes les variables ne peuvent pas être imposées arbitrairement : certaines informations viennent du domaine intérieur. À une entrée supersonique, les caractéristiques physiques entrent toutes dans le domaine, ce qui autorise à imposer l'état entrant complet. À une sortie supersonique, l'information sort du domaine et la sortie peut être laissée libre. Une sortie subsonique demande généralement une condition de pression ou un bord ouvert adapté.
+
+\section{Objets fonctionnels dans le domaine}
+Le fichier décrit plusieurs composants :
+\begin{itemize}
+\item un puits retire du fluide ;
+\item un émetteur ajoute une phase ;
+\item une buse impose une vitesse de sortie ;
+\item une réserve impose une pression et échange du fluide ;
+\item un téléporteur aspire du fluide puis le réintroduit ailleurs ;
+\item une grille bloque certaines faces et laisse passer le fluide dans ses pores ;
+\item une vanne règle la fraction ouverte ;
+\item une pompe impose un débit ;
+\item un clapet anti-retour interdit le flux dans le sens opposé ;
+\item un ventilateur ajoute une force au fluide ;
+\item une membrane sélective laisse passer certaines phases mais en bloque d'autres ;
+\item une couche éponge amortit les perturbations avant la sortie du domaine.
+\end{itemize}
+
+\section{Interpréter une couche éponge}
+Une onde qui atteint brutalement un bord peut être réfléchie et revenir dans la simulation. Une couche éponge freine progressivement les mouvements dans une zone proche du bord. Le coefficient d'amortissement augmente progressivement, ce qui absorbe une partie de l'onde sans créer une réflexion aussi forte qu'une paroi rigide.
+
+\begin{attention}
+Une cellule spéciale n'est pas une nouvelle loi fondamentale. C'est une manière de construire une expérience numérique en combinant des flux imposés, des sources, des contraintes et des forces.
+\end{attention}

@@ -1,0 +1,52 @@
+\chapter{Écoulement : pression, viscosité et interfaces}
+\section{Équilibre hydrostatique}
+Un fluide au repos sous pesanteur vérifie
+\[
+\grad p=\rho\vect g.
+\]
+Dans un liquide de masse volumique constante, avec \(z\) orienté vers le haut, cela donne \(dp/dz=-\rho g\), donc \(p(z)=p(z_0)+\rho g(z_0-z)\). La pression augmente avec la profondeur.
+
+Cette relation doit être reproduite par le calcul numérique : sinon un fluide supposé au repos se mettrait artificiellement à circuler. Le document décrit une correction particulière de la pesanteur près des interfaces pour éviter des courants parasites.
+
+\section{Viscosité : frottement interne}
+La viscosité traduit le transfert de quantité de mouvement entre couches de fluide. Pour un cisaillement simple, une approximation familière est
+\[
+\tau=\mu\frac{\dd u}{\dd y}.
+\]
+Le tenseur de contraintes utilisé dans le document est plus général, car la vitesse varie dans plusieurs directions. Il tient compte du cisaillement et de la dilatation volumique.
+
+La viscosité produit deux effets : elle freine les différences de vitesse et transforme une partie de l'énergie mécanique en chaleur. Si \(\mu\) est grande, un traitement explicite imposerait un pas de temps très petit ; le solveur passe alors à une résolution implicite.
+
+\section{Tension superficielle}
+À l'interface entre deux fluides, les molécules ne sont pas entourées de la même façon que dans le volume. Il en résulte une énergie de surface et une tension superficielle \(\sigma\), en N/m. Une interface tend à réduire son aire : une goutte devient approximativement sphérique.
+
+La loi de Laplace relie le saut de pression à la courbure. Pour une goutte sphérique en trois dimensions, \(\Delta p=2\sigma/R\). Dans le document, la formule indiquée \(\Delta p=\sigma/R\) correspond au cas bidimensionnel cylindrique ou à la convention de courbure employée. Il faut donc toujours vérifier la géométrie et la définition de \(\kappa\).
+
+La méthode CSF (Continuum Surface Force) remplace la force concentrée sur une interface mince par une force répartie :
+\[
+\vect f_\sigma=\sigma\kappa\grad\alpha.
+\]
+\(\alpha\) est une fraction volumique, et \(\kappa\) la courbure. Cette écriture permet d'intégrer la tension superficielle sur une grille.
+
+\section{Interfaces entre plusieurs liquides}
+Quand plusieurs milieux non miscibles se rencontrent, chaque interface possède sa tension. À une ligne triple, les tensions interfaciales doivent s'équilibrer vectoriellement : c'est le triangle de Neumann. Le document indique une construction par milieu qui traite ces interactions.
+
+\section{Pression implicite : idée de projection}
+Le calcul prédit d'abord une vitesse \(\widetilde{\vect u}\) à partir des forces et du transport. Cette vitesse ne remplit pas nécessairement correctement les mailles. On la corrige par la pression :
+\[
+\vect u^{n+1}=\widetilde{\vect u}
+-\frac{\Delta t}{\rho_f}\grad(\delta p).
+\]
+La correction est choisie pour respecter la fermeture volumique et la compressibilité du mélange. C'est l'idée de projection : la pression n'est pas simplement une force ajoutée après coup ; elle sert à imposer la cohérence du champ de vitesse avec les volumes disponibles.
+
+\section{Parois et conditions de vitesse}
+Une paroi à glissement libre impose une vitesse normale nulle, mais ne freine pas la vitesse tangentielle. Une paroi adhérente impose au contraire que le fluide au contact ait la vitesse de la paroi : c'est la condition de non-glissement. Elle explique la formation de couches limites.
+
+Le document décrit aussi des parois immergées lisses : la frontière géométrique peut traverser les mailles sans être remplacée par un escalier de cellules entièrement solides. Cela améliore la représentation des obstacles courbes.
+
+\section{Bords ouverts}
+Un bord ouvert doit laisser sortir ou entrer le fluide sans générer artificiellement de pression ou d'énergie. Les corrections de pression mentionnées dans le document s'appuient sur Bernoulli, sur l'hydrostatique et sur des conditions de cisaillement adaptées. Leur but est d'éviter qu'un jet sortant accélère sans raison ou qu'un écoulement cisaillé subisse une force parasite.
+
+\begin{attention}
+Bernoulli s'applique sous des hypothèses précises (écoulement stationnaire, inviscide, le long d'une ligne de courant, avec les termes appropriés). Dans le code, il sert ici à construire des corrections de bord locales ; il ne remplace pas Navier--Stokes dans tout le domaine.
+\end{attention}

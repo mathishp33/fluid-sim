@@ -1,0 +1,55 @@
+\chapter{Les outils pour lire une loi physique}
+\section{Grandeurs, unités et dimensions}
+Une simulation manipule des grandeurs mesurables. Une masse s'exprime en kilogrammes (kg), une longueur en mètres (m), une durée en secondes (s), une température en kelvins (K). Une unité n'est pas une décoration : elle permet de vérifier qu'une formule a un sens.
+
+Les dimensions fondamentales utilisées ici sont notamment \(M\) (masse), \(L\) (longueur), \(T\) (temps) et \(\Theta\) (température). Par exemple :
+\[
+[\rho]=\mathrm{kg\,m^{-3}}=ML^{-3},\quad
+[p]=\mathrm{Pa}=\mathrm{kg\,m^{-1}s^{-2}}=ML^{-1}T^{-2}.
+\]
+Une vitesse a pour dimension \(LT^{-1}\), une accélération \(LT^{-2}\), une énergie \(ML^2T^{-2}\), une puissance \(ML^2T^{-3}\).
+
+\begin{idee}
+Dans une équation, tous les termes additionnés doivent avoir la même dimension. On ne peut pas additionner une pression et une vitesse, même si leurs valeurs numériques semblent comparables.
+\end{idee}
+
+\section{Dérivées : décrire une évolution}
+Pour une fonction \(f(t)\), la dérivée \(df/dt\) mesure son taux de variation instantané. Si \(x(t)\) est une position, \(v=dx/dt\) est la vitesse et \(a=dv/dt=d^2x/dt^2\) l'accélération.
+
+En plusieurs variables, une grandeur \(f(x,y,t)\) peut varier dans le temps et dans l'espace. La dérivée partielle \(\partial f/\partial t\) mesure sa variation temporelle en un point fixe, tandis que \(\partial f/\partial x\) mesure sa variation selon \(x\), à \(y,t\) fixés.
+
+\section{Gradient, divergence et laplacien}
+Pour un champ scalaire \(f(x,y)\), le gradient est
+\[
+\grad f=\left(\pder{f}{x},\pder{f}{y}\right).
+\]
+Il pointe vers la direction où \(f\) augmente le plus vite. Le gradient de pression est donc lié à la force qui pousse le fluide des hautes pressions vers les basses pressions.
+
+Pour un champ de vitesse \(\vect u=(u,v)\), la divergence vaut
+\[
+\diver\vect u=\pder{u}{x}+\pder{v}{y}.
+\]
+Elle mesure localement l'expansion volumique : divergence positive, le petit volume tend à s'agrandir ; négative, il tend à se contracter ; nulle, il conserve localement son volume.
+
+Le laplacien d'un scalaire est
+\[
+\Delta f=\pder[2]{f}{x}+\pder[2]{f}{y}.
+\]
+Il compare la valeur locale à celles de son voisinage. Il apparaît dans la diffusion de chaleur et la viscosité.
+
+\section{Bilans et lois de conservation}
+Une loi de conservation compare ce qui se trouve dans un volume à ce qui y entre, en sort et y est créé. Pour une quantité \(Q\) :
+\[
+\text{variation}=\text{entrées}-\text{sorties}+\text{production}.
+\]
+Cette idée, très simple, est le socle des équations de masse, de quantité de mouvement et d'énergie.
+
+\section{Flux}
+Un flux mesure une quantité traversant une surface par unité de temps. Pour un fluide de masse volumique \(\rho\) et de vitesse \(\vect u\), le flux massique surfacique normal à une face est \(\rho\,\vect u\cdot\vect n\), en \(\mathrm{kg\,m^{-2}s^{-1}}\). Le débit massique à travers une surface \(S\) est l'intégrale de ce flux sur \(S\).
+
+\section{Pression, masse volumique et température}
+La masse volumique est \(\rho=m/V\). La pression est une force normale par unité de surface, \(p=F/S\) dans le cas uniforme. La température caractérise l'état thermique ; à l'échelle microscopique, elle est liée à l'agitation des particules. Ces grandeurs sont couplées : comprimer un gaz augmente généralement sa pression et sa température si l'échange thermique est faible.
+
+\begin{niveau}
+La notation \(\nabla\cdot\), les dérivées partielles et les tenseurs deviennent indispensables dès que l'on traite un écoulement en deux ou trois dimensions. Il est normal de ne pas savoir résoudre analytiquement les équations qui suivent en première année.
+\end{niveau}
