@@ -1,8 +1,8 @@
 //! Bords lisses (« coupés ») des solides en mailles : frontière immergée par forçage direct (Fadlun, Verzicco, Orlandi et
 //! Mohd-Yusof 2000).
 //!
-//! Un solide posé `lisse` garde sa forme exacte (`SmoothShape`, distance signée d'un disque ou d'un rectangle). Ses mailles
-//! ENTIÈREMENT dedans sont des mailles solides ordinaires (masque intérieur, en escalier : conduction, matériau) ; celles que son
+//! Un solide posé `lisse` garde sa forme exacte (`SmoothShape`, distance signée d'un disque, d'un rectangle ou d'un polygone). Ses
+//! mailles ENTIÈREMENT dedans sont des mailles solides ordinaires (masque intérieur, en escalier : conduction, matériau) ; celles que son
 //! bord coupe restent fluides. Avant la projection, la vitesse prédite y est forcée :
 //!  * une face du fluide dont le centre est dans le solide est mise au repos (le fluide « mort » qu'il enferme ne bouge pas : une
 //!    surface qui glisse ou qui tourne n'emporte pas de matière ; qu'il suive la surface d'un tapis, et un canal fermé le long du
@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use super::multiphase::MultiphaseSim;
 
+/// sommets d'un solide lisse en polygone, au plus
+pub const POLY_MAX: usize = 16;
+
 /// Forme exacte d'un solide lisse.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum SmoothShape {
@@ -25,12 +28,38 @@ pub enum SmoothShape {
     Disc { c: [f64; 2], r: f64 },
     /// rectangle de coins opposés `a` et `b`
     Rect { a: [f64; 2], b: [f64; 2] },
+    /// polygone simple (convexe ou non) de `n` sommets
+    Polygon { n: usize, p: [[f64; 2]; POLY_MAX] },
 }
 
 impl SmoothShape {
+    /// polygone de 3 à POLY_MAX sommets
+    pub fn polygon(pts: &[[f64; 2]]) -> Option<Self> {
+        if !(3..=POLY_MAX).contains(&pts.len()) {
+            return None;
+        }
+        let mut p = [[0.0; 2]; POLY_MAX];
+        p[..pts.len()].copy_from_slice(pts);
+        Some(SmoothShape::Polygon { n: pts.len(), p })
+    }
+
     /// distance signée au bord (négative dedans)
     pub fn sdf(&self, x: f64, y: f64) -> f64 {
         match *self {
+            SmoothShape::Polygon { n, p } => {
+                let pts = &p[..n];
+                let d2 = (0..n)
+                    .map(|k| {
+                        let (a, b) = (pts[k], pts[(k + 1) % n]);
+                        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                        let l2 = dx * dx + dy * dy;
+                        let t = if l2 > 0.0 { (((x - a[0]) * dx + (y - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        (a[0] + t * dx - x).powi(2) + (a[1] + t * dy - y).powi(2)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                let d = d2.sqrt();
+                if super::mp_experiment::in_polygon([x, y], pts) { -d } else { d }
+            }
             SmoothShape::Disc { c, r } => (x - c[0]).hypot(y - c[1]) - r,
             SmoothShape::Rect { a, b } => {
                 let (mx, my) = (0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]));
@@ -46,6 +75,10 @@ impl SmoothShape {
         match *self {
             SmoothShape::Disc { c, .. } => c,
             SmoothShape::Rect { a, b } => [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])],
+            SmoothShape::Polygon { n, p } => {
+                let k = n.max(1) as f64;
+                [p[..n].iter().map(|q| q[0]).sum::<f64>() / k, p[..n].iter().map(|q| q[1]).sum::<f64>() / k]
+            }
         }
     }
 }
@@ -127,9 +160,14 @@ impl MultiphaseSim {
         // la face voisine de même genre dans la direction (di, dj), si elle est ouverte
         let forced = |x: f64, y: f64, k: usize, far: &dyn Fn(isize, isize) -> Option<f64>| -> Option<(f64, usize)> {
             let (phi, s) = self.smooth_sdf(x, y);
-            // (une face sur le bord, à l'arrondi près, prend la vitesse de la paroi : interpolation à d = 0 plus bas)
             if phi < -1e-9 * dx {
                 return Some((0.0, s));
+            }
+            // une face sur le bord, à l'arrondi près, prend la vitesse de la paroi. (Par l'interpolation plus bas, d = φ/(φ − φ_n) dx
+            // valait 0/0 pour une face d'un bord droit aligné sur les centres des faces — rectangle de (0.1, 0.075) sur des mailles
+            // de 1 cm : φ = φ_n = −1e-18 pour sa voisine sur le même bord — et la vitesse NaN faisait diverger le premier pas)
+            if phi <= 1e-9 * dx {
+                return Some((self.smooth_solids[s].wall_vel(x, y)[k], s));
             }
             if phi > 1.5 * dx {
                 return None;

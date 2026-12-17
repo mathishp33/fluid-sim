@@ -4223,7 +4223,7 @@ fn smooth_solids_keep_their_exact_shape_and_lose_it_when_erased() {
     assert!(matches!(acts[1], Action::Solid { smooth: true, surface: Some(_), .. }), "{:?}", acts[1]);
     let e = errors_in("départ scénario \"cuve vide\"\nsolide partout \"acier\" lisse\n", Path::new("."));
     let e = e.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("\n");
-    assert!(e.contains("disque ou un rectangle"), "{e}");
+    assert!(e.contains("disque, un rectangle ou un polygone"), "{e}");
     // disque de 5 cm de rayon sur des mailles de 1 cm, et tambour qui tourne : les mailles solides sont celles qu'il couvre
     // entièrement, sa forme et la vitesse de sa surface sont gardées
     let mut r = run(
@@ -5194,4 +5194,47 @@ fn the_trebuchet_example_throws_its_ball() {
     assert!(vx_max > 3.0 && s.bodies[k_ball].pos[0] > 1.8, "le boulet ne part pas : vx {vx_max}, x {}", s.bodies[k_ball].pos[0]);
     assert!(arm_min > -116.5, "le bras passe sa butée : {arm_min}°");
     let _ = k_arm;
+}
+
+#[test]
+fn polygon_zones_and_smooth_polygons() {
+    use super::mp_ib::SmoothShape;
+    // zone polygone : les mailles dont le centre est dedans (triangle rectangle de 10.5 cm de côté sur des mailles de 1 cm :
+    // i + j ≤ 9, 55 mailles), réécrite à l'identique
+    let z = Zone::Polygone(vec![[0.0, 0.0], [0.105, 0.0], [0.0, 0.105]]);
+    assert_eq!(z.cells(20, 20, 0.01).len(), 55);
+    let text = format!("départ scénario \"cuve vide\"\nremplir {} avec \"eau\"\n", zone_text(&z));
+    assert!(matches!(&proto(&text).steps[0].0, Step::Do(Action::Fill { zone, .. }) if *zone == z));
+    // distance signée d'un polygone non convexe (un L) : négative dedans, la distance au bord le plus proche
+    let l = SmoothShape::polygon(&[[0.0, 0.0], [0.3, 0.0], [0.3, 0.1], [0.1, 0.1], [0.1, 0.3], [0.0, 0.3]]).unwrap();
+    assert!((l.sdf(0.05, 0.2) + 0.05).abs() < 1e-12 && (l.sdf(0.2, 0.2) - 0.1).abs() < 1e-12);
+    assert!((l.sdf(0.2, 0.05) + 0.05).abs() < 1e-12 && (l.sdf(0.4, 0.05) - 0.1).abs() < 1e-12);
+    // un rectangle lisse posé en polygone donne le même écoulement qu'en rectangle : leurs distances signées sont égales à 3e-17
+    // près (obstacle dans un courant d'air lent, Re ≈ 7, sillage stable ; à 5 cm/s, Re ≈ 170, le sillage instable amplifiait ces
+    // arrondis jusqu'à 2 cm/s en 0.2 s)
+    let flow = |shape: &str| {
+        let text = format!(
+            "départ scénario \"cuve vide\" grille 40 x 20 maille 1 cm gravité 0
+remplir partout avec \"air\" à 20 °C
+bord haut mur
+bord gauche entrée (0.002, 0) m/s à 20 °C \"air\"
+bord droite ouvert
+solide {shape} \"acier\" lisse
+simuler 0.2 s
+"
+        );
+        run(&text, None).sim
+    };
+    // (bords hors des centres de faces : sur eux, la distance signée vaut 0 ou ±1e-18 selon la forme)
+    let (a, b) = (flow("rect (0.103, 0.072) (0.146, 0.123)"), flow("polygone (0.103, 0.072) (0.146, 0.072) (0.146, 0.123) (0.103, 0.123)"));
+    let du = a.u.iter().zip(&b.u).chain(a.v.iter().zip(&b.v)).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+    let umax = a.u.iter().map(|x| x.abs()).fold(0.0, f64::max);
+    eprintln!("rectangle lisse en polygone : écart de vitesse {du:.2e} m/s (vitesse max {umax:.3})");
+    assert!(umax > 0.0015 && du < 1e-9 * umax, "écart {du}");
+    // bords droits sur les centres des faces (y = 7.5 et 12.5 mailles) : les faces du bord prennent la vitesse de la paroi (le
+    // forçage y divisait 0 par 0 : vitesse NaN et premier pas qui divergeait)
+    for shape in ["rect (0.1, 0.075) (0.145, 0.125)", "polygone (0.1, 0.075) (0.145, 0.075) (0.145, 0.125) (0.1, 0.125)"] {
+        let s = flow(shape);
+        assert!(s.u.iter().chain(&s.v).all(|x| x.is_finite()) && (s.time - 0.2).abs() < 1e-9, "{shape}");
+    }
 }

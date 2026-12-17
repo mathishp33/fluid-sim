@@ -131,6 +131,15 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 
 ## 2. Défauts corrigés
 
+### Solides lisses : bord droit sur les centres des faces (2026-12-17)
+- **Premier pas qui diverge** (numérique, `apply_smooth_forcing`) : un rectangle lisse de (0.1, 0.075) à (0.145, 0.125) sur des
+  mailles de 1 cm ne passait pas le premier pas (pression de 3e14 Pa, gradient conjugué au plafond, « le pas de temps
+  s'effondre »). Ses bords haut et bas passent par les centres des faces u (y = (j + ½) dx). Pour une telle face, φ ≈ −1e-18 :
+  dans la tolérance (φ ≥ −1e-9 dx), elle allait à l'interpolation, où sa voisine sur le même bord a le même φ — la distance
+  d = φ/(φ − φ_n) dx valait 0/0, la vitesse forcée NaN, et le NaN (invisible à un maximum de |u|) passait à la projection.
+- **Corrigé** : |φ| ≤ 1e-9 dx, la face est SUR la paroi et prend sa vitesse U_b — la limite d → 0 de l'interpolation, que
+  donnait déjà φ = 0 exactement. Essai : `polygon_zones_and_smooth_polygons` (rectangle et polygone aux bords sur les centres).
+
 ### GPU, corps en mouvement : bande de mailles et relecture complète (2026-12-16)
 - **Mailles loin des corps réécrites au milieu du pas** (informatique, `move_bodies_mid_step`) : le CPU renvoyait au GPU toute
   maille dont p, e, la masse ou une énergie de groupe avait changé après `move_bodies`, `refresh` compris. Or `refresh` réaligne

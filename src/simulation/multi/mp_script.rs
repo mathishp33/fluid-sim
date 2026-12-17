@@ -649,7 +649,7 @@ impl<'a> P<'a> {
         Ok([a, b])
     }
     fn zone(&mut self) -> R<Zone> {
-        let w = self.word("une zone (partout, disque, rect, point, trait)")?;
+        let w = self.word("une zone (partout, disque, rect, point, trait, polygone)")?;
         match w.as_str() {
             "partout" | "tout" => Ok(Zone::Partout),
             "disque" | "cercle" => {
@@ -670,6 +670,16 @@ impl<'a> P<'a> {
                 Ok(Zone::Rect { a, b })
             }
             "point" | "en" => Ok(Zone::Point(self.point()?)),
+            "polygone" => {
+                let mut pts = vec![self.point()?];
+                while self.peek() == Some(&Tok::LP) {
+                    pts.push(self.point()?);
+                }
+                if pts.len() < 3 {
+                    return self.err("un polygone a au moins 3 sommets");
+                }
+                Ok(Zone::Polygone(pts))
+            }
             "trait" => {
                 let mut pts = vec![self.point()?];
                 while self.peek() == Some(&Tok::LP) {
@@ -682,7 +692,8 @@ impl<'a> P<'a> {
                 Ok(Zone::Trait { pts, r })
             }
             o => self.err(format!(
-                "zone « {o} » inconnue : partout, disque (x, y) rayon r, rect (x1, y1) (x2, y2), point (x, y), trait (x1, y1) (x2, y2)… rayon r"
+                "zone « {o} » inconnue : partout, disque (x, y) rayon r, rect (x1, y1) (x2, y2), point (x, y), trait (x1, y1) (x2, y2)… \
+                 rayon r, polygone (x1, y1) (x2, y2) (x3, y3)…"
             )),
         }
     }
@@ -1673,8 +1684,13 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     }
                 }
             }
-            if smooth && !matches!(zone, Zone::Disque { .. } | Zone::Rect { .. }) {
-                return p.err("un solide « lisse » est un disque ou un rectangle (sa forme exacte)");
+            if smooth && !matches!(zone, Zone::Disque { .. } | Zone::Rect { .. } | Zone::Polygone(_)) {
+                return p.err("un solide « lisse » est un disque, un rectangle ou un polygone (sa forme exacte)");
+            }
+            if let Zone::Polygone(pts) = &zone {
+                if smooth && pts.len() > super::mp_ib::POLY_MAX {
+                    return p.err(format!("un solide « lisse » en polygone a au plus {} sommets", super::mp_ib::POLY_MAX));
+                }
             }
             push(proto, Action::Solid { zone, material, thermal, temp, surface, smooth }, ln);
         }
@@ -3245,6 +3261,10 @@ pub fn zone_text(z: &Zone) -> String {
         Zone::Trait { pts, r } => {
             let p: Vec<String> = pts.iter().map(|p| fmt_point(*p)).collect();
             format!("trait {} rayon {}", p.join(" "), fmt_num(*r))
+        }
+        Zone::Polygone(pts) => {
+            let p: Vec<String> = pts.iter().map(|p| fmt_point(*p)).collect();
+            format!("polygone {}", p.join(" "))
         }
     }
 }

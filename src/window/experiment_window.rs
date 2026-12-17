@@ -1747,6 +1747,10 @@ impl ExperimentWindow {
                 let line: Vec<Pos2> = pts.iter().map(|p| self.to_screen(rect, *p)).collect();
                 painter.add(egui::Shape::line(line, Stroke::new((2.0 * *r as f32 * px).max(1.5), color.gamma_multiply(0.35))));
             }
+            Zone::Polygone(pts) => {
+                let line: Vec<Pos2> = pts.iter().map(|p| self.to_screen(rect, *p)).collect();
+                painter.add(egui::Shape::closed_line(line, st));
+            }
         }
     }
 

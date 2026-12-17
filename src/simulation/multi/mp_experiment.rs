@@ -35,6 +35,21 @@ pub enum Zone {
     Point([f64; 2]),
     /// trait de pinceau : mailles à moins de `r` de la ligne brisée
     Trait { pts: Vec<[f64; 2]>, r: f64 },
+    /// polygone (simple, convexe ou non) : mailles dont le centre est dedans
+    Polygone(Vec<[f64; 2]>),
+}
+
+/// le point p est-il dans le polygone simple `pts` ? (règle pair-impair)
+pub fn in_polygon(p: [f64; 2], pts: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let n = pts.len();
+    for k in 0..n {
+        let (a, b) = (pts[k], pts[(k + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]) {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 fn dist2_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -90,6 +105,11 @@ impl Zone {
                 let c = *c;
                 scan(c[0] - r, c[1] - r, c[0] + r, c[1] + r, &|x, y| (x - c[0]).powi(2) + (y - c[1]).powi(2) <= rr);
             }
+            Zone::Polygone(pts) => {
+                let ([x0, y0], [x1, y1]) = self.bbox(f64::MAX, f64::MAX, dx);
+                let pts = pts.clone();
+                scan(x0, y0, x1, y1, &|x, y| in_polygon([x, y], &pts));
+            }
             Zone::Trait { pts, r } => {
                 if !pts.is_empty() {
                     let rr = (r + tol) * (r + tol);
@@ -126,6 +146,10 @@ impl Zone {
             Zone::Disque { c, .. } => Some(*c),
             Zone::Rect { a, b } => Some([0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])]),
             Zone::Trait { pts, .. } => pts.first().copied(),
+            Zone::Polygone(pts) => {
+                let n = pts.len().max(1) as f64;
+                Some([pts.iter().map(|p| p[0]).sum::<f64>() / n, pts.iter().map(|p| p[1]).sum::<f64>() / n])
+            }
         }
     }
 
@@ -146,6 +170,16 @@ impl Zone {
                 }
                 ([x0 - r, y0 - r], [x1 + r, y1 + r])
             }
+            Zone::Polygone(pts) => {
+                let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+                for p in pts {
+                    x0 = x0.min(p[0]);
+                    y0 = y0.min(p[1]);
+                    x1 = x1.max(p[0]);
+                    y1 = y1.max(p[1]);
+                }
+                ([x0, y0], [x1, y1])
+            }
         }
     }
 
@@ -157,6 +191,7 @@ impl Zone {
             Zone::Disque { c, r } => format!("disque {} rayon {}", fmt_point(*c), fmt_num(*r)),
             Zone::Rect { a, b } => format!("rect {} {}", fmt_point(*a), fmt_point(*b)),
             Zone::Trait { pts, r } => format!("trait de {} points rayon {}", pts.len(), fmt_num(*r)),
+            Zone::Polygone(pts) => format!("polygone de {} sommets", pts.len()),
         }
     }
 }
@@ -958,6 +993,7 @@ pub fn zones_overlay(sim: &MultiphaseSim, zones: &[(Zone, [u8; 3])], k: usize) -
             Zone::Rect { a, b } => o.strokes.push((vec![px(*a), px([b[0], a[1]]), px(*b), px([a[0], b[1]])], true, *col)),
             Zone::Trait { r, .. } if *r > 0.0 => o.tints.push((z.cells(nx, ny, sim.dx).into_iter().map(|(i, j)| j * nx + i).collect(), *col)),
             Zone::Trait { pts, .. } => o.strokes.push((pts.iter().map(|&p| px(p)).collect(), false, *col)),
+            Zone::Polygone(pts) => o.strokes.push((pts.iter().map(|&p| px(p)).collect(), true, *col)),
         }
     }
     o
@@ -1757,7 +1793,10 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
                 let shape = match zone {
                     Zone::Disque { c, r } => SmoothShape::Disc { c: *c, r: *r },
                     Zone::Rect { a, b } => SmoothShape::Rect { a: *a, b: *b },
-                    _ => return Err("un solide « lisse » est un disque ou un rectangle".into()),
+                    Zone::Polygone(pts) => SmoothShape::polygon(pts).ok_or_else(|| {
+                        format!("un solide « lisse » en polygone a de 3 à {} sommets", super::mp_ib::POLY_MAX)
+                    })?,
+                    _ => return Err("un solide « lisse » est un disque, un rectangle ou un polygone".into()),
                 };
                 let (v, omega, pivot) = match surface {
                     None | Some(SurfaceSpec::Fixed) => ([0.0; 2], 0.0, shape.center()),
