@@ -5281,3 +5281,56 @@ fn a_microphone_records_every_step_and_writes_a_wav() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+
+/// Grille chaude (tube de Rijke) : la puissance cédée par maille suit la loi de King, π k Nu (T_s − T)/(e dx) par kelvin et par m³
+/// (Nu de Collis & Williams au Reynolds du fil), le coefficient suit la vitesse avec le retard des fils τ = 0.2 d/|u|, la chaleur
+/// est comptée dans les apports ; « éteinte » la retire.
+#[test]
+fn a_hot_gauze_gives_heat_by_kings_law_with_the_lag_of_its_wires() {
+    use super::mp_cells::MpEffect;
+    let text = "départ scénario \"cuve vide\" grille 10 x 4 maille 5 mm gravité 0
+remplir partout avec \"air\" à 20 °C
+grille chaude rect (0.02, 0) (0.025, 0.02) à 900 K fils 0.3 mm écart 1 mm
+";
+    let (mut s, _, _) = initial_state(&proto(text), Path::new(".")).unwrap();
+    let cells: Vec<usize> = (0..s.nx * s.ny).filter(|&c| matches!(s.special[c], Some(MpEffect::HotGauze { .. }))).collect();
+    assert_eq!(cells.len(), 4, "une colonne de 4 mailles");
+    s.u.iter_mut().for_each(|u| *u = 1.0);
+    let king = |s: &super::multiphase::MultiphaseSim, c: usize, speed: f64| {
+        let re = s.rho_mix[c] * speed * 0.3e-3 / s.mu_cell[c];
+        std::f64::consts::PI * s.k_cell[c] * (0.24 + 0.56 * re.powf(0.45)) / (1e-3 * s.dx)
+    };
+    let (dt, c) = (1e-7, cells[0]);
+    let (e0, t0) = (s.energy_input, s.temp[c]);
+    s.heat_hot_gauzes(dt);
+    let g = king(&s, c, 1.0);
+    let q = (s.energy_input - e0) / (cells.len() as f64 * s.dx * s.dx * dt);
+    eprintln!("grille chaude à 1 m/s : {q:.4e} W/m³ pour {:.4e} (h = {g:.4e} W/(m³·K))", g * (900.0 - t0));
+    assert!((q / (g * (900.0 - t0)) - 1.0).abs() < 1e-3, "puissance {q} pour {}", g * (900.0 - t0));
+    // vitesse doublée : le coefficient suit avec le retard τ = 0.2 d/|u| = 30 µs
+    s.u.iter_mut().for_each(|u| *u = 2.0);
+    let h_of = |s: &super::multiphase::MultiphaseSim| match s.special[c] {
+        Some(MpEffect::HotGauze { h, .. }) => h,
+        _ => f64::NAN,
+    };
+    let dt2: f64 = 30e-6;
+    let h0 = h_of(&s);
+    s.heat_hot_gauzes(dt2);
+    let g2 = king(&s, c, 2.0);
+    let expect = g2 + (h0 - g2) * (-dt2 / (0.2 * 0.3e-3 / 2.0)).exp();
+    assert!((h_of(&s) / expect - 1.0).abs() < 1e-9 && h_of(&s) > h0 && h_of(&s) < g2, "h {} pour {expect} (de {h0} vers {g2})", h_of(&s));
+    // éteinte
+    let off = proto("départ scénario \"cuve vide\"\ngrille chaude rect (0.02, 0) (0.025, 0.02) éteinte\n");
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(false)).unwrap();
+    for (st, _) in &off.steps {
+        if let Step::Do(a) = st {
+            super::mp_experiment::apply_action(&mut r.sim, a, Path::new(".")).unwrap();
+        }
+    }
+    assert!(!r.sim.special.iter().any(|s| matches!(s, Some(MpEffect::HotGauze { .. }))));
+    // erreurs de lecture
+    for (bad, what) in [("grille chaude partout", "température des fils"), ("grille chaude partout à 900 K fils 2 mm écart 1 mm", "plus fins")] {
+        let e = parse_all(&format!("départ scénario \"cuve vide\"\n{bad}\n")).unwrap_err();
+        assert!(e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}

@@ -192,6 +192,9 @@ pub fn gpu_unsupported_reason(sim: &MultiphaseSim) -> Option<String> {
     if !sim.smooth_solids.is_empty() {
         return Some(format!("{} solide(s) lisse(s) : leurs bords coupés se calculent sur le CPU pour l'instant", sim.smooth_solids.len()));
     }
+    if sim.special.iter().any(|s| matches!(s, Some(super::mp_cells::MpEffect::HotGauze { .. }))) {
+        return Some("grille chaude : elle se calcule sur le CPU pour l'instant".into());
+    }
     if (0..4).any(|k| sim.nonreflecting[k] && matches!(sim.bc[k], Bc::Open { .. })) {
         return Some("bord ouvert non réfléchissant : il se calcule sur le CPU pour l'instant".into());
     }
@@ -1260,6 +1263,7 @@ impl MultiphaseGpu {
                 Some(MpEffect::Fan { .. }) => ovl[c] = col(0x60, 0xc0, 0xff) + 1,
                 Some(MpEffect::Vent { .. }) => ovl[c] = col(0xff, 0xff, 0xff) + 1,
                 Some(MpEffect::FluidHeater { .. }) => ovl[c] = col(0xff, 0x50, 0x20) + 1,
+                Some(MpEffect::HotGauze { .. }) => ovl[c] = col(0xff, 0xb0, 0x20) + 1,
                 Some(MpEffect::Membrane { .. }) => ovl[c] = col(0x70, 0xb0, 0xe0) + 1,
                 Some(MpEffect::CheckValve { .. }) => ovl[c] = col(0xa0, 0x60, 0xe0) + 1,
                 Some(MpEffect::Teleporter { dest, radius, .. }) => {

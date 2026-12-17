@@ -2644,6 +2644,32 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             push(proto, Action::Valve { zone, open }, ln);
         }
         // membrane : grille que le gaz seul traverse (trous de 1 mm, 40 % ouverte par défaut)
+        "grille" if p.peek_w() == Some("chaude") => {
+            // grille chaude <zone> à <T> [fils <d>] [écart <e>] | éteinte : fils chauds sous la maille (tube de Rijke), loi de King
+            p.eat_w("chaude");
+            let zone = p.zone()?;
+            let (mut t, mut d, mut e) = (None, 0.3e-3, 1e-3);
+            let mut off = false;
+            while !p.done() {
+                let w = p.word("une option (à <T>, fils <d>, écart <e>, éteinte)")?;
+                match w.as_str() {
+                    "a" => t = Some(p.quantity(Dim::Temp, "la température des fils")?),
+                    "fils" => d = p.quantity(Dim::Length, "le diamètre des fils")?,
+                    "ecart" | "pas" => e = p.quantity(Dim::Length, "l'écart entre les fils")?,
+                    "eteinte" | "eteint" | "retiree" => off = true,
+                    o => return p.err(format!("option « {o} » inconnue : à <T>, fils <d>, écart <e>, éteinte")),
+                }
+            }
+            if off {
+                t = None;
+            } else if !t.is_some_and(|t| t > 0.0) {
+                return p.err("il faut la température des fils : « grille chaude <zone> à 900 K » (ou « éteinte »)");
+            }
+            if !(d > 0.0 && e >= d) {
+                return p.err("des fils de diamètre positif, plus fins que leur écart");
+            }
+            push(proto, Action::HotGauze { zone, t, d, e }, ln);
+        }
         "grille" | "membrane" => {
             let membrane = cmd == "membrane";
             let zone = p.zone()?;

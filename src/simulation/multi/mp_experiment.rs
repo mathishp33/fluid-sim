@@ -747,6 +747,9 @@ pub enum Action {
     Vent { zone: Zone, p: VentPressure },
     /// chauffe-fluide (`MpEffect::FluidHeater`) sur les mailles fluides de la zone, `power` W/m³ ; 0 le retire
     FluidPower { zone: Zone, power: f64 },
+    /// grille chaude (`MpEffect::HotGauze`) sur les mailles fluides de la zone : fils à `t` K (None : retirée), de diamètre `d`,
+    /// espacés de `e` (m)
+    HotGauze { zone: Zone, t: Option<f64>, d: f64, e: f64 },
     /// clapet anti-retour sur les mailles fluides de la zone : l'écoulement n'y passe que vers `dir` (signes de ses composantes) ; il
     /// s'ouvre quand la pression d'amont dépasse celle d'aval de `crack` Pa, se referme quand l'écoulement s'inverse ; `dir` = (0, 0)
     /// le retire
@@ -845,6 +848,7 @@ impl Action {
             | Action::Fan { zone, .. }
             | Action::Vent { zone, .. }
             | Action::FluidPower { zone, .. }
+            | Action::HotGauze { zone, .. }
             | Action::CheckValve { zone, .. }
             | Action::HeatPower { zone, .. }
             | Action::Sponge { zone, .. }
@@ -2049,6 +2053,19 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
                 .collect();
             for &c in &cs {
                 sim.special[c] = (*power != 0.0).then_some(MpEffect::FluidHeater { w: *power });
+            }
+            sim.refresh();
+            Ok(cs.len())
+        }
+        Action::HotGauze { zone, t, d, e } => {
+            // mailles fluides sans autre effet ; une grille chaude déjà posée est remplacée
+            let cs: Vec<usize> = cells(sim, zone)
+                .into_iter()
+                .map(|(i, j)| sim.idx(i, j))
+                .filter(|&c| !sim.is_solid(c) && matches!(sim.special[c], None | Some(MpEffect::HotGauze { .. })))
+                .collect();
+            for &c in &cs {
+                sim.special[c] = t.map(|t| MpEffect::HotGauze { t, d: *d, e: *e, h: f64::NAN });
             }
             sim.refresh();
             Ok(cs.len())
@@ -5387,6 +5404,14 @@ fn describe(a: &Action) -> String {
         },
         Action::FluidPower { zone, power } if *power == 0.0 => format!("chauffe-fluide {} retiré", zone.label()),
         Action::FluidPower { zone, power } => format!("chauffer {} à {} W/m³", zone.label(), fmt_num(*power)),
+        Action::HotGauze { zone, t: None, .. } => format!("grille chaude {} retirée", zone.label()),
+        Action::HotGauze { zone, t: Some(t), d, e } => format!(
+            "grille chaude {} : fils de {} mm tous les {} mm à {} K",
+            zone.label(),
+            fmt_num(d * 1e3),
+            fmt_num(e * 1e3),
+            fmt_num(*t)
+        ),
         Action::CheckValve { zone, dir, crack } => match MpEffect::check_valve(*dir, *crack) {
             None => format!("clapet {} retiré", zone.label()),
             Some(_) => {

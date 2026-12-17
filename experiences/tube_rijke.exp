@@ -1,0 +1,38 @@
+# Tube de Rijke (FORLATER.md A5). Un tube vertical ouvert aux deux bouts, une grille chaude au quart de sa hauteur : l'air chauffé
+# monte (tirage, 1.5 m/s en 3 s), et la chaleur que cèdent les fils suit, avec leur retard thermique, les oscillations de la
+# vitesse (loi de King, « grille chaude »). Dans un vrai tube (rond), ce retard met la chaleur en phase avec la pression (critère
+# de Rayleigh) et le mode fondamental, f ≈ c/(2 L), chante de lui-même. Ici, en 2D, le tube est une fente : ses bouts rayonnent
+# bien plus (pertes d'ordre k D par réflexion, au lieu de (k a)²/2) que la grille ne fournit, et le mode de 215 Hz, visible dans
+# le spectre du micro, reste au niveau du bruit (BUGFIXES.md) ; il faudra l'axisymétrique. Schéma θ = 0.55 (à 0.51, le bruit des
+# coins de la sortie fait diverger le calcul quand le panache chaud sort), bords non réfléchissants.
+
+paramètre MAILLE = 5 mm
+paramètre NX = 40
+paramètre NY = 240
+paramètre L = 80 cm                   # longueur du tube
+paramètre D = 4 cm                    # largeur intérieure
+paramètre Y_BAS = 20 cm               # bas du tube
+paramètre T_GRILLE = 1100 K
+paramètre FILS = 1 mm               # diamètre des fils
+paramètre ECART = 3 mm                # écart entre les fils
+paramètre DUREE = 3 s
+
+départ scénario "cuve vide" grille $NX x $NY maille $MAILLE
+réglage theta = 0.55
+réglage pas max = 0.1 ms
+réglage tension de surface = non
+paramètre XC = $(NX * MAILLE / 2)
+bord gauche absorbant
+bord droite absorbant
+bord haut absorbant
+bord bas absorbant
+remplir partout avec "air" à 20 °C
+# parois du tube (1 cm)
+solide rect ($(XC - D / 2 - 0.01), $Y_BAS) ($(XC - D / 2), $(Y_BAS + L)) "acier"
+solide rect ($(XC + D / 2), $Y_BAS) ($(XC + D / 2 + 0.01), $(Y_BAS + L)) "acier"
+# grille chaude au quart de la hauteur, sur toute la largeur du tube, une maille d'épaisseur
+paramètre YG = $(Y_BAS + L / 4)
+grille chaude rect ($(XC - D / 2), $YG) ($(XC + D / 2), $(YG + MAILLE)) à $T_GRILLE fils $FILS écart $ECART
+mesurer toutes les 0.5 ms : p en ($XC, $(Y_BAS + L / 2)) comme "p tube", vy en ($XC, $(YG - 2 * MAILLE)) comme "vy grille", T en ($XC, $(Y_BAS + 0.75 * L)) comme "T haut"
+micro ($XC, $(Y_BAS + L / 2)) "tube"
+simuler $DUREE

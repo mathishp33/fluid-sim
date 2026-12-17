@@ -86,6 +86,13 @@ pub enum MpEffect {
     /// micro-ondes), répartie entre ses groupes au prorata de leur capacité calorifique (ils chauffent au même rythme). Le fluide
     /// la traverse librement.
     FluidHeater { w: f64 },
+    /// GRILLE CHAUDE sous-maille (tube de Rijke) : des fils de diamètre `d`, espacés de `e`, tenus à la température `t` (K), qui
+    /// barrent la maille. Chacun cède au fluide q′ = π k Nu (t − T) par mètre de fil (loi de King, Nu de Collis & Williams 1959),
+    /// Nu fonction du nombre de Reynolds du fil ρ |u| d/μ : la chaleur suit l'écoulement — c'est le moteur d'un tube de Rijke.
+    /// `h` (W/(m³·K)) : le coefficient d'échange de la maille, π k Nu/(e dx), qui suit sa valeur d'équilibre avec le retard
+    /// thermique des fils τ = 0.2 d/|u| (Lighthill 1954) ; NaN avant le premier pas. Le fluide la traverse librement (sa traînée
+    /// n'est pas comptée).
+    HotGauze { t: f64, d: f64, e: f64, h: f64 },
     /// membrane sélective : une grille (trous de `hole` m, fraction ouverte `open`, faces fermées au mélange, arrête les grains) qui
     /// ne laisse percoler que le GAZ — évent respirant, membrane hydrophobe. Sur ses faces, la conductance de Darcy est celle du gaz
     /// de la membrane, multipliée par la part de gaz du fluide de la maille amont, et seul le gaz est transporté : un liquide posé
@@ -112,6 +119,7 @@ impl MpEffect {
             MpEffect::Fan { .. } => "Ventilateur",
             MpEffect::Vent { .. } => "Évent",
             MpEffect::FluidHeater { .. } => "Chauffe-fluide",
+            MpEffect::HotGauze { .. } => "Grille chaude",
             MpEffect::Membrane { .. } => "Membrane",
         }
     }
@@ -900,6 +908,7 @@ impl MultiphaseSim {
         // à volume constant : ~1 MPa/K dans l'eau, l'équivalent d'une explosion)
         self.relax_heat_targets(dt);
         self.heat_fluid_heaters(dt);
+        self.heat_hot_gauzes(dt);
         for c in 0..self.nx * self.ny {
             if !self.is_solid(c) {
                 continue;
@@ -948,6 +957,58 @@ impl MultiphaseSim {
                 if d != 0.0 && d.is_finite() {
                     self.eg[g][c] += d;
                     self.energy_input += d * a2;
+                }
+            }
+            self.cell_sync(c);
+        }
+    }
+
+    /// Grilles chaudes (`MpEffect::HotGauze`) : par maille, Re = ρ |u| d/μ (vitesse au centre, moyenne de ses faces, propriétés du
+    /// mélange de la maille), Nu = 0.24 + 0.56 Re^0.45 (0.48 Re^0.51 au-delà de Re = 44 ; Collis & Williams 1959), coefficient
+    /// d'équilibre G = π k Nu/(e dx) — dx/e fils par maille, chacun π k Nu par mètre et par kelvin —, que h suit avec le retard
+    /// τ = 0.2 d/max(|u|, 1 mm/s) : h ← G + (h − G) e^(−dt/τ). Chaleur du pas, implicite (stable à tout pas) : la maille, de
+    /// capacité C, va vers t comme dT/dt = h (t − T)/C, soit C (t − T)(1 − e^(−h dt/C)) par m³, partagée entre ses groupes au
+    /// prorata de leur capacité ; comptée dans `energy_input`.
+    pub(crate) fn heat_hot_gauzes(&mut self, dt: f64) {
+        if !self.special.iter().any(|s| matches!(s, Some(MpEffect::HotGauze { .. }))) {
+            return;
+        }
+        let (nx, dx) = (self.nx, self.dx);
+        let a2 = dx * dx;
+        let ng = self.groups.len();
+        for c in 0..self.nx * self.ny {
+            let Some(MpEffect::HotGauze { t: ts, d, e, h }) = self.special[c] else { continue };
+            if self.is_solid(c) {
+                continue;
+            }
+            let (i, j) = (c % nx, c / nx);
+            let u = 0.5 * (self.u[self.uidx(i, j)] + self.u[self.uidx(i + 1, j)]);
+            let v = 0.5 * (self.v[self.vidx(i, j)] + self.v[self.vidx(i, j + 1)]);
+            let speed = u.hypot(v);
+            let (rho, mu, k) = (self.rho_mix[c], self.mu_cell[c].max(1e-12), self.k_cell[c].max(0.0));
+            let re = rho * speed * d / mu;
+            let nu = if re <= 44.0 { 0.24 + 0.56 * re.powf(0.45) } else { 0.48 * re.powf(0.51) };
+            let g_eq = std::f64::consts::PI * k * nu / (e * dx);
+            let tau = 0.2 * d / speed.max(1e-3);
+            let h = if h.is_finite() { g_eq + (h - g_eq) * (-dt / tau).exp() } else { g_eq };
+            self.special[c] = Some(MpEffect::HotGauze { t: ts, d, e, h });
+            let mut cap = [0.0f64; super::phases::MAX_PHASES];
+            let mut sum = 0.0;
+            for g in 0..ng {
+                if self.group_mass(g, c) > 0.0 {
+                    cap[g] = self.group_cap_at(g, c, self.tg[g][c]).max(0.0);
+                    sum += cap[g];
+                }
+            }
+            if !(sum > 0.0) || !(h > 0.0) {
+                continue;
+            }
+            let q = sum * (ts - self.temp[c]) * (1.0 - (-h * dt / sum).exp());
+            for g in 0..ng {
+                let dq = q * cap[g] / sum;
+                if dq != 0.0 && dq.is_finite() {
+                    self.eg[g][c] += dq;
+                    self.energy_input += dq * a2;
                 }
             }
             self.cell_sync(c);
