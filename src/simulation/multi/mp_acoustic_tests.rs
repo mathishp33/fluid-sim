@@ -642,3 +642,157 @@ fn the_123_problem_empties_its_middle_and_its_free_outlets_reflect_nothing() {
     assert!(dev(first) <= dev(first + 8) && dev(last) <= dev(last - 8), "un bord libre réfléchit");
     assert!(mass_err.abs() < 1e-10, "masse {mass_err:e}");
 }
+
+// ------------------------------------------------------------------------------------------------ validations 2D (S5)
+
+/// Protocole d'exemple d'`experiences/`, des paramètres réécrits (« paramètre NOM = valeur »), mené jusqu'au bout sur le CPU.
+fn run_example(file: &str, set: &[(&str, &str)]) -> super::mp_experiment::Runner {
+    use super::mp_experiment::{RunState, Runner};
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("experiences");
+    let mut text = std::fs::read_to_string(dir.join(file)).unwrap();
+    for (name, value) in set {
+        let head = format!("paramètre {name} = ");
+        let at = text.find(&head).unwrap_or_else(|| panic!("{file} : pas de « {head} »"));
+        let end = text[at..].find('\n').map_or(text.len(), |e| at + e);
+        text.replace_range(at..end, &format!("{head}{value}"));
+    }
+    let mut ps = super::mp_script::parse_all_in(&text, &dir).unwrap_or_else(|e| panic!("{file} : {e:?}"));
+    let mut r = Runner::new(ps.remove(0), &dir, None, Some(false)).unwrap_or_else(|e| panic!("{file} : {e}"));
+    loop {
+        match r.advance(std::time::Duration::from_secs(3600)).clone() {
+            RunState::Running => {}
+            RunState::Paused(_) => r.resume(),
+            RunState::Finished => return r,
+            RunState::Failed(e) => panic!("{file} : {e}\n{}", r.log.join("\n")),
+        }
+    }
+}
+
+/// Angle β du choc oblique faible d'un dièdre d'angle θ à Mach M (relation θ–β–M, gaz parfait de rapport γ) : racine de
+/// tan θ = 2 cot β (M² sin²β − 1) / (M² (γ + cos 2β) + 2) entre l'angle de Mach et le β du θ maximal (bissection).
+fn oblique_shock_angle(m: f64, theta: f64, g: f64) -> f64 {
+    let f = |b: f64| 2.0 / b.tan() * (m * m * b.sin().powi(2) - 1.0) / (m * m * (g + (2.0 * b).cos()) + 2.0) - theta.tan();
+    // θ(β) croît de 0 (angle de Mach) jusqu'à son maximum : bissection sur la branche faible
+    let (mut lo, mut hi) = ((1.0 / m).asin() + 1e-9, std::f64::consts::FRAC_PI_2);
+    let bm = (0..2000).map(|k| lo + (hi - lo) * k as f64 / 2000.0).max_by(|a, b| f(*a).total_cmp(&f(*b))).unwrap();
+    hi = bm;
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) > 0.0 { hi = mid } else { lo = mid }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Choc oblique sur un dièdre (FORLATER.md S5, `experiences/diedre.exp`) : Mach 3, rampe de 15° (corps fixe aux bords lissés),
+/// 160 × 80 mailles de 6.25 mm. L'angle du choc, relevé sur le saut de pression des rangées de 6 à 26 cm, et la pression derrière
+/// lui, le long de la rampe, contre la relation θ–β–M et Rankine–Hugoniot : β = 32.24° et p₂ = 2.82 p₁. Schéma du premier ordre :
+/// β 34.44° et p₂ +3.5 % à 6.25 mm, 33.24° et +1.5 % à 3.125 mm (`MAILLE_FINE`) — l'écart diminue de moitié avec la maille.
+#[test]
+fn an_oblique_shock_on_a_wedge_follows_the_theta_beta_mach_relation() {
+    let fine = std::env::var("MAILLE_FINE").is_ok();
+    let (tol_b, tol_p) = if fine { (1.2, 0.02) } else { (2.5, 0.045) };
+    let r = if fine {
+        run_example("diedre.exp", &[("NX", "320"), ("NY", "160"), ("MAILLE", "3.125 mm"), ("DUREE", "3 ms")])
+    } else {
+        run_example("diedre.exp", &[("NX", "160"), ("NY", "80"), ("MAILLE", "6.25 mm"), ("DUREE", "3 ms")])
+    };
+    let s = &r.sim;
+    let (m, theta, x0, p1) = (3.0, 15f64.to_radians(), 0.25, 1e5);
+    let beta = oblique_shock_angle(m, theta, G_AIR);
+    let mn2 = (m * beta.sin()).powi(2);
+    let p2 = p1 * (1.0 + 2.0 * G_AIR / (G_AIR + 1.0) * (mn2 - 1.0));
+    // pied du saut de pression de chaque rangée, au-dessus de la rampe
+    let half = 0.5 * (p1 + p2);
+    let mut pts = vec![];
+    for j in 0..s.ny {
+        let y = (j as f64 + 0.5) * s.dx;
+        if !(0.06..0.26).contains(&y) {
+            continue;
+        }
+        let row: Vec<(f64, f64)> = (0..s.nx).map(|i| ((i as f64 + 0.5) * s.dx, s.p[s.idx(i, j)])).collect();
+        if let Some(w) = row.windows(2).find(|w| w[0].0 > x0 && w[0].1 < half && w[1].1 >= half) {
+            pts.push((y, w[0].0 + (w[1].0 - w[0].0) * (half - w[0].1) / (w[1].1 - w[0].1)));
+        }
+    }
+    let n = pts.len() as f64;
+    let (my, mx) = (pts.iter().map(|q| q.0).sum::<f64>() / n, pts.iter().map(|q| q.1).sum::<f64>() / n);
+    let slope = pts.iter().map(|q| (q.0 - my) * (q.1 - mx)).sum::<f64>() / pts.iter().map(|q| (q.0 - my).powi(2)).sum::<f64>();
+    let beta_sim = (1.0 / slope).atan();
+    // pression derrière le choc, deux mailles au-dessus de la rampe, de 10 à 40 cm de sa pointe
+    let mut ps = vec![];
+    for i in 0..s.nx {
+        let x = (i as f64 + 0.5) * s.dx;
+        if (x0 + 0.1..x0 + 0.4).contains(&x) {
+            let j = (((x - x0) * theta.tan()) / s.dx).floor() as usize + 2;
+            ps.push(s.p[s.idx(i, j)]);
+        }
+    }
+    let p2_sim = ps.iter().sum::<f64>() / ps.len() as f64;
+    eprintln!(
+        "dièdre Mach 3, 15° : β {:.2}° (θ–β–M {:.2}°, {} rangées), p₂ {:.4e} Pa ({:.4e}, {:+.2} %)",
+        beta_sim.to_degrees(), beta.to_degrees(), pts.len(), p2_sim, p2, 100.0 * (p2_sim / p2 - 1.0)
+    );
+    assert!(pts.len() >= 10, "choc introuvable : {pts:?}");
+    assert!((beta_sim - beta).to_degrees().abs() < tol_b, "β {} pour {}", beta_sim.to_degrees(), beta.to_degrees());
+    assert!((p2_sim / p2 - 1.0).abs() < tol_p, "p₂ {p2_sim} pour {p2}");
+}
+
+/// Tuyère de Laval plane (FORLATER.md S5, `experiences/tuyere_laval.exp`) : réservoir à 10 bar et 293 K, col de 2 cm, sortie de
+/// 4 cm, mailles de 2 mm. Débit bloqué au col (47.2 kg/s/m en écoulement unidimensionnel) et Mach de sortie de la relation
+/// aire–Mach (2.20), relevés sur la dernière milliseconde d'un régime établi. Mesuré : débit −6.3 % et Mach 1.96 à 2 mm, −5.1 %
+/// et 2.07 à 1 mm (`MAILLE_FINE`) ; extrapolés (Richardson, premier ordre) : −3.8 % — le coefficient de décharge d'un col plan à
+/// angle vif, ~0.96 — et Mach 2.18.
+#[test]
+fn a_laval_nozzle_chokes_and_reaches_its_area_mach_number() {
+    let r = if std::env::var("MAILLE_FINE").is_ok() {
+        run_example("tuyere_laval.exp", &[("MAILLE", "1 mm"), ("NX", "250"), ("NY", "80"), ("X_RES", "3 cm"), ("DUREE", "3 ms")])
+    } else {
+        run_example("tuyere_laval.exp", &[("MAILLE", "2 mm"), ("NX", "125"), ("NY", "40"), ("X_RES", "3 cm"), ("DUREE", "3 ms")])
+    };
+    let s = &r.sim;
+    let (p0, t0, h_col) = (1e6, 293.15, 0.01);
+    let g = G_AIR;
+    let m_dot = 2.0 * h_col * p0 * (g / (R_AIR * t0)).sqrt() * (2.0 / (g + 1.0)).powf((g + 1.0) / (2.0 * (g - 1.0)));
+    // Mach de sortie : A/A* = 2, branche supersonique (bissection)
+    let area = |m: f64| (2.0 / (g + 1.0) * (1.0 + 0.5 * (g - 1.0) * m * m)).powf((g + 1.0) / (2.0 * (g - 1.0))) / m;
+    let (mut lo, mut hi) = (1.0, 5.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if area(mid) < 2.0 { lo = mid } else { hi = mid }
+    }
+    let m_exit = 0.5 * (lo + hi);
+    let col = |name: &str| r.columns.iter().position(|c| c.starts_with(name)).unwrap_or_else(|| panic!("colonne {name} : {:?}", r.columns));
+    let last = |k: usize| {
+        let v: Vec<f64> = r.rows.iter().rev().take(10).map(|row| row[k]).collect();
+        v.iter().sum::<f64>() / v.len() as f64
+    };
+    let (q_col, q_out) = (last(col("débit au col")), last(col("débit en sortie")));
+    let (pe, ue, te) = (last(col("p sortie")), last(col("vx sortie")), last(col("T sortie")));
+    let mach = ue / (g * R_AIR * te).sqrt();
+    eprintln!(
+        "tuyère : débit au col {q_col:.2} kg/s/m, en sortie {q_out:.2} (bloqué {m_dot:.2}, {:+.2} %) ; sortie : Mach {mach:.3} (aire–Mach {m_exit:.3}), p {pe:.0} Pa",
+        100.0 * (q_col / m_dot - 1.0)
+    );
+    let (tol_q, tol_m) = if std::env::var("MAILLE_FINE").is_ok() { (0.055, 0.06) } else { (0.07, 0.11) };
+    assert!((q_col / m_dot - 1.0).abs() < tol_q && (q_out / q_col - 1.0).abs() < 0.01, "débits {q_col}, {q_out} pour {m_dot}");
+    assert!((mach / m_exit - 1.0).abs() < tol_m, "Mach de sortie {mach} pour {m_exit}");
+    assert!(s.diag.rollback_state + s.diag.rollback_courant < 20, "pas refaits {}", s.diag.rollback_state);
+}
+
+/// Marche à Mach 3 (Woodward & Colella 1984, FORLATER.md S5, `experiences/marche_mach3.exp`), 40 mailles sur la hauteur : devant
+/// la marche, au fond, l'air s'arrête derrière le choc détaché à la pression d'arrêt de Rayleigh (12.1 p₁ à Mach 3).
+#[test]
+fn the_mach_3_step_stops_the_flow_at_the_rayleigh_pitot_pressure() {
+    let r = run_example("marche_mach3.exp", &[("NY", "40")]);
+    let g = G_AIR;
+    let m: f64 = 3.0;
+    // pression d'arrêt derrière un choc droit (formule de Rayleigh)
+    let pitot = (0.5 * (g + 1.0) * m * m).powf(g / (g - 1.0)) * ((g + 1.0) / (2.0 * g * m * m - (g - 1.0))).powf(1.0 / (g - 1.0));
+    // le long de la face de la marche (la rangée de mailles juste devant elle) : la plus haute pression, au point d'arrêt
+    let s = &r.sim;
+    let (l, ny) = (0.1, s.ny);
+    let i_face = (0.6 * l / s.dx).round() as usize - 1;
+    let p_face = (0..ny).filter(|&j| ((j as f64 + 0.5) * s.dx) < 0.2 * l).map(|j| s.p[s.idx(i_face, j)]).fold(0.0, f64::max);
+    eprintln!("marche Mach 3 : point d'arrêt {:.3} p₁ (Rayleigh {pitot:.3} p₁), {} pas", p_face / 1e5, s.step_count);
+    assert!((p_face / 1e5 / pitot - 1.0).abs() < 0.03, "pression d'arrêt {} p₁ pour {pitot}", p_face / 1e5);
+}

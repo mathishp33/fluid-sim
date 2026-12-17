@@ -431,6 +431,7 @@ Composants fournis (`experiences/composants/` ; leurs paramètres et leurs noms 
 | `roue_a_rayons.exp` | roue à rayons d'un seul tenant (corps composé : jante, quatre rayons en croix, moyeu), libre sur son axe, menée ou fixe ; ses colonnes | `roue_a_rayons.exp` (libre, sous un jet) |
 | `pendule.exp` | pendule d'acier : bras libre sur un pivot à son bout, lâché à ANGLE degrés, dans le groupe de contact GROUPE ; relevé `corps "NOM" angle` | `pendules_croises.exp` (deux pendules du même groupe se heurtent, deux de groupes différents se croisent) |
 | `maillon.exp` | bille d'acier libre au bout d'une tige sans masse, accrochée au décor ou au corps précédent (DE) : des maillons à la suite font un pendule multiple ; relevés `corps "NOM" …`, `liaison "NOM" force` | `pendule_double.exp` (deux doubles pendules lâchés à 0.1° d'écart : le chaos), `triple_pendule.exp` (dans l'eau) |
+| `soufflerie_supersonique.exp` | soufflerie supersonique : air à Mach MACH (T et P statiques) qui entre par la gauche (entrée supersonique), sortie libre à droite, murs glissants ; Euler (sans viscosité ni conduction), borne acoustique du pas ; le domaine rempli de l'écoulement amont | `diedre.exp` (choc oblique d'une rampe de 15° à Mach 3), `marche_mach3.exp` (marche de Woodward & Colella) |
 | `roue_suspendue.exp` | roue libre sous une caisse : moyeu sur un pivot glissant vertical, ressort amorti ; relevés `corps "NOM" y`, `ressort "NOM" longueur \| tension` | `suspension.exp` (une voiture suspendue et une voiture rigide passent une arête de 1 cm) |
 
 ## 4. La fenêtre d'expérience

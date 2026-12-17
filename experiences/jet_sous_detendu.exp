@@ -1,0 +1,31 @@
+# Jet plan sous-détendu (FORLATER.md S5, la base de « fusee.exp »). Un réservoir d'air à P0 (émetteur sans vitesse, derrière une
+# paroi) souffle par une fente de 2 × H_FENTE dans de l'air au repos à 1 bar. Au-delà de P0 ≈ 1.9 bar, la fente est sonique et
+# le jet sort à une pression plus haute que celle du dehors : il se détend en sortant, puis se recomprime par des chocs — les
+# cellules de choc d'un jet sous-détendu (disque de Mach au-delà de P0 ≈ 4 bar). Bords ouverts à 1 bar en haut, en bas et à
+# droite.
+
+paramètre P0 = 5 bar
+paramètre T0 = 293.15
+paramètre H_FENTE = 5 mm
+paramètre MAILLE = 1 mm
+paramètre NX = 300
+paramètre NY = 160
+paramètre DUREE = 2 ms
+
+départ scénario "cuve vide" grille $NX x $NY maille $MAILLE gravité 0
+réglage cfl acoustique = 0.5
+réglage limite vitesse = 2000 m/s
+réglage viscosité = non
+réglage conduction = non
+bord haut ouvert
+bord bas ouvert
+bord droite ouvert
+paramètre YC = $(NY * MAILLE / 2)
+émetteur rect (0, 0) (2 cm, $(2 * YC)) "air" (0, 0) m/s à $T0 K à $P0
+solide rect (2 cm, 0) (2.5 cm, $(YC - H_FENTE)) "acier"
+solide rect (2 cm, $(YC + H_FENTE)) (2.5 cm, $(2 * YC)) "acier"
+mesurer toutes les 0.1 ms : p en (4 cm, $YC), vx en (4 cm, $YC)
+images toutes les 0.1 ms pression
+simuler $DUREE
+sauver image "pression" pression
+sauver image "masse volumique" masse volumique

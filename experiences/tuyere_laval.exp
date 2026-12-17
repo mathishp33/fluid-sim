@@ -1,0 +1,39 @@
+# Tuyère de Laval plane (FORLATER.md S5). Un réservoir d'air à P0 et T0 (émetteur sans vitesse, à gauche) se vide dans une tuyère
+# convergente–divergente : col de hauteur 2 × H_COL, sortie de 2 × H_SORTIE, parois en corps fixes aux bords lissés ; sortie
+# libre à droite. Le col devient sonique (débit bloqué : ṁ = 2 H_COL P0 √(γ/(R T0)) (2/(γ+1))^((γ+1)/(2(γ−1))) par mètre de
+# profondeur : 47.2 kg/s/m pour 10 bar, 293 K et un col de 2 cm) ; la sortie est supersonique au Mach de la relation aire–Mach
+# (2.20 pour un rapport 2), à P0 / 10.7.
+
+paramètre P0 = 10 bar
+paramètre T0 = 293.15                 # K
+paramètre H_COL = 1 cm                # demi-hauteur du col
+paramètre H_SORTIE = 2 cm             # demi-hauteur de la sortie
+paramètre MAILLE = 1 mm
+paramètre NX = 250
+paramètre NY = 80
+paramètre X_RES = 3 cm                # réservoir : de 0 à X_RES
+paramètre X_COL = 9 cm
+paramètre DUREE = 3 ms
+
+départ scénario "cuve vide" grille $NX x $NY maille $MAILLE gravité 0
+réglage cfl acoustique = 0.5
+réglage limite vitesse = 2000 m/s
+réglage viscosité = non
+réglage conduction = non
+réglage tension de surface = non
+bord gauche mur
+bord haut mur
+bord bas mur
+bord droite sortie libre
+paramètre H = $(NY * MAILLE)
+paramètre XE = $(NX * MAILLE)
+remplir partout avec "air" à $T0 K à 0.2 bar
+émetteur rect (0, 0) ($X_RES, $H) "air" (0, 0) m/s à $T0 K à $P0
+corps polygone ($X_RES, 0) ($X_COL, $(H / 2 - H_COL)) ($XE, $(H / 2 - H_SORTIE)) ($XE, 0) "acier"
+corps polygone ($X_RES, $H) ($XE, $H) ($XE, $(H / 2 + H_SORTIE)) ($X_COL, $(H / 2 + H_COL)) "acier"
+mesurer toutes les 0.1 ms : p en ($(XE - 2 * MAILLE), $(H / 2)) comme "p sortie", vx en ($(XE - 2 * MAILLE), $(H / 2)) comme "vx sortie", T en ($(XE - 2 * MAILLE), $(H / 2)) comme "T sortie"
+mesurer : débit massique à travers ligne ($X_COL, 0) ($X_COL, $H) comme "débit au col"
+mesurer : débit massique à travers ligne ($(XE - 4 * MAILLE), 0) ($(XE - 4 * MAILLE), $H) comme "débit en sortie"
+simuler $DUREE
+sauver image "pression" pression
+sauver image "vitesse" vitesse

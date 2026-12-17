@@ -1,0 +1,27 @@
+# Composant : soufflerie supersonique (FORLATER.md S5). De l'air entre par le bord gauche à Mach MACH, à la température T et à la
+# pression P statiques (entrée supersonique : tout l'état imposé), sort librement à droite (sortie libre) ; murs glissants en bas
+# et en haut. Écoulement d'Euler (sans viscosité ni conduction), pas borné par le son (borne acoustique). Le domaine est rempli
+# de l'écoulement amont ; ce qu'on y pose (dièdre, marche, obstacle) le met en régime en quelques temps de traversée.
+#   inclure "composants/soufflerie_supersonique.exp" avec MACH = 3, T = 293.15, P = 1 bar
+#
+# À poser avant : « départ scénario "cuve vide" … gravité 0 ». Réglages qu'il fixe : cfl_acoustique (COURANT), limite_vitesse,
+# viscosité, conduction et tension de surface coupées.
+
+paramètre MACH = 3
+paramètre T = 293.15                  # température statique de l'écoulement amont (K)
+paramètre P = 1 bar                   # pression statique de l'écoulement amont
+paramètre COURANT = 0.5               # nombre de Courant acoustique (u + c) dt/dx
+paramètre GAMMA = 1.3993              # c_p / c_v de l'air du simulateur (c_p 1006 J/(kg K), R 287.05 J/(kg K))
+paramètre V = $(MACH * sqrt(GAMMA * 287.05 * T))
+
+réglage cfl acoustique = $COURANT
+réglage limite vitesse = $(3 * V + 1000) m/s
+réglage viscosité = non
+réglage conduction = non
+réglage tension de surface = non
+bord gauche entrée ($V, 0) m/s à $T K à $P "air"
+bord droite sortie libre
+bord haut mur
+bord bas mur
+remplir partout avec "air" à $T K à $P
+vitesse partout ($V, 0) m/s

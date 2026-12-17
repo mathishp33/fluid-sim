@@ -1,0 +1,19 @@
+# Choc oblique sur un dièdre (FORLATER.md S5). Soufflerie à Mach 3 (air à 293 K et 1 bar, 1030 m/s) ; une rampe d'angle ANGLE
+# part du fond en x = X0. Le choc attaché à sa pointe fait avec l'écoulement l'angle β de la relation θ–β–M (choc faible :
+# 32.2° pour Mach 3 et 15°), la pression saute de p₁ à p₂ = p₁ (1 + 2γ/(γ+1) (M² sin²β − 1)) = 2.82 p₁ et reste p₂ le long de
+# la rampe. La rampe est un corps fixe aux bords lissés (fraction exacte de chaque maille).
+
+paramètre MACH = 3
+paramètre ANGLE = 15                  # angle de la rampe (degrés)
+paramètre X0 = 0.25                   # pointe de la rampe (m)
+paramètre NX = 200
+paramètre NY = 100
+paramètre MAILLE = 5 mm               # domaine NX × NY mailles (1 m × 0.5 m)
+paramètre DUREE = 4 ms
+
+départ scénario "cuve vide" grille $NX x $NY maille $MAILLE gravité 0
+inclure "composants/soufflerie_supersonique.exp" avec MACH = $MACH, T = 293.15, P = 1 bar
+corps polygone ($X0, 0) ($(NX * MAILLE), 0) ($(NX * MAILLE), $((NX * MAILLE - X0) * tan(ANGLE * pi / 180))) "acier"
+mesurer toutes les 0.25 ms : p en ($(X0 + 0.3), $(0.15 * tan(ANGLE * pi / 180) + 0.02)) comme "p sur la rampe", p en ($(X0 / 2), 0.25) comme "p amont"
+simuler $DUREE
+sauver image "pression" pression

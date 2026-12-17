@@ -1,0 +1,17 @@
+# Marche à Mach 3 (Woodward & Colella 1984 ; FORLATER.md S5). Soufflerie de 3 L × L à Mach 3, une marche de hauteur 0.2 L à
+# x = 0.6 L sur le fond, jusqu'au bout. En unités du problème (ρ = 1.4, p = 1, u = 3, c = 1) : air à 1 bar et 248.8 K
+# (ρ = 1.4 kg/m³, c = 316 m/s), L = 10 cm, jusqu'à t = 4 L/c = 1.26 ms. Un choc détaché se forme devant la marche ; il se
+# réfléchit sur le plafond, puis sur le dessus de la marche (pied de Mach). Devant la marche, au fond, l'air s'arrête à la pression
+# d'arrêt derrière un choc droit (Rayleigh : 12.1 p₁ à Mach 3).
+
+paramètre L = 0.1                     # hauteur de la soufflerie (m)
+paramètre NY = 80                     # mailles sur L (Woodward & Colella : 80)
+paramètre DUREE = $(4 * L / 316.2)
+
+départ scénario "cuve vide" grille $(3 * NY) x $NY maille $(L / NY) gravité 0
+inclure "composants/soufflerie_supersonique.exp" avec MACH = 3, T = 248.8, P = 1 bar
+solide rect ($(0.6 * L), 0) ($(3 * L), $(0.2 * L)) "acier"
+mesurer toutes les $(DUREE / 20) s : p en ($(0.6 * L - 0.5 * L / NY), $(0.1 * L)) comme "p devant la marche", max p dans partout comme "p max"
+simuler $DUREE
+sauver image "masse volumique" masse volumique
+sauver image "pression" pression

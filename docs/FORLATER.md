@@ -145,12 +145,19 @@ Riemann est déjà dans les essais).
   - essais : canal à Mach 2 parti de 0.9 bar qui prend et garde l'état de l'entrée (1e-7), sorties libres du « 1-2-3 » (l'écart
     décroît jusqu'au bord, rien n'est réfléchi ; la détente de droite s'étale en aval par le balayage PLIC dans l'ordre des
     indices, −3e-3 à 12 mailles du bord contre −6e-5 à gauche).
-- **S5 — Validations 2D** :
-  - choc oblique sur un dièdre (relation θ–β–M) ;
-  - marche à Mach 3 (Woodward & Colella 1984, demande S4) ;
-  - tuyère de Laval (relation aire–Mach, place du choc droit selon la contre-pression ; parois en escalier contre solides
-    lisses) ;
-  - jet sous-détendu : disque de Mach à x/D ≈ 0.67 √(p0/pa) (Crist, Sherman & Glass 1966), la base de `fusee.exp`.
+- **S5 — Validations 2D. Faites le 2026-12-17**, sur des protocoles d'exemple bâtis sur le composant
+  `composants/soufflerie_supersonique.exp` (entrée supersonique, sortie libre, Euler, borne acoustique) :
+  - choc oblique sur un dièdre (`diedre.exp`, Mach 3, rampe de 15° en corps fixe aux bords lissés) : β = 34.44° et p₂ +3.5 % à
+    6.25 mm, 33.24° et +1.5 % à 3.125 mm, pour 32.24° et 2.82 p₁ (θ–β–M, Rankine–Hugoniot) : l'écart diminue de moitié avec la
+    maille (premier ordre) ;
+  - marche à Mach 3 (`marche_mach3.exp`, Woodward & Colella 1984, 40 mailles sur la hauteur) : au point d'arrêt devant la
+    marche, 11.74 p₁ pour la pression d'arrêt de Rayleigh, 12.06 p₁ (−2.6 %) ;
+  - tuyère de Laval plane (`tuyere_laval.exp`, réservoir à 10 bar, col de 2 cm, sortie de 4 cm, parois en corps fixes) : débit
+    −6.3 % et Mach de sortie 1.96 à 2 mm, −5.1 % et 2.07 à 1 mm, pour 47.2 kg/s/m et 2.20 en écoulement unidimensionnel ;
+    extrapolés (Richardson) : −3.8 % — le coefficient de décharge d'un col plan à angle vif, ~0.96 — et Mach 2.18 ;
+  - jet plan sous-détendu (`jet_sous_detendu.exp`, réservoir à 5 bar, fente de 1 cm) : exemple seulement ; les cellules de choc
+    se voient à la sortie de la fente. La relation du disque de Mach, x/D ≈ 0.67 √(p0/pa) (Crist, Sherman & Glass 1966), est
+    celle d'un jet rond : à reprendre avec l'axisymétrique (S7).
 - **S6 — Miroir GPU** de chaque étape, avec les essais d'accord CPU / GPU comme aujourd'hui (le f32 suffit aux chocs).
 - **S7 — Plus tard** :
   - 2D axisymétrique : tuyères et fusées, vrai gain de réalisme ; termes de métrique dans tous les opérateurs, gros chantier ;
@@ -210,7 +217,7 @@ Riemann est déjà dans les essais).
 1. S1 (une masse de face), avec Sod en essai : fait le 2026-12-16.
 2. S2 / A2 (borne acoustique), puis les tubes de Lax et de Mach 3 en essais : fait le 2026-12-17.
 3. A1, A3, A4 (schéma θ, bord à impédance, spectre et WAV), et A5.
-4. S3, S4 (chocs forts, bords supersoniques) : faits le 2026-12-17 ; puis S5 (dièdre, marche, tuyère, jet).
+4. S3, S4 (chocs forts, bords supersoniques), puis S5 (dièdre, marche, tuyère, jet) : faits le 2026-12-17.
 5. Le miroir GPU à chaque étape.
 6. Plus tard : axisymétrie, NASG, Ffowcs Williams–Hawkings.
 

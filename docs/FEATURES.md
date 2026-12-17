@@ -264,6 +264,9 @@ Voir EXPERIENCES.md.
   vide refait le pas (une compression qu'un pas ne résout pas) ; entrée supersonique (`bord … entrée (vx, vy) à T à p` : tout
   l'état entrant imposé) et sortie libre (`bord … sortie libre` : rien d'imposé). Choc réfléchi de Mach 10 à 0.3 % de
   Rankine–Hugoniot (6000 K derrière le choc), problème « 1-2-3 » à 1.4 % (L1).
+- Validations 2D des écoulements rapides (2026-12-17, FORLATER.md S5) : composant `soufflerie_supersonique.exp` ; choc oblique
+  d'un dièdre (β à 1° de θ–β–M à 3.125 mm, premier ordre), marche à Mach 3 de Woodward & Colella (pression d'arrêt à −2.6 %),
+  tuyère de Laval plane (débit bloqué, Mach de sortie 2.18 extrapolé pour 2.20), jet plan sous-détendu (exemple).
 
 ## Interface, matériaux, état
 
