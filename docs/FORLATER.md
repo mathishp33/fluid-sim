@@ -197,7 +197,8 @@ Riemann est déjà dans les essais).
   ∇·ŵ, ŵ = (1 − θ) wⁿ + θ² uⁿ⁺¹ + θ (1 − θ) uⁿ ; l'écart, au premier ordre de l'onde (p₀ ∇·Δ), amortissait le son (0.28 % par
   période à θ = ½) — corrigé par la divergence du flux p̄_f Δ_f, conservative (aux faces du bord : la pression de la maille ;
   sans elle un résonateur ouvert divergeait à 0.55). Limites : θ = ½ est neutre, et en 2D le bruit à l'échelle de la maille d'un
-  résonateur y grandit — θ = 0.51, Crank–Nicolson décalé, conseillé (BUGFIXES.md) ; énergie à 1e-11 – 1e-9 dans les tubes à choc (BUGFIXES.md) ; corps en mouvement et
+  résonateur y grandit — θ = 0.51, Crank–Nicolson décalé, conseillé (BUGFIXES.md) ; énergie des tubes à choc exacte depuis la chaleur des faces
+  fixes (BUGFIXES.md § 2) ; corps en mouvement et
   prédicteur-correcteur : θ = 1 ; GPU : la scène passe au CPU. Pas variable : poids constants (non refait).
   Plan d'origine :
   - **Le schéma.**

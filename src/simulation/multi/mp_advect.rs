@@ -796,6 +796,10 @@ impl MultiphaseSim {
         let mut vn = v0.clone();
         let mut du = vec![0.0; u0.len()];
         let mut dv = vec![0.0; v0.len()];
+        // flux d'énergie cinétique ½ F c² aux quatre bords du volume de contrôle de chaque face (gauche, droite, bas, haut, comptés
+        // positifs en sortie), pour la passe des faces fixes ci-dessous
+        let mut ku = vec![[0.0f64; 4]; u0.len()];
+        let mut kv = vec![[0.0f64; 4]; v0.len()];
         let ux = |i: isize, j: isize| u0[(j.clamp(0, ny as isize - 1) as usize) * (nx + 1) + i.clamp(0, nx as isize) as usize];
         let vy = |i: isize, j: isize| v0[(j.clamp(0, ny as isize) as usize) * nx + i.clamp(0, nx as isize - 1) as usize];
         // masses des volumes de contrôle des faces au début du pas (indices bornés comme ux, vy : nombre de Courant de `muscl_carry`)
@@ -828,6 +832,7 @@ impl MultiphaseSim {
         let cu: u64 = {
             let up = SyncPtr(un.as_mut_ptr());
             let dp = SyncPtr(du.as_mut_ptr());
+            let kp = SyncPtr(ku.as_mut_ptr());
             map_ranges(ny, rows, |j0, j1| {
                 let mut clamped = 0u64;
                 for j in j0..j1 {
@@ -867,6 +872,7 @@ impl MultiphaseSim {
                         unsafe {
                             *up.at(j * (nx + 1) + i) = unew;
                             *dp.at(j * (nx + 1) + i) = 0.5 * (rho_old * uf * uf - kf - rho_new * unew * unew);
+                            *kp.at(j * (nx + 1) + i) = [-0.5 * fl * cl * cl, 0.5 * fr * cr * cr, -0.5 * fb * cb * cb, 0.5 * ft * ct * ct];
                         }
                     }
                 }
@@ -879,6 +885,7 @@ impl MultiphaseSim {
         let cv: u64 = {
             let vp = SyncPtr(vn.as_mut_ptr());
             let dp = SyncPtr(dv.as_mut_ptr());
+            let kp = SyncPtr(kv.as_mut_ptr());
             map_ranges(ny, rows, |j0, j1| {
                 let mut clamped = 0u64;
                 for j in j0.max(1)..j1 {
@@ -915,6 +922,7 @@ impl MultiphaseSim {
                         unsafe {
                             *vp.at(j * nx + i) = vnew;
                             *dp.at(j * nx + i) = 0.5 * (rho_old * vf * vf - kf - rho_new * vnew * vnew);
+                            *kp.at(j * nx + i) = [-0.5 * fl * cl * cl, 0.5 * fr * cr * cr, -0.5 * fb * cb * cb, 0.5 * ft * ct * ct];
                         }
                     }
                 }
@@ -923,6 +931,60 @@ impl MultiphaseSim {
             .into_iter()
             .sum()
         };
+        // Faces FIXES voisines (face d'un mur du domaine, face d'un solide) : le volume de contrôle d'une face s'arrête au centre des
+        // mailles, où passe le flux de masse ½ (f_g + f_d) ; ce qui en part vers une face fixe y entre et s'y arrête (sa vitesse reste
+        // nulle). Son énergie cinétique ½ F c² sortait du bilan : Σ D = K_n − K_{n+1} − (ce flux), et l'énergie totale perdait 2e-11
+        // de K par pas dans un tube à choc fermé (1e-8 au schéma θ < 1, où le flux vient d'une autre vitesse que celle transportée).
+        // Arrêt inélastique : versée à la chaleur de la face fixe (rendue à sa maille fluide, `add_kinetic_heat`). Les bords ouverts
+        // et les entrées (masse qui quitte le domaine, vitesse de bord imposée) n'y entrent pas, ni les faces d'une maille épinglée
+        // (puits, émetteur) ou d'un évent : le fluide qui y va est aspiré avec son énergie cinétique (puits au fond d'une cuve : la
+        // chaleur rendue à la maille du puits y faisait 2e-5 Pa d'écart de pression).
+        let quiet = |c: usize| !self.pinned(c) && !self.is_vent(c);
+        let solid_u = |i: usize, j: usize| (i > 0 && self.is_solid(j * nx + i - 1)) || (i < nx && self.is_solid(j * nx + i));
+        let solid_v = |i: usize, j: usize| (j > 0 && self.is_solid((j - 1) * nx + i)) || (j < ny && self.is_solid(j * nx + i));
+        let wall = |side: usize| self.bc[side] == Bc::Wall && self.inlet[side].is_none();
+        for j in 0..ny {
+            for i in 1..nx {
+                let f = j * (nx + 1) + i;
+                if solid_u(i, j) || !quiet(j * nx + i - 1) || !quiet(j * nx + i) {
+                    continue;
+                }
+                let k = ku[f];
+                if (i == 1 && wall(0)) || (i > 1 && solid_u(i - 1, j)) {
+                    du[f - 1] += k[0];
+                }
+                if (i + 1 == nx && wall(1)) || (i + 1 < nx && solid_u(i + 1, j)) {
+                    du[f + 1] += k[1];
+                }
+                if j > 0 && solid_u(i, j - 1) {
+                    du[f - (nx + 1)] += k[2];
+                }
+                if j + 1 < ny && solid_u(i, j + 1) {
+                    du[f + nx + 1] += k[3];
+                }
+            }
+        }
+        for j in 1..ny {
+            for i in 0..nx {
+                let f = j * nx + i;
+                if solid_v(i, j) || !quiet((j - 1) * nx + i) || !quiet(j * nx + i) {
+                    continue;
+                }
+                let k = kv[f];
+                if i > 0 && solid_v(i - 1, j) {
+                    dv[f - 1] += k[0];
+                }
+                if i + 1 < nx && solid_v(i + 1, j) {
+                    dv[f + 1] += k[1];
+                }
+                if (j == 1 && wall(2)) || (j > 1 && solid_v(i, j - 1)) {
+                    dv[f - nx] += k[2];
+                }
+                if (j + 1 == ny && wall(3)) || (j + 1 < ny && solid_v(i, j + 1)) {
+                    dv[f + nx] += k[3];
+                }
+            }
+        }
         (un, vn, cu + cv, du, dv)
     }
 }

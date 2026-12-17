@@ -442,9 +442,15 @@ pub(crate) fn tube_exact(l: Prim, r: Prim) -> Riemann {
     Riemann::new(l, r, G_AIR)
 }
 
+thread_local! {
+    /// schéma θ des tubes à choc de ce fil (1 : celui par défaut)
+    static TUBE_THETA: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+}
+
 fn run_tube(l: Prim, r: Prim, len: f64, x0: f64, nx: usize, t_end: f64, c_ac: f64) -> Tube {
     let mut s = tube_state(l, r, len, x0, nx);
     s.cfl_acoustic = c_ac;
+    s.theta = TUBE_THETA.with(|t| t.get());
     let ex = Riemann::new(l, r, G_AIR);
     let (e0, m0, q0) = (total_energy(&s), s.total_mass_all(), momentum_x(&s));
     let dt_free = s.dt_max;
@@ -988,5 +994,16 @@ fn sound_travels_in_water_at_the_tait_speed() {
     assert!((f / f_th - 1.0).abs() < 1e-3, "{f} Hz pour {f_th}");
     assert!((r / r_th - 1.0).abs() < 2e-3, "{r} par période pour {r_th}");
     assert!(de.abs() < 1e-12, "énergie {de:e}");
+}
+
+/// Énergie exacte au schéma θ (BUGFIXES.md § 2, faces fixes) : le tube de Lax à θ = 0.6 garde son énergie totale à 1e-12 près
+/// (3.5e-10 avant que l'énergie cinétique entrée dans les faces des murs ne soit rendue en chaleur), avec ses plateaux.
+#[test]
+fn a_shock_tube_keeps_its_energy_with_the_theta_scheme() {
+    TUBE_THETA.with(|t| t.set(0.6));
+    let o = run_lax(400, 0.5);
+    TUBE_THETA.with(|t| t.set(1.0));
+    eprintln!("Lax à θ = 0.6 : masse {:+.1e}, énergie {:+.1e}", o.mass_err, o.energy_err);
+    assert!(o.mass_err.abs() < 1e-12 && o.energy_err.abs() < 1e-12, "masse {:e}, énergie {:e}", o.mass_err, o.energy_err);
 }
 

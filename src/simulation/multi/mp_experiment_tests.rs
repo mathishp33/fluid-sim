@@ -1327,7 +1327,10 @@ simuler jusqu'à ce que corps 1 vx < 0 au plus 1 s
     let hit = r.log.iter().find(|l| l.contains("corps 1 vx < 0 m/s atteint")).unwrap_or_else(|| panic!("{}", r.log.join("\n")));
     let t = hit[hit.find("t = ").unwrap() + 4..hit.find(" s]").unwrap()].trim().parse::<f64>().unwrap();
     eprintln!("ressort : arrêt à t = {t:.4} s (T/4 = {:.4}), x − x0 = {:.5} m (A = {:.5})", 0.5 * std::f64::consts::PI / w, b.pos[0] - 0.2, 0.2 / w);
-    assert!((t * w / (0.5 * std::f64::consts::PI) - 1.0).abs() < 0.02, "quart de période {t} pour {}", 0.5 * std::f64::consts::PI / w);
+    // (condition lue en fin de pas : vue au plus un pas après le passage par zéro de la vitesse — relevée à l'instant de la
+    // position, sans le demi-pas d'avance du saute-mouton)
+    let (t4, h) = (0.5 * std::f64::consts::PI / w, r.sim.last_dt);
+    assert!(t > t4 * 0.995 && t < t4 * 1.005 + h, "quart de période {t} pour {t4} (pas {h})");
     assert!(((b.pos[0] - 0.2) * w / 0.2 - 1.0).abs() < 0.02, "amplitude {} pour {}", b.pos[0] - 0.2, 0.2 / w);
 }
 
@@ -4554,9 +4557,9 @@ fn a_reserve_gives_a_closed_box_its_total_enthalpy() {
     // (8.6 % de l'énergie apportée, boîte 7 K trop chaude).
     // Énergie cinétique du schéma (mp_kinetic.rs, 2026-12-11) : sans la rendre à l'énergie interne, l'écart croissait avec la
     // résolution, comme l'énergie cinétique du jet — à 1.5 bar, +193 J/kg en maille de 1 cm, +937 J/kg en 0.5 cm ; avec, −153 et
-    // +59. À 3 bar reste un écart de +531 (1 cm) et +594 J/kg (0.5 cm), sur le GPU +929 et +589 : indépendant de la maille et du
-    // remède (−122 et +256 sans lui, où l'erreur de l'énergie cinétique, de signe opposé, le compensait), une autre erreur, ouverte
-    // (BUGFIXES.md). Tolérance 2e-3 h₀ (590 J/kg), 3.5e-3 h₀ (1.03 kJ/kg) à 3 bar.
+    // +59 ; à 3 bar, +531 (1 cm), sur le GPU +929. Depuis que l'énergie cinétique entrée dans les faces des murs est rendue en
+    // chaleur (2026-12-17, BUGFIXES.md § 2) : à 1.5 bar −284 J/kg (1 cm) et −74 (0.5 cm), à 3 bar −117, sur le GPU −284 et +277 ;
+    // un reste de quelques 1e-4 h₀, ouvert (BUGFIXES.md). Tolérance 2e-3 h₀ (590 J/kg), 3.5e-3 h₀ (1.03 kJ/kg) à 3 bar.
     let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
     let gpu = super::mp_gpu_tests::gpu_or_skip(&probe).is_some();
     let mut bad = vec![];

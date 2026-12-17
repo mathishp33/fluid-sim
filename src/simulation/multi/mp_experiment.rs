@@ -492,9 +492,10 @@ impl BodyQty {
             BodyQty::X => b.pos[0],
             BodyQty::Y => b.pos[1],
             BodyQty::Angle => b.angle.to_degrees(),
-            BodyQty::Vx => b.vel[0],
-            BodyQty::Vy => b.vel[1],
-            BodyQty::Rotation => b.omega.to_degrees(),
+            // (vitesse à l'instant de la position : sans le demi-pas d'avance du saute-mouton d'un corps libre)
+            BodyQty::Vx => b.synced_velocity()[0],
+            BodyQty::Vy => b.synced_velocity()[1],
+            BodyQty::Rotation => b.synced_velocity()[2].to_degrees(),
             BodyQty::Fx(p) => part(*p)[0],
             BodyQty::Fy(p) => part(*p)[1],
             BodyQty::Torque(p) => part(*p)[2],

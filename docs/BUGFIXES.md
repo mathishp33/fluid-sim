@@ -61,8 +61,6 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
 - **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
-- **Vitesse relevée d'un corps libre** (`corps n vx | vy | rotation`) : celle de la fin de la projection, en avance d'un demi-pas
-  sur l'instant du relevé (½ a dt : 0.2 % de la vitesse d'une chute libre au bout de 0.2 s, à pas de 0.8 ms).
 - **Liaisons et ressorts** (2026-12-16 ; commandes le 2026-12-17) : un engrenage ne lie que les rotations (sans dents, les roues
   ne se touchent pas). Le frottement sec décolle un pas après que la charge a dépassé f ; le rebond sur une butée suit le rebond
   demandé à ±0.1 (il dépend de l'entrée dans le choc, 3 à 5 pas). Les ressorts sont explicites : le pas descend à 1/20 de la
@@ -107,12 +105,6 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le gaz ne gagne que 35 K) et presque sans dépendre de la vitesse, alors que le moteur du Rijke est la réponse retardée du
   transfert d'une grille fine aux fluctuations de vitesse. À faire : une grille chaude sous-maille (loi de King,
   q ∝ (T_s − T)(a + b √|u|), avec le retard thermique des fils).
-- **Schéma θ < 1 : énergie totale à 1e-11 – 1e-9 dans les tubes à choc** (2026-12-17 ; 1e-13 à θ = 1, 1e-15 pour une onde
-  sonore à θ < 1). Localisée : tube de Lax à θ = 0.6, quatre pas du début (6 à 9) perdent 6e-11 à 2e-10 chacun, les autres
-  sont exacts à 1e-15 ; le même mécanisme existe à θ = 1 (3e-13 au pas 9). Le transport (masse et énergie interne, 1e-16) et
-  le travail de pression (flux p̄ Δ compris, au bit près) sont exacts, `rho_mix` est égal à Σ m, aucun garde-fou n'agit : reste
-  le bilan d'énergie cinétique du transport de la quantité de mouvement ou de la projection. Le prédicteur-correcteur, qui
-  transporte aussi par une autre vitesse que uⁿ, est exact (2e-13). Cause non trouvée ; les chocs se calculent à θ = 1.
 - **Compression d'une maille en un pas bornée à γ/(γ − 1)** (2026-12-17, FORLATER.md S2) : le travail de pression du pas,
   −p^(n+1) ΔV, chauffe un gaz comprimé linéairement en p ; son volume ne descend pas sous (R/c_p) V₀, V₀ le volume, à la
   pression de la maille, de ce que le transport y a mis. À une discontinuité forte du départ (membrane d'un tube à choc à 60 bar
@@ -126,10 +118,10 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   sort 2.3° trop ouvert à 6.25 mm, 1° à 3.125 mm, avec une rampe en corps comme en escalier de mailles ; un col de tuyère perd
   6 à 7 % de débit. Le polygone lisse réduit l'écart sur une rampe (p₂ +2.3 %, +3.7 % en corps), mais sa paroi adhère et
   rétrécit un col (−16 %). Paroi lisse glissante essayée, divergente sans ouvertures de faces (FORLATER.md S5 b, S7).
-- **Boîte emplie par une réserve à 3 bar : +0.2 % d'énergie** (`a_reserve_gives_a_closed_box_its_total_enthalpy`) : +531 J/kg
-  en maille de 1 cm, +594 en 0.5 cm, sur le GPU +929 et +589. Indépendant de la maille et de l'énergie cinétique du schéma (§ 2) :
-  à 1.5 bar, l'écart tombe à +59 J/kg en 0.5 cm. Avant le 2026-12-11, l'erreur de l'énergie cinétique, de signe opposé, le
-  masquait (−122 J/kg). Cause non trouvée.
+- **Boîte emplie par une réserve : écart de quelques 1e-4 h₀** (`a_reserve_gives_a_closed_box_its_total_enthalpy`) : à 1.5 bar
+  −284 J/kg en maille de 1 cm, −74 en 0.5 cm ; à 3 bar −117 ; sur le GPU −284 et +277 (h₀ = 295 kJ/kg). Avant que l'énergie
+  cinétique entrée dans les faces des murs ne soit rendue en chaleur (§ 2, 2026-12-17), +531 à 3 bar (+929 sur le GPU), cause
+  non trouvée alors : elle en expliquait l'essentiel. Le reste, de signe variable, est ouvert.
 - **Évent qui emplit une boîte** : le bilan h₀ Δm n'y est pas une référence. Un évent de 2 × 2 mailles à 1 atm au milieu d'une
   boîte d'air à 0.9 bar alterne ±100 m/s d'un pas à l'autre : 79 % de la masse de ses mailles sort en un pas, puis l'air de la
   boîte y rentre, et ressort avec une autre enthalpie. Écart à h₀ Δm, sans l'énergie cinétique du schéma : +3.9, +0.16 et
@@ -153,6 +145,30 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
   le 2026-12-16), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Vitesse relevée d'un corps libre (2026-12-17)
+- **Demi-pas d'avance** (`corps n vx | vy | rotation`) : le saute-mouton des corps libres garde dans `vel` la vitesse de dérive du
+  pas qui vient, V^{n+1} = V^n + h_n a_n ; relevée telle quelle, elle avait ½ a dt d'avance sur l'instant du relevé (chute libre
+  dans l'air à 0.2 s, pas de 0.8 ms : −1.9697 m/s pour −1.9665).
+- **Corrigé** : les relevés (et les conditions qui les lisent) prennent la vitesse de l'instant de la position, la moyenne des deux
+  dérives qui l'entourent, V^{n+1} − ½ h_n a_n (`synced_velocity`) : −1.96593 m/s, l'écart restant (2.7e-4) est la traînée de
+  l'air. Le calcul ne change pas.
+
+### Énergie cinétique entrée dans une face fixe (2026-12-17)
+- **Énergie perdue contre les murs** (numérique, `advect_momentum`, `k_mom`) : 1e-11 – 1e-9 de l'énergie totale dans les tubes à
+  choc au schéma θ < 1 (5e-13 à θ = 1). Bilan pas à pas (tube de Lax) : transport des masses et de l'énergie interne exact
+  (1e-16), travail de pression exact, projection exacte ; l'écart était dans le transport de la quantité de mouvement, quatre pas
+  du début (jusqu'à 1.5e-8 de K par pas).
+- **Cause** : le volume de contrôle d'une face s'arrête au centre des mailles voisines, où passe le flux de masse ½ (f_g + f_d).
+  Ce qui en part vers une face FIXE — la face d'un mur du domaine, la face d'un solide — y entre et s'y arrête (sa vitesse reste
+  nulle) : Σ D = K_n − K_{n+1} − ½ Σ F c² de ces bords, et cette énergie cinétique quittait le bilan. Au schéma θ < 1, la masse
+  est transportée par une autre vitesse que celle transportée, et ces flux sont plus fréquents.
+- **Corrigé** : arrêt inélastique, l'énergie cinétique qui entre dans une face fixe est rendue en chaleur à cette face (à sa
+  maille fluide). CPU : chaque face garde ses quatre flux, une passe séquentielle les verse ; GPU : chaque face fixe recalcule
+  ceux de ses voisines. Énergie des tubes à choc : Lax 1.5e-14 à θ = 1 (5.5e-13 avant), 1.8e-14 à θ = 0.6 (3.5e-10) ; Mach 10
+  sur le GPU au plateau du CPU (1.1635e7 des deux côtés). Les bords ouverts, les entrées, les mailles épinglées (puits, émetteurs)
+  et les évents n'y entrent pas : le fluide qui y va part avec son énergie cinétique (rendue en chaleur à la maille d'un puits
+  au fond d'une cuve, elle y faisait 2e-5 Pa d'écart de pression).
 
 ### Solides lisses : bord droit sur les centres des faces (2026-12-17)
 - **Premier pas qui diverge** (numérique, `apply_smooth_forcing`) : un rectangle lisse de (0.1, 0.075) à (0.145, 0.125) sur des

@@ -1480,6 +1480,98 @@ fn inlet_tang(side: u32, a: u32, b: u32, size: u32) -> f32 {
     if (T[ib] > 0.5 && bc == 0u) { return 0.5 * T[ib + 4u] * (offset_f(a, size, T[ib + 5u]) + offset_f(b, size, T[ib + 5u])); }
     return 0.0;
 }
+// Faces FIXES (face d'un mur du domaine, face d'un solide ; miroir de la passe des faces fixes d'advect_momentum) : l'énergie
+// cinétique ½ F c² que leurs voisines transportées leur envoient à travers le bord commun de leurs volumes de contrôle (au centre
+// d'une maille) s'y arrête ; elle est rendue en chaleur à la face fixe. Chaque face fixe recalcule le flux et la valeur transportée
+// de ses voisines (comme elles), sans écrire chez elles.
+fn solid_uf(i: i32, j: i32) -> bool {
+    return (i > 0 && is_solid(cidx(u32(i - 1), u32(j)))) || (i < i32(P.nx) && is_solid(cidx(u32(i), u32(j))));
+}
+fn solid_vf(i: i32, j: i32) -> bool {
+    return (j > 0 && is_solid(cidx(u32(i), u32(j - 1)))) || (j < i32(P.ny) && is_solid(cidx(u32(i), u32(j))));
+}
+// face u (i, j) transportée : intérieure, sans maille solide ; ni maille épinglée (puits, émetteur) ni évent, dont le fluide part
+// avec son énergie cinétique
+fn quiet_c(c: u32) -> bool { return !pinned(c) && !is_vent(c); }
+fn moved_u(i: i32, j: i32) -> bool { return i >= 1 && i < i32(P.nx) && j >= 0 && j < i32(P.ny) && !solid_uf(i, j); }
+fn moved_v(i: i32, j: i32) -> bool { return j >= 1 && j < i32(P.ny) && i >= 0 && i < i32(P.nx) && !solid_vf(i, j); }
+fn heats_u(i: i32, j: i32) -> bool {
+    return moved_u(i, j) && quiet_c(cidx(u32(i - 1), u32(j))) && quiet_c(cidx(u32(i), u32(j)));
+}
+fn heats_v(i: i32, j: i32) -> bool {
+    return moved_v(i, j) && quiet_c(cidx(u32(i), u32(j - 1))) && quiet_c(cidx(u32(i), u32(j)));
+}
+// côté du domaine fermé (mur, sans entrée de bord)
+fn wall_side(side: u32) -> bool {
+    var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
+    return bc == 0u && T[T_INL + side * 8u] < 0.5;
+}
+fn fixed_heat_u(i: i32, j: i32) -> f32 {
+    let W = i32(P.nx) + 1;
+    let nxi = i32(P.nx);
+    var dk = 0.0;
+    let solid = i >= 1 && i < nxi && solid_uf(i, j);
+    if ((i == 0 && wall_side(0u)) || solid) {
+        if (heats_u(i + 1, j)) {
+            let fl = 0.5 * (S[O_mfx + u32(j * W + i)] + S[O_mfx + u32(j * W + i + 1)]);
+            let cl = carry_ux(fl, i, j);
+            dk += -0.5 * fl * cl * cl;
+        }
+    }
+    if ((i == nxi && wall_side(1u)) || solid) {
+        if (heats_u(i - 1, j)) {
+            let fr = 0.5 * (S[O_mfx + u32(j * W + i - 1)] + S[O_mfx + u32(j * W + i)]);
+            let cr = carry_ux(fr, i - 1, j);
+            dk += 0.5 * fr * cr * cr;
+        }
+    }
+    if (solid) {
+        if (heats_u(i, j + 1)) {
+            let fb = 0.5 * (S[O_mfy + u32((j + 1) * nxi + i - 1)] + S[O_mfy + u32((j + 1) * nxi + i)]);
+            let cb = carry_uy(fb, i, j);
+            dk += -0.5 * fb * cb * cb;
+        }
+        if (heats_u(i, j - 1)) {
+            let ft = 0.5 * (S[O_mfy + u32(j * nxi + i - 1)] + S[O_mfy + u32(j * nxi + i)]);
+            let ct = carry_uy(ft, i, j - 1);
+            dk += 0.5 * ft * ct * ct;
+        }
+    }
+    return dk;
+}
+fn fixed_heat_v(i: i32, j: i32) -> f32 {
+    let W = i32(P.nx) + 1;
+    let nxi = i32(P.nx); let nyi = i32(P.ny);
+    var dk = 0.0;
+    let solid = j >= 1 && j < nyi && solid_vf(i, j);
+    if ((j == 0 && wall_side(2u)) || solid) {
+        if (heats_v(i, j + 1)) {
+            let fb = 0.5 * (S[O_mfy + u32(j * nxi + i)] + S[O_mfy + u32((j + 1) * nxi + i)]);
+            let cb = carry_vy(fb, i, j);
+            dk += -0.5 * fb * cb * cb;
+        }
+    }
+    if ((j == nyi && wall_side(3u)) || solid) {
+        if (heats_v(i, j - 1)) {
+            let ft = 0.5 * (S[O_mfy + u32((j - 1) * nxi + i)] + S[O_mfy + u32(j * nxi + i)]);
+            let ct = carry_vy(ft, i, j - 1);
+            dk += 0.5 * ft * ct * ct;
+        }
+    }
+    if (solid) {
+        if (heats_v(i + 1, j)) {
+            let fl = 0.5 * (S[O_mfx + u32(j * W + i + 1)] + S[O_mfx + u32((j - 1) * W + i + 1)]);
+            let cl = carry_vx(fl, i, j);
+            dk += -0.5 * fl * cl * cl;
+        }
+        if (heats_v(i - 1, j)) {
+            let fr = 0.5 * (S[O_mfx + u32(j * W + i)] + S[O_mfx + u32((j - 1) * W + i)]);
+            let cr = carry_vx(fr, i - 1, j);
+            dk += 0.5 * fr * cr * cr;
+        }
+    }
+    return dk;
+}
 @compute @workgroup_size(64)
 fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
     let f = g.x;
@@ -1518,6 +1610,7 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
                 dk = 0.5 * (rho_old * uf * uf - ((fr * cr * cr - fl * cl * cl) + (ft * ct * ct - fb * cb * cb)) - rho_new * out * out);
             }
         }
+        if (!moved_u(i32(i), i32(j))) { dk = fixed_heat_u(i32(i), i32(j)); }
         S[O_Us + f] = out + S[O_Fx + f];
         // (corps en mouvement : la vitesse transportée est celle du mélange avec les corps, sa dissipation n'est pas comptée ; miroir
         // de step_raw)
@@ -1551,6 +1644,7 @@ fn k_mom(@builtin(global_invocation_id) g: vec3<u32>) {
                 dk = 0.5 * (rho_old * vf * vf - ((ft * ct * ct - fb * cb * cb) + (fr * cr * cr - fl * cl * cl)) - rho_new * out * out);
             }
         }
+        if (!moved_v(i32(i), i32(j))) { dk = fixed_heat_v(i32(i), i32(j)); }
         S[O_Vs + f] = out + S[O_Fy + f];
         if (has(F_KH) && !has(F_MOVING)) { S[O_kh_v + f] += dk; }
     }

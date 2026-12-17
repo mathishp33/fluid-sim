@@ -427,6 +427,19 @@ impl RigidBody {
     }
 
     /// corps libre, poussé par l'écoulement ?
+    /// Vitesse (vx, vy, ω) à l'instant de la position, pour les relevés. Corps libre (saute-mouton, `move_bodies`) : `vel` est la
+    /// vitesse de dérive du pas qui vient, V^{n+1} = V^n + h_n a_n ; la vitesse à l'instant t^{n+1} est la moyenne des deux dérives
+    /// qui l'entourent, V^{n+1} − ½ h_n a_n (relevée telle quelle, elle avait ½ a dt d'avance : 0.2 % de la vitesse d'une chute
+    /// libre à 0.2 s, pas de 0.8 ms). Autres corps : `vel`.
+    pub fn synced_velocity(&self) -> [f64; 3] {
+        match self.kick_dt {
+            Some(h) if self.is_free() => {
+                [self.vel[0] - 0.5 * h * self.kick[0], self.vel[1] - 0.5 * h * self.kick[1], self.omega - 0.5 * h * self.kick[2]]
+            }
+            _ => [self.vel[0], self.vel[1], self.omega],
+        }
+    }
+
     pub fn is_free(&self) -> bool {
         matches!(self.motion, Motion::Free)
     }
@@ -4108,6 +4121,10 @@ mod tests {
         );
         assert!((y - y_th).abs() < 1e-4, "chute : y = {y} m pour {y_th} m");
         assert!((v - (v_th - ahead)).abs() < 0.002 * gp * t, "vitesse {v} au lieu de {v_th} (demi-pas d'avance {ahead})");
+        // relevée (`synced_velocity`) : celle de l'instant de la position, sans le demi-pas
+        let vs = s.bodies[0].synced_velocity()[1];
+        eprintln!("vitesse relevée {vs:.5} m/s (attendu {v_th:.5}, écart {:.1e})", (vs - v_th) / v_th);
+        assert!((vs - v_th).abs() < 5e-4 * gp * t, "vitesse relevée {vs} au lieu de {v_th}");
         assert!(acc_err < 2e-3 * gp, "accélération lue à {acc_err} m/s² de la chute");
         assert!((s.bodies[0].pos[0] - 0.2).abs() < 1e-5 && s.bodies[0].omega.abs() < 1e-3, "le disque dérive ou tourne");
     }
