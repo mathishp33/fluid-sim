@@ -30,12 +30,15 @@ fn k_refresh(@builtin(global_invocation_id) g: vec3<u32>) {
         mt += m;
     }
     let inv = 1.0 / max(vol, 1e-30);
-    var mu = 0.0; var kc = 0.0;
+    var kc = 0.0;
     for (var k = 0u; k < P.np; k++) {
         let a = vk[k] * inv;
         S[O_alpha + k * n + c] = a;
-        if (a > 0.0) { let tk = ptemp(k, c); mu += a * mu_k(k, tk); kc += a * cond_k(k, tk); }
+        if (a > 0.0) { let tk = ptemp(k, c); kc += a * cond_k(k, tk); }
     }
+    // (loi de mélange : `visc_w`, miroir de mix_viscosity)
+    var mu = 0.0;
+    for (var k = 0u; k < P.np; k++) { mu += visc_w(k, c); }
     // Σ m rapportée à la place du fluide : la masse que transporte la quantité de mouvement (miroir de refresh_props, S1)
     S[O_rho_mix + c] = mt / fluid_room(c);
     S[O_mu_cell + c] = mu;
@@ -910,10 +913,39 @@ fn k_vheat_apply(@builtin(global_invocation_id) g: vec3<u32>) {
 fn vheat_weight(g: u32, c: u32) -> f32 {
     var s = 0.0;
     for (var k = 0u; k < P.np; k++) {
-        let a = alpha(k, c);
-        s += select(0.0, a * mu_k(k, ptemp(k, c)), a > 0.0 && group_k(k) == g);
+        s += select(0.0, visc_w(k, c), group_k(k) == g);
     }
     return s;
+}
+// Part de la phase k dans la viscosité de la maille c (miroir de mix_viscosity, multiphase.rs) : moyenne arithmétique aux interfaces,
+// loi des émulsions de Taylor pour des traces (fraction minoritaire sous 0.1 %, toute la part à la phase continue), raccord continu
+// jusqu'à 1 %
+fn visc_cont(c: u32) -> u32 {
+    var best = 0u; var am = -1.0;
+    for (var k = 0u; k < P.np; k++) { let a = alpha(k, c); if (a > am) { am = a; best = k; } }
+    return best;
+}
+fn visc_w(k: u32, c: u32) -> f32 {
+    let a = alpha(k, c);
+    let kc = visc_cont(c);
+    let ad = max(1.0 - alpha(kc, c), 0.0);
+    let s = clamp((ad - 1e-3) / 9e-3, 0.0, 1.0);
+    let blend = s * s * (3.0 - 2.0 * s);
+    var w = select(0.0, blend * a * mu_k(k, ptemp(k, c)), a > 0.0);
+    if (k == kc && blend < 1.0) {
+        let mc = mu_k(kc, ptemp(kc, c));
+        var f = 1.0;
+        for (var j = 0u; j < P.np; j++) {
+            let aj = alpha(j, c);
+            if (j != kc && aj > 0.0) {
+                let mj = mu_k(j, ptemp(j, c));
+                let den = mc + mj;
+                f += aj * select(1.0, (mc + 2.5 * mj) / den, den > 0.0);
+            }
+        }
+        w += (1.0 - blend) * mc * f;
+    }
+    return w;
 }
 @compute @workgroup_size(64)
 fn k_visc_apply(@builtin(global_invocation_id) g: vec3<u32>) {

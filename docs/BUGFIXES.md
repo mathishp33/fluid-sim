@@ -9,14 +9,10 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
 ## 1. Défauts connus
 
 ### Fluide et changements d'état
-- **Traces très visqueuses chauffées par la viscosité** : μ de la maille = Σ α_k μ_k, et Φ = μ |D|² partagée au prorata de α_k μ_k.
-  Une trace de lave (α = 2e-6) rend une maille d'air 750 fois plus visqueuse et prend presque toute sa chaleur visqueuse : traces à
-  3907 K dans le sillage d'une goutte de lave à 1400 K qui tombe dans l'eau, puis l'air de la maille chauffé d'un coup (jets jusqu'à
-  35 m/s, `hot_drop_into_water_diag`). Le remède touche toutes les mailles mixtes : une viscosité de mélange qui ne laisse pas une
-  phase dispersée dominer (Einstein : μ_air (1 + 2.5 α)). Partage au prorata des capacités essayé et écarté (§ 2, « Leidenfrost »).
 - **Ébullition en film** (Leidenfrost) : dans une maille seulement. Pas entre mailles voisines (conduction harmonique,
   ≈ 460 W/(m²·K) à 2 mm, du même ordre que h_FB), ni contre un corps rigide ou une paroi chaude.
-- Scénario « coulée de lave dans la mer » : toujours écarté (traces visqueuses ci-dessus).
+- Scénario « coulée de lave dans la mer » : toujours écarté. Les traces de lave ne sont plus surchauffées (§ 2), mais des sauts de
+  vitesse de 10 à 30 m/s restent là où la lave quitte une maille d'air en un pas sous son film de vapeur (`hot_drop_into_water_diag`).
 - **Couplage du pas χ heuristique** : une petite phase non négligeable (eau à α ~ 1e-4 dans du gaz) fait traiter toute la cellule à
   une température (fermeture, travail de pression, chaleur latente).
 - **Vapeur « verrouillée » sur son liquide** au-delà de 50 % de la masse de son groupe : seuil arbitraire.
@@ -100,12 +96,13 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
   Le pas variable n'y est pour rien. Remède retenu : Crank–Nicolson décalé, θ = ½ + ε. À θ = 0.51, un mode de la maille
   (a ≫ 1) perd 1 − (1 − θ)/θ = 4 % par pas, le son résolu 2π ε a par période (0.2 % à 200 pas par période : 0.99802 mesuré,
   0.99803 prévu) ; le résonateur tient 30 ms et décroît comme à 0.52. θ = ½ reste exact pour une onde plane dans un tube.
-- **Tube de Rijke muet** (2026-12-17) : tube vertical de 80 cm × 4 cm, ouvert, grille de barreaux d'une maille (5 mm) isothermes
-  à 900 – 1500 K au quart de la hauteur, θ = 0.51, bords absorbants. Le tirage s'établit (0.6 – 0.8 m/s), aucun son ne naît
-  (p′ ≈ 0.02 Pa sur 4 s). La grille, résolue en mailles, cède trop peu de chaleur (~240 W/m par conduction sur quelques faces :
-  le gaz ne gagne que 35 K) et presque sans dépendre de la vitesse, alors que le moteur du Rijke est la réponse retardée du
-  transfert d'une grille fine aux fluctuations de vitesse. À faire : une grille chaude sous-maille (loi de King,
-  q ∝ (T_s − T)(a + b √|u|), avec le retard thermique des fils).
+- **Tube de Rijke muet en 2D** (2026-12-17, `experiences/tube_rijke.exp`) : tube vertical de 80 cm × 4 cm, ouvert, grille chaude
+  sous-maille (loi de King, retard des fils) au quart de sa hauteur. Le tirage s'établit (1.5 m/s, gaz à +60 K), le mode de 215 Hz
+  (c/2L) est dans le spectre du micro, mais au niveau du bruit (3e-4 Pa) : rien ne naît, à θ = 0.55 comme à θ = 0.53 et pas de
+  0.05 ms (moins de 1 % d'amortissement numérique par période), avec des fils de 0.3 ou 1 mm (ωτ de 0.05 à 0.25). Cause probable :
+  en 2D le tube est une fente, dont les bouts rayonnent bien plus qu'un tube rond — pertes d'ordre k D ≈ 0.16 par réflexion au lieu
+  de (k a)²/2 ≈ 0.003 —, plus que la grille ne fournit. À reprendre en axisymétrique (FORLATER.md S7). À θ = 0.51, le bruit des
+  coins de la sortie fait diverger le calcul quand le panache chaud sort du tube (θ = ½ neutre, plus haut).
 - **Compression d'une maille en un pas bornée à γ/(γ − 1)** (2026-12-17, FORLATER.md S2) : le travail de pression du pas,
   −p^(n+1) ΔV, chauffe un gaz comprimé linéairement en p ; son volume ne descend pas sous (R/c_p) V₀, V₀ le volume, à la
   pression de la maille, de ce que le transport y a mis. À une discontinuité forte du départ (membrane d'un tube à choc à 60 bar
@@ -146,6 +143,16 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
   le 2026-12-17), jusqu'à 70 min quand elle est chargée ; essais GPU un par un, mémoire juste (8 Go pour les essais).
 
 ## 2. Défauts corrigés
+
+### Traces très visqueuses chauffées par la viscosité (2026-12-17)
+- **Symptôme** : une trace de lave (α = 2e-6, μ ≈ 7000 Pa·s) rendait une maille d'air 750 fois plus visqueuse (μ = Σ α_k μ_k) et
+  prenait presque toute sa chaleur visqueuse (partage au prorata de α_k μ_k) : traces à 4400 K dans le sillage d'une goutte de
+  lave tombée dans l'eau, jets jusqu'à 34 m/s, 32 pas refaits (`hot_drop_into_water_diag`).
+- **Corrigé** (`mix_viscosity`, CPU et GPU) : pour une trace (fraction minoritaire sous 0.1 %), la loi des émulsions diluées de
+  Taylor, μ = μ_c [1 + Σ α_k (μ_c + 2.5 μ_k)/(μ_c + μ_k)] (Einstein, 1 + 2.5 α, pour des inclusions bien plus visqueuses), et toute
+  la chaleur visqueuse à la phase continue, où le cisaillement se dissipe ; aux interfaces (1 % et plus), la moyenne arithmétique
+  de toujours ; un raccord continu entre les deux. Goutte de lave : plus aucune trace surchauffée, 16 pas refaits. Restent des
+  sauts de vitesse (11 à 31 m/s) d'un autre mécanisme, le film de vapeur (§ 1).
 
 ### Choc de deux corps libres (2026-12-17)
 - **Restitution 0.777 pour 0.8** (`contact_forces`) : l'amortisseur d'un contact est implicite sur la vitesse du corps, la vitesse
@@ -342,7 +349,7 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
     limiteur écarté ci-dessous).
   - Remède : liquide tout gelé, son reste d'énergie passe au solide avant le test de fusion, lu sur l'énergie du solide.
 - **Résultat** (goutte de lave) : 35 m/s et 1.25 bar au plus, lave à 1392 K à 0.3 s ; sans le film, 71 m/s et 51 bar. Les pointes
-  qui restent ne sont pas de l'ébullition : traces de lave chauffées par la viscosité (§ 1, « Traces très visqueuses »).
+  qui restaient venaient en partie des traces de lave chauffées par la viscosité (corrigé le 2026-12-17, « Traces très visqueuses »).
 - Écarté : un limiteur de l'énergie sortante de l'advection (`plic_sweep`), pour le principe du maximum. Les faces d'une ligne
   sont appliquées l'une après l'autre : une donneuse presque vide qui reçoit par une face du fluide plus chaud, puis en perd
   presque toute la masse par l'autre à sa température du début du balayage, garde tout l'écart d'énergie. L'énergie spécifique

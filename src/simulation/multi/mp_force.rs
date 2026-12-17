@@ -683,16 +683,20 @@ impl MultiphaseSim {
             if !(q > 0.0) || me.is_solid(c) {
                 return 0.0;
             }
+            // (parts de la viscosité de mélange, `mix_viscosity` : une trace dispersée n'en prend pas toute la chaleur)
+            let (mut ak, mut muk, mut wk) = ([0.0f64; super::phases::MAX_PHASES], [0.0f64; super::phases::MAX_PHASES], [0.0f64; super::phases::MAX_PHASES]);
+            for k in 0..np {
+                ak[k] = me.alpha[k][c];
+                if ak[k] > 0.0 {
+                    muk[k] = me.reg.phases[k].mu(me.tg[me.group_of[k]][c]);
+                }
+            }
+            super::multiphase::mix_viscosity(&ak[..np], &muk[..np], &mut wk[..np]);
             let mut w = [0.0f64; super::phases::MAX_PHASES];
             let mut s = 0.0;
             for k in 0..np {
-                let a = me.alpha[k][c];
-                if a > 0.0 {
-                    let g = me.group_of[k];
-                    let x = a * me.reg.phases[k].mu(me.tg[g][c]);
-                    w[g] += x;
-                    s += x;
-                }
+                w[me.group_of[k]] += wk[k];
+                s += wk[k];
             }
             if !(s > 0.0) {
                 return 0.0;

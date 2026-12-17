@@ -194,6 +194,7 @@ Riemann est déjà dans les essais).
 4. Reste :
    - miroir GPU de θ, du bord absorbant, du micro et des solides lisses (S6) ;
    - parois inclinées du second ordre (solides lisses glissants à ouvertures de faces) ;
-   - A5 : eau bulleuse, surface eau–air, tube de Rijke (grille chaude sous-maille, BUGFIXES.md) ;
+   - A5 : eau bulleuse, surface eau–air ; tube de Rijke (la grille chaude sous-maille est faite, le tube reste muet en 2D :
+     ses bouts rayonnent trop, BUGFIXES.md ; à reprendre en axisymétrique) ;
    - S7 : 2D axisymétrique (tuyères, fusées), loi d'état NASG (chocs dans les liquides), gaz réel au-delà de 3000 K ;
    - A6 : son lointain (Ffowcs Williams–Hawkings ou Kirchhoff).

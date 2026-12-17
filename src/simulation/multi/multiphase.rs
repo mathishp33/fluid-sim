@@ -960,22 +960,25 @@ impl MultiphaseSim {
                     };
                     vol += vk[k];
                 }
-                let (mut rho, mut mu, mut kc) = (0.0, 0.0, 0.0);
+                let (mut rho, mut kc) = (0.0, 0.0);
                 let inv = 1.0 / vol.max(1e-300);
+                let (mut ak, mut muk, mut wk) = ([0.0f64; super::phases::MAX_PHASES], [0.0f64; super::phases::MAX_PHASES], [0.0f64; super::phases::MAX_PHASES]);
                 for k in 0..np {
                     let a = vk[k] * inv;
                     *alpha[k].at(c) = a;
+                    ak[k] = a;
                     rho += this.mass[k][c];
                     if a > 0.0 {
                         let tk = tgn[this.group_of[k]];
                         if with_mu {
-                            mu += a * this.reg.phases[k].mu(tk);
+                            muk[k] = this.reg.phases[k].mu(tk);
                         }
                         if with_k {
                             kc += a * this.reg.phases[k].k(tk);
                         }
                     }
                 }
+                let mu = if with_mu { mix_viscosity(&ak[..np], &muk[..np], &mut wk[..np]) } else { 0.0 };
                 // masse volumique de la projection et des forces : Σ m, la masse que transporte la quantité de mouvement
                 // (`advect_momentum`), rapportée à la place que les corps laissent au fluide — et non Σ m / Σ (m/ρ) : là où la
                 // fermeture n'est pas tenue (choc, V − 1 de l'ordre de dt ∇·u), la force de pression agissait comme V ∇p, sans
@@ -1172,3 +1175,72 @@ impl MultiphaseSim {
     }
 }
 
+/// Seuils de la fraction minoritaire α_d = 1 − α_c (α_c : la phase la plus présente de la maille) entre lesquels la viscosité de
+/// mélange passe de la loi des émulsions de Taylor (traces dispersées) à la moyenne arithmétique (interfaces)
+pub const VISC_TRACE: [f64; 2] = [1e-3, 1e-2];
+
+/// Viscosité d'une maille mixte (Pa·s) et part de chaque phase (`w`, Σ w = la viscosité ; c'est aussi le partage de sa chaleur
+/// visqueuse, `add_viscous_heat`). Aux interfaces (α_d ≥ 1 %) : Σ α_k μ_k, chaque phase sa part. Pour des traces (α_d ≤ 0.1 %) :
+/// la loi de Taylor (1932) des émulsions diluées, μ = μ_c [1 + Σ_{k≠c} α_k (μ_c + 2.5 μ_k)/(μ_c + μ_k)] — Einstein, 1 + 2.5 α, pour
+/// des inclusions bien plus visqueuses, 1 + α pour des bulles —, toute la chaleur à la phase continue, où le cisaillement se
+/// dissipe. Entre les deux, un raccord continu (smoothstep). Avec la seule moyenne, une trace de lave (α = 2e-6, μ ≈ 7000 Pa·s)
+/// rendait une maille d'air 750 fois plus visqueuse et prenait presque toute sa chaleur visqueuse : traces à 3900 K.
+pub fn mix_viscosity(alpha: &[f64], mu: &[f64], w: &mut [f64]) -> f64 {
+    let n = alpha.len();
+    let mut kc = 0;
+    for k in 1..n {
+        if alpha[k] > alpha[kc] {
+            kc = k;
+        }
+    }
+    let ad = (1.0 - alpha.get(kc).copied().unwrap_or(1.0)).max(0.0);
+    let s = ((ad - VISC_TRACE[0]) / (VISC_TRACE[1] - VISC_TRACE[0])).clamp(0.0, 1.0);
+    let blend = s * s * (3.0 - 2.0 * s);
+    let mut taylor = 0.0;
+    if blend < 1.0 && n > 0 {
+        let mc = mu[kc];
+        let mut f = 1.0;
+        for k in 0..n {
+            if k != kc && alpha[k] > 0.0 {
+                let den = mc + mu[k];
+                f += alpha[k] * if den > 0.0 { (mc + 2.5 * mu[k]) / den } else { 1.0 };
+            }
+        }
+        taylor = mc * f;
+    }
+    let mut sum = 0.0;
+    for k in 0..n {
+        let arith = if alpha[k] > 0.0 { alpha[k] * mu[k] } else { 0.0 };
+        w[k] = blend * arith + if k == kc { (1.0 - blend) * taylor } else { 0.0 };
+        sum += w[k];
+    }
+    sum
+}
+
+
+#[cfg(test)]
+mod mix_viscosity_tests {
+    use super::mix_viscosity;
+
+    #[test]
+    fn a_viscous_trace_does_not_rule_its_cell_but_an_interface_keeps_its_mean() {
+        let (mu_air, mu_lava, mu_water) = (1.8e-5, 7000.0, 1e-3);
+        let mut w = [0.0; 2];
+        // trace de lave (2e-6) dans l'air : Einstein, μ_air (1 + 2.5 α), et la chaleur à l'air
+        let mu = mix_viscosity(&[1.0 - 2e-6, 2e-6], &[mu_air, mu_lava], &mut w);
+        assert!((mu / (mu_air * (1.0 + 2.5 * 2e-6)) - 1.0).abs() < 1e-6, "trace : {mu} Pa·s");
+        assert!(w[1] == 0.0 && w[0] == mu, "chaleur de la trace : {w:?}");
+        // bulle d'air (1e-4) dans l'eau : 1 + α
+        let mu = mix_viscosity(&[1e-4, 1.0 - 1e-4], &[mu_air, mu_water], &mut w);
+        assert!((mu / (mu_water * (1.0 + 1e-4 * (mu_water + 2.5 * mu_air) / (mu_water + mu_air))) - 1.0).abs() < 1e-9, "bulle : {mu}");
+        // interface (40 / 60) : la moyenne arithmétique, chaque phase sa part
+        let mu = mix_viscosity(&[0.4, 0.6], &[mu_air, mu_water], &mut w);
+        assert!((mu - (0.4 * mu_air + 0.6 * mu_water)).abs() < 1e-15 && (w[0] - 0.4 * mu_air).abs() < 1e-18, "interface : {mu}");
+        // raccord continu : de part et d'autre des seuils, à 1e-9 près
+        for a in [super::VISC_TRACE[0], super::VISC_TRACE[1]] {
+            let lo = mix_viscosity(&[1.0 - a * (1.0 - 1e-9), a * (1.0 - 1e-9)], &[mu_air, mu_lava], &mut w);
+            let hi = mix_viscosity(&[1.0 - a * (1.0 + 1e-9), a * (1.0 + 1e-9)], &[mu_air, mu_lava], &mut w);
+            assert!((hi / lo - 1.0).abs() < 1e-6, "saut au seuil {a} : {lo} → {hi}");
+        }
+    }
+}

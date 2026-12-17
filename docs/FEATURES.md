@@ -279,7 +279,9 @@ Voir EXPERIENCES.md.
   à θ = 1) ; bord ouvert non réfléchissant (`bord … absorbant` : impédance ρ c, 1.5 % d'une impulsion revient) ; `son "colonne"`
   (spectre, niveau en dB SPL, fichier WAV d'une sonde, `mp_sound.rs`) et `micro (x, y)` (la pression relevée à chaque pas : le
   son de la simulation en WAV) ; son dans l'eau à la célérité de Tait (741.48 Hz pour 741.48) ; résonateur de Helmholtz plan
-  (`experiences/resonateur_helmholtz.exp` : 315.7 Hz, correction d'extrémité d'une largeur de col de chaque côté).
+  (`experiences/resonateur_helmholtz.exp` : 315.7 Hz, correction d'extrémité d'une largeur de col de chaque côté) ; grille chaude
+  sous-maille `grille chaude <zone> à T [fils d] [écart e]` (loi de King, retard thermique des fils ; `experiences/tube_rijke.exp`,
+  tube qui tire mais reste muet en 2D) ; viscosité de mélange qui ne laisse pas une trace dominer (loi des émulsions de Taylor).
 - Pression reconstruite aux faces (2026-12-17, FORLATER.md S5 b), CPU et GPU, `réglage pression_aux_faces` (oui par défaut) : la
   masse volumique transportée est celle de l'état de face, ρ(p_f, T_f), p_f reconstruite comme T_f (van Leer) ; problème
   « 1-2-3 » à 0.5 % en L1 (1.4 % avant), choc réfléchi de Mach 10 à 0.07 % de Rankine–Hugoniot (0.3 %).
