@@ -22,7 +22,8 @@ le mettre au point, ou en **ligne de commande**, sans affichage, pour enchaîner
 - `journal.txt` : chaque action, avec son temps simulé, et les avertissements ;
 - les états complets demandés (`.mps`), relisibles par les fenêtres et par `départ état` ;
 - les images (`.png`, séries dans `images-<affichage>/`) et les vidéos (`.gif`) demandées ;
-- `protocole.exp` : la copie exacte du protocole exécuté.
+- `protocole.exp` : la copie exacte du protocole exécuté ;
+- `réglages.exp` : les réglages du solveur au premier `simuler`, en lignes `réglage` qui se relisent.
 
 Exemples : `experiences/barrage.exp`, `experiences/chauffage.exp` (balayage de trois températures), `experiences/champs.exp`
 (conditions initiales par formules). Des montages réutilisables — un cylindre de moteur, deux moteurs, un réservoir, une soupape, un
@@ -76,6 +77,77 @@ valeurs : voir « Composants » (§ 3).
 | `calcul gpu` ou `calcul cpu` | le calcul demandé (la fenêtre et `--gpu` / `--cpu` peuvent l'imposer) |
 
 Les fichiers sont lus par rapport au dossier du protocole.
+
+### Réglages du solveur
+
+`réglage <nom> = <valeur>` change un réglage du solveur : au départ (avant le premier `simuler`, comme une condition initiale), ou
+en cours de route, en action datée ou dans une règle (`à 0.5 s : réglage cfl = 0.2`, `quand … : réglage chimie = non`), aussi en
+valeur calculée (`réglage cfl = {c}`). Ce sont les réglages de la fenêtre multiphasique (« Numérique », « Tous les réglages » : les
+mêmes noms, et un bouton qui copie en lignes `réglage` ceux qui diffèrent des valeurs par défaut).
+
+- **Nom** : sans casse ni accents obligatoires, les mots séparés par des espaces ou par `_` (`réglage tension de surface = non` =
+  `réglage tension_de_surface = non`) ; un nom inconnu est refusé à la lecture, avec les noms proches.
+- **Valeur** : `oui` ou `non` (aussi `vrai`, `faux`, `actif`, `inactif`) pour une loi ou une option ; un nombre sinon, avec son
+  unité s'il en a une (`réglage pas max = 2 ms`, `réglage limite vitesse = 3600 km/h` ; un écart de température en K seulement).
+  Une valeur hors bornes, ou décimale pour un entier, est refusée à la lecture (une valeur calculée, quand l'action est faite).
+- **CPU seulement** : sans effet sur le GPU (le GPU fait autrement, ou la scène qui s'en sert, avec des corps libres, se calcule
+  sur le CPU) ; le journal le note.
+- **Copie** : au premier `simuler`, `réglages.exp` (dans le dossier des résultats) donne tous les réglages de cet instant en lignes
+  `réglage`, avec la valeur par défaut de ceux qui en diffèrent ; il se relit dans un protocole (copié ou inclus) et refait le
+  calcul avec les mêmes réglages. Le journal liste ceux qui diffèrent des valeurs par défaut.
+- Un état enregistré (`.mps`) garde tous ces réglages ; `départ état` les rétablit, les lignes `réglage` qui suivent les changent.
+
+Tableau réécrit par `cargo test --release print_settings_table -- --ignored --nocapture` (défauts du solveur ; une scène peut en
+poser d'autres) :
+
+| Réglage | Défaut | Valeurs | Effet |
+|---|---|---|---|
+| **Pas de temps** | | | |
+| `cfl` (aussi `courant`) | 0.4 | 0.01 à 1 | dt ≤ cfl · dx / u_max (vitesse du fluide et de la surface des corps qui bougent). |
+| `cfl_flamme` | 0.1 | 0.01 à 1 | flamme présente : dt ≤ cfl_flamme · dx / vitesse_flamme. |
+| `vitesse_flamme` | 2.5 m/s | 0.01 à 100 m/s | vitesse de la borne de pas des flammes, ≈ (σ − 1) S_L d'une flamme d'hydrocarbure ou d'hydrogène. |
+| `cfl_corps` | 0.15 | 0.01 à 1 | la surface d'un corps libre ne parcourt pas plus de cfl_corps maille par pas (rotation comprise). CPU seulement. |
+| `pas_par_période_ressort` (aussi `pas_ressort`) | 20 | 4 à 1000 | au moins ce nombre de pas par période propre d'un ressort (raideur explicite). CPU seulement. |
+| `cfl_grains` | 0.5 | 0.05 à 1 | dt ≤ cfl_grains · dx / (dérive des grains ou vitesse de Darcy). |
+| `cfl_capillaire` (aussi `sécurité_capillaire`) | 0.3 | 0.01 à 1 | facteur de la borne de Brackbill, dt ≤ f · √((ρ₁ + ρ₂) dx³ / (4π σ)). |
+| `cfl_refus` | 2 | 1 à 100 | un pas dont les vitesses dépassent ce nombre de Courant est refait (dt / 4). |
+| `pas_max` | 0.01 s | 1e-9 à 1 s | aussi « pas max <durée> ». |
+| `limite_vitesse` | 1000 m/s | 1 à 100000 m/s | un pas qui produit une vitesse plus grande est jugé aberrant et refait en sous-pas. |
+| **Pression et fermeture** | | | |
+| `tolérance_pression` | 1e-10 | 1e-14 à 0.001 | résidu relatif du gradient conjugué de la pression (au moins 1e-6 sur le GPU, en f32). |
+| `itérations_pression` | 600 | entier, 10 à 100000 | plafond d'itérations du gradient conjugué de la pression. |
+| `multigrille` | oui | oui, non | préconditionneur multigrille (sinon Cholesky incomplet, ~10 fois plus d'itérations) ; le GPU est toujours en multigrille. CPU seulement. |
+| `relaxation_fermeture` | 0.25 | 0.01 à 1 | part d'une grosse erreur de fermeture volumique (> 0.1) corrigée par pas dans un liquide (1 : tout en un pas). |
+| `itérations_frottement` | 3000 | entier, 10 à 100000 | plafond d'itérations du gradient conjugué du frottement des grains. |
+| **Transport** | | | |
+| `transport_conservatif` (aussi `quantité_de_mouvement_conservative`) | oui | oui, non | transport de la quantité de mouvement par les flux de masse (sinon semi-lagrangien). |
+| `maccormack` | non | oui, non | semi-lagrangien moins diffusif, qui crée de l'énergie cinétique entre l'eau et l'air (sans transport conservatif seulement). |
+| `prédicteur_correcteur` | non | oui, non | masses et énergie transportées par la moyenne des vitesses du début et de la fin du pas (≈ 2 fois plus lent). |
+| `chaleur_cinétique` (aussi `énergie_cinétique_du_schéma`) | oui | oui, non | l'énergie cinétique que le transport et la projection perdent ou créent va à l'énergie interne. |
+| `viscosité_implicite` | oui | oui, non | la part de la viscosité au-delà de la borne explicite est résolue implicitement (un fluide très visqueux ne réduit plus le pas). |
+| **Lois** | | | |
+| `tension_de_surface` (aussi `capillarité`) | oui | oui, non | tension de surface des liquides. |
+| `viscosité` | oui | oui, non | viscosité des fluides. |
+| `conduction` | oui | oui, non | conduction de la chaleur dans les fluides et les solides. |
+| `changements_d_état` (aussi `changement_de_phase`, `changements_de_phase`) | oui | oui, non | ébullition, condensation, cavitation, évaporation, gel et fusion. |
+| `chimie` (aussi `réactions`) | oui | oui, non | cinétique chimique (flammes, explosions, poudres). |
+| `rayonnement` | oui | oui, non | rayonnement de H2O et CO2, optiquement mince (actif par défaut quand il y a des réactions). |
+| `percolation` | oui | oui, non | le fluide traverse les lits de grains tassés et les grilles. |
+| `échange_entre_phases` | 1 | 0 à 1000000, infini | facteur de l'échange entre les groupes d'une maille mixte (1 : conduction à travers la demi-épaisseur de chaque phase ; 0 : aucun ; infini : une seule température par maille). |
+| **Flammes** | | | |
+| `sous_pas_flamme` | 4 | entier, 1 à 64 | conduction, diffusion des espèces et chimie des flammes épaissies en autant de sous-pas. |
+| `épaisseur_flamme` | 6 mailles | 2 à 30 mailles | épaisseur visée d'une flamme épaissie, en mailles. |
+| `limite_volume_chimie` | 0.5 | 0.01 à 1 | variation relative de volume que la chimie peut produire en un pas (au-delà, le pas diminue). |
+| **Ébullition** | | | |
+| `limite_volume_ébullition` | 0.25 | 0.01 à 1 | fraction du volume d'une maille que l'ébullition peut changer en vapeur en un pas. |
+| `relaxation_ébullition` | 0.0001 s | 1e-7 à 1 s | temps qui ramène la température vers la saturation (modèle de Lee). |
+| `surchauffe_nucléation` | 4 K | 0 à 200 K | surchauffe d'un liquide sans vapeur au-delà de laquelle naissent des germes. |
+| `fraction_germes` | 0.001 | 1e-9 à 0.1 | fraction de vapeur créée à la nucléation. |
+| `densité_germes` | 1e13 /m³ | 1 à 1e20 /m³ | nombre de bulles par m³ de liquide (Schnerr–Sauer). |
+| `surchauffe_ébullition` | 15 K | 0 à 500 K | surchauffe au-delà de laquelle un liquide chauffé bout en volume (en dessous : métastable). |
+| **Chauffage** | | | |
+| `chauffage_temps` | 0.2 s | 1e-5 à 100 s | constante de temps d'un chauffage vers une température (« chauffer … à T »). |
+| `chauffage_puissance_max` | 3e8 W/m³ | 1 à 1e12 W/m³ | puissance volumique maximale d'un chauffage vers une température. |
 
 ### Zones
 
@@ -149,7 +221,8 @@ d'expérience.
 | `bord … sortie (vx, vy)` | sortie à vitesse imposée, dirigée vers l'extérieur (pompe, vidange) : le fluide des mailles du bord sort à cette vitesse, quel qu'il soit ; seule la composante normale au bord compte. Sur une cuve fermée, la pression baisse (jusqu'à la cavitation d'un liquide) |
 | `champ …` | champ de valeurs, voir ci-dessous |
 | `gravité (gx, gy)` ou `gravité g` | gravité ; un nombre seul est dirigé vers le bas |
-| `pas max d` | pas de temps maximal |
+| `pas max d` | pas de temps maximal (aussi `réglage pas_max = d`) |
+| `réglage <nom> = <valeur>` | un réglage du solveur : voir « Réglages du solveur » ci-dessus |
 
 ### Actions à durée
 

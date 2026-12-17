@@ -28,7 +28,7 @@ struct Params {
     ns_l: u32, ns_r: u32, ns_b: u32, ns_t: u32,   // paroi adhérente (non-glissement) de chaque côté (1), sinon glissement libre (0)
     uw_l: f32, uw_r: f32, uw_b: f32, uw_t: f32,   // sa vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut)
     pblo_l: f32, pblo_r: f32, pblo_b: f32, pblo_t: f32,   // reste de la pression des bords ouverts : p − pb_* (pb_rel)
-    body_speed: f32, bres0: f32, bres1: f32, bres2: f32,   // corps en mouvement : vitesse maximale de leur surface (pas de temps) ; réserve
+    body_speed: f32, cfl_grains: f32, bres1: f32, bres2: f32,   // corps en mouvement : vitesse maximale de leur surface (pas de temps) ; Courant des grains ; réserve
 };
 // drapeaux (Params.flags)
 const F_ST: u32 = 1u;        // tension de surface

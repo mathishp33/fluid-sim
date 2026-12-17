@@ -722,6 +722,8 @@ pub enum Action {
     Field { qty: FieldQty, source: FieldSource, zone: Zone, temp: Option<f64> },
     Gravity([f64; 2]),
     DtMax(f64),
+    /// `réglage <nom> = <valeur>` : le réglage `index` de `mp_settings::table` (valeur vérifiée à la lecture)
+    Setting { index: usize, value: f64 },
     SaveState(String),
     /// image PNG du champ `display` dans le dossier des résultats (`nom.png`)
     SaveImage { name: String, display: super::mp_view::MpDisplay },
@@ -2078,6 +2080,12 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             sim.dt_max = *d;
             Ok(0)
         }
+        Action::Setting { index, value } => {
+            let s = &super::mp_settings::table()[*index];
+            s.check(*value)?;
+            (s.set)(sim, *value);
+            Ok(0)
+        }
         Action::HeatPower { zone, power } => {
             // mailles solides de la zone : solides chauffants, leur température gardée (pas de nouveau solide posé)
             let cs: Vec<usize> = idx_cells(sim, zone).into_iter().filter(|&c| sim.is_solid(c)).collect();
@@ -3153,6 +3161,8 @@ pub struct Runner {
     quiet: bool,
     /// chimie tronquée au plafond de sous-pas déjà signalée au journal (AUDIT.md D3)
     chem_trunc_noted: bool,
+    /// `réglages.exp` écrit dans le dossier des résultats (au premier « simuler »)
+    settings_written: bool,
     probes: Vec<Probe>,
     stats: bool,
     /// en-têtes des colonnes des mesures (t, pas, puis les mesures)
@@ -3231,6 +3241,7 @@ impl Runner {
             regs: Default::default(),
             quiet: false,
             chem_trunc_noted: false,
+            settings_written: false,
             probes: vec![],
             stats: false,
             columns: vec!["t (s)".into(), "pas".into()],
@@ -4541,6 +4552,28 @@ impl Runner {
         Ok((w, h))
     }
 
+    /// `réglages.exp` : les réglages du solveur au premier « simuler » (protocole, état de départ ou défauts), en lignes `réglage`
+    /// qui se relisent ; le journal donne ceux qui diffèrent des valeurs par défaut
+    fn write_settings(&mut self) {
+        use super::mp_settings::table;
+        let s = &self.sim;
+        let default = MultiphaseSim::new(1, 1, s.dx, s.reg.clone(), s.ambient_phase);
+        let changed: Vec<String> = table()
+            .iter()
+            .filter(|t| (t.get)(s).to_bits() != (t.get)(&default).to_bits())
+            .map(|t| format!("{} = {}", t.name, t.show((t.get)(s))))
+            .collect();
+        if !changed.is_empty() {
+            self.note(format!("réglages autres que par défaut : {}", changed.join(", ")));
+        }
+        if let Some(dir) = &self.out_dir {
+            let text = super::mp_settings::protocol_text(&self.sim, &default);
+            if let Err(e) = std::fs::write(dir.join("réglages.exp"), text) {
+                self.note(format!("réglages.exp : {e}"));
+            }
+        }
+    }
+
     fn fail(&mut self, msg: String) {
         let msg = self.proto.includes.relabel(&msg);
         self.quiet = false;
@@ -4776,6 +4809,10 @@ impl Runner {
     }
 
     fn start_sampling(&mut self) {
+        if !self.settings_written {
+            self.settings_written = true;
+            self.write_settings();
+        }
         if self.next_sample.is_none() {
             if let Some(p) = self.proto.period {
                 self.sample();
@@ -5215,6 +5252,11 @@ fn describe(a: &Action) -> String {
         Action::Gravity(g) => format!("gravité {} m/s²", fmt_point(*g)),
         Action::Video(v) => format!("vidéo « {} » ({}) toutes les {} s", v.name, v.display.name().to_lowercase(), fmt_num(v.period)),
         Action::DtMax(d) => format!("pas max {} s", fmt_num(*d)),
+        Action::Setting { index, value } => {
+            let s = &super::mp_settings::table()[*index];
+            let cpu = if s.on == super::mp_settings::Where::Cpu { " (CPU seulement)" } else { "" };
+            format!("réglage {} = {}{cpu}", s.name, s.show(*value))
+        }
         _ => format!("{a:?}"),
     }
 }

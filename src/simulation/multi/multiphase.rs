@@ -145,8 +145,14 @@ pub struct MultiphaseSim {
     #[serde(skip)]
     pub(crate) plic_scratch: super::mp_advect::PlicScratch,
 
-    // numérique
+    // numérique (les réglages sont décrits dans mp_settings.rs, qui les rend réglables par protocole et dans la fenêtre)
     pub cfl: f64,
+    /// corps libres : leur surface ne parcourt pas plus de `cfl_bodies` maille par pas (0.15 ; `choose_dt`)
+    pub cfl_bodies: f64,
+    /// ressorts : au moins `spring_steps` pas par période propre (20 ; raideur explicite, `spring_dt_bound`)
+    pub spring_steps: f64,
+    /// grains et percolation : dt ≤ `cfl_grains` dx / (dérive des grains ou vitesse de Darcy) (0.5)
+    pub cfl_grains: f64,
     /// advection de vitesse : false (défaut) = semi-lagrangien bicubique borné (dissipatif, ne crée pas d'énergie) ;
     /// true = MacCormack (moins diffusif mais CRÉE de l'énergie cinétique avec un rapport de densités eau/air de 1000 : déconseillé)
     pub maccormack: bool,
@@ -221,8 +227,7 @@ pub struct MultiphaseSim {
     /// advection de la quantité de mouvement conservative, cohérente avec les flux de masse du VOF (défaut) ; false = semi-lagrangien
     pub conservative_momentum: bool,
     /// énergie cinétique perdue ou créée par le schéma (transport, projection, remise à zéro des mailles épinglées) rendue à
-    /// l'énergie interne (`mp_kinetic.rs`) ; false : comportement d'avant le 2026-12-11 (comparaisons). Non enregistré.
-    #[serde(skip, default = "yes")]
+    /// l'énergie interne (`mp_kinetic.rs`) ; false : comportement d'avant le 2026-12-11 (comparaisons)
     pub kinetic_heat: bool,
     /// Prédicteur-correcteur : le pas est d'abord calculé normalement (prédiction de u^{n+1}), puis refait depuis l'état n en
     /// advectant masses et énergie avec (u^n + u^{n+1})/2 (CPU et GPU, mêmes formules ; coût ~2 pas). Option, désactivée par défaut :
@@ -493,6 +498,9 @@ impl MultiphaseSim {
             snap_buf: None,
             plic_scratch: Default::default(),
             cfl: 0.4,
+            cfl_bodies: super::mp_step::FREE_BODY_CFL,
+            spring_steps: super::mp_links::SPRING_STEPS,
+            cfl_grains: 0.5,
             maccormack: false,
             cap_safety: 0.3,
             dt_max: 1e-2,
@@ -1126,7 +1134,3 @@ impl MultiphaseSim {
     }
 }
 
-/// valeur par défaut des réglages `#[serde(skip)]` vrais par défaut
-fn yes() -> bool {
-    true
-}

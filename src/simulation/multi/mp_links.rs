@@ -940,8 +940,8 @@ impl MultiphaseSim {
         }
     }
 
-    /// Borne du pas des ressorts : au moins `SPRING_STEPS` pas par période, ω² = k Σ g·M⁻¹ g sur les extrémités libres (sans les
-    /// liaisons ni la masse ajoutée, qui allongent la période : borne prudente). Infini sans ressort.
+    /// Borne du pas des ressorts : au moins `spring_steps` pas par période (`SPRING_STEPS` par défaut), ω² = k Σ g·M⁻¹ g sur les
+    /// extrémités libres (sans les liaisons ni la masse ajoutée, qui allongent la période : borne prudente). Infini sans ressort.
     pub(crate) fn spring_dt_bound(&self) -> f64 {
         let mut bound = f64::INFINITY;
         for s in &self.springs {
@@ -960,7 +960,7 @@ impl MultiphaseSim {
             }
             let w2 = s.stiffness() * inv;
             if w2 > 0.0 {
-                bound = bound.min(2.0 * std::f64::consts::PI / (SPRING_STEPS * w2.sqrt()));
+                bound = bound.min(2.0 * std::f64::consts::PI / (self.spring_steps * w2.sqrt()));
             }
         }
         bound

@@ -248,6 +248,14 @@ Voir EXPERIENCES.md.
 - Protocoles : mesure `front "fluide" [vers droite | gauche | haut | bas] [dans <zone>]` (2026-12-04) : point le plus avancé
   de la ligne α = ½ d'un fluide, interpolé dans la maille ; rupture de barrage de Martin & Moyce (1952) dans
   `experiences/martin_moyce.exp`, comparée à l'expérience dans MESURES.md.
+- Protocoles : `réglage <nom> = <valeur>` (2026-12-17) : les 39 réglages du solveur, au départ ou en cours de route (action datée,
+  règle, valeur calculée) — nombres de Courant de l'écoulement, des flammes, des corps libres, des grains, capillaire et de refus,
+  pas par période d'un ressort, pas maximal, limite de vitesse, tolérance et itérations de la pression, lois actives, transport,
+  flammes, ébullition, chauffage. Une table (`mp_settings.rs`) donne nom, unité, bornes, CPU ou GPU et champ du solveur ; la
+  fenêtre multiphasique en fait sa section « Tous les réglages » (et copie en lignes `réglage` ceux qui diffèrent des défauts).
+  Nom inconnu, valeur hors bornes refusés à la lecture ; `réglages.exp`, dans les résultats, donne tous les réglages du premier
+  `simuler` et se relit. Les Courant des corps libres et des grains et les pas par période d'un ressort, jusque-là des constantes,
+  sont devenus des réglages ; l'énergie cinétique du schéma (`chaleur_cinétique`) est gardée dans les états enregistrés.
 
 ## Interface, matériaux, état
 

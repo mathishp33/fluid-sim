@@ -2663,6 +2663,11 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             p.end()?;
             push(proto, Action::Gravity(g), ln);
         }
+        "reglage" | "reglages" => {
+            // réglage <nom> = <valeur> : un réglage du solveur (mp_settings.rs), au départ ou en action datée
+            let (index, value) = setting(p)?;
+            push(proto, Action::Setting { index, value }, ln);
+        }
         "pas" => {
             if !p.eat_w("max") {
                 return p.err("il faut « pas max <durée> »");
@@ -2720,11 +2725,72 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                  allumer, puits, émetteur, grille, vanne, pompe, ventilateur, évent, clapet, éponge, téléporteur, bord, champ, gravité, pas max, sauver état, \
                  sauver image, images toutes les, vidéo, marque, pause, \
                  calcul, matériaux, balayage, toutes les, à, quand, réguler, chauffage, attendre, tant que … fin, répéter n fois … fin, si … sinon … fin, soit, \
-                 vilebrequin, mécanisme, roue, pièce, zone \"nom\" = …, inclure, paramètre)"
+                 vilebrequin, mécanisme, roue, pièce, zone \"nom\" = …, inclure, paramètre, réglage)"
             ))
         }
     }
     Ok(())
+}
+
+/// `réglage <nom> = <valeur>` (après le mot « réglage ») : la place du réglage dans la table (`mp_settings::table`) et sa valeur, vérifiée
+/// (bornes, entier, oui / non) ; le nom est fait des mots avant « = » (« tension de surface » = « tension_de_surface »)
+fn setting(p: &mut P) -> R<(usize, f64)> {
+    use super::mp_settings::{find, near, table, Kind, Unit};
+    let mut words = vec![];
+    while let Some(Tok::W(w, _)) = p.peek() {
+        words.push(w.clone());
+        p.i += 1;
+    }
+    if words.is_empty() {
+        return p.err(format!("il faut le nom du réglage : réglage <nom> = <valeur> (réglage cfl = 0.3){}", p.here()));
+    }
+    let name = words.join("_");
+    let Some((index, s)) = find(&name) else {
+        let close = near(&name);
+        let all: Vec<&str> = table().iter().map(|s| s.name).collect();
+        return p.err(if close.is_empty() {
+            format!("réglage « {} » inconnu ; réglages : {}", words.join(" "), all.join(", "))
+        } else {
+            format!("réglage « {} » inconnu : {} ? (tous les réglages : docs/EXPERIENCES.md, « Réglages »)", words.join(" "), close.join(", "))
+        });
+    };
+    if !p.eat(&Tok::Eq) {
+        return p.err(format!("il faut « = » puis la valeur du réglage « {} »{}", s.name, p.here()));
+    }
+    let value = match s.kind {
+        Kind::Bool => {
+            let w = p.word("oui ou non")?;
+            match w.as_str() {
+                "oui" | "vrai" | "actif" | "active" | "marche" => 1.0,
+                "non" | "faux" | "inactif" | "inactive" | "arret" => 0.0,
+                o => return p.err(format!("réglage « {} » : « {o} » ; il faut oui ou non", s.name)),
+            }
+        }
+        Kind::Real { infinite, .. } if infinite && p.eat_w("infini") => f64::INFINITY,
+        _ => {
+            let v = p.number(&format!("la valeur du réglage « {} »", s.name))?;
+            match s.unit {
+                Unit::Seconds => p.opt_unit(Dim::Time, v)?.0,
+                Unit::Speed => p.opt_unit(Dim::Speed, v)?.0,
+                Unit::Power => p.opt_unit(Dim::Power, v)?.0,
+                Unit::KelvinGap => {
+                    // un écart : K seulement (« °C » ajouterait 273.15)
+                    if p.peek_w().is_some_and(|w| w != "k" && unit_of(w).is_some()) {
+                        return p.err(format!("réglage « {} » : un écart de température, en K", s.name));
+                    }
+                    p.eat_w("k");
+                    v
+                }
+                Unit::None | Unit::PerM3 | Unit::Cells => {
+                    p.eat_w("mailles");
+                    v
+                }
+            }
+        }
+    };
+    s.check(value).map_err(|m| ScriptError { line: p.ln, msg: m })?;
+    p.end()?;
+    Ok((index, value))
 }
 
 /// nom d'un bloc pour les messages

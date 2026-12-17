@@ -32,6 +32,7 @@ pub mod mp_tests;
 pub mod mp_view;
 pub mod mp_video;
 pub mod mp_state;
+pub mod mp_settings;
 pub mod mp_bodies;
 pub mod mp_mechanism;
 pub mod mp_links;

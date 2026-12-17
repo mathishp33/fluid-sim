@@ -260,8 +260,8 @@ fn k_dt_final(@builtin(local_invocation_id) l: vec3<u32>) {
         if (gap > 0.0) { dt = min(dt, max(P.heat_tau * 20.0 / gap, 1e-6)); }
         // (corps en mouvement : la vitesse de leur surface entre dans le CFL, miroir de choose_dt ; 0 sans corps qui bouge)
         dt = min(dt, P.cfl * P.dx / max(max(umax, P.body_speed), 1e-9));
-        // grains : la dérive explicite ne traverse pas plus d'une demi-maille par pas ; percolation : |q| dt ≤ 0.4 du fluide amont
-        if ((has(F_GRAN) || has(F_PERC)) && wset > 0.0) { dt = min(dt, 0.5 * P.dx / wset); }
+        // grains : la dérive explicite ne traverse pas plus de cfl_grains maille par pas (0.5) ; percolation : |q| dt ≤ 0.4 du fluide amont
+        if ((has(F_GRAN) || has(F_PERC)) && wset > 0.0) { dt = min(dt, P.cfl_grains * P.dx / wset); }
         // flamme présente (miroir de choose_dt)
         if (has(F_FLAME) && flame > 0.5) { dt = min(dt, P.cfl_flame * P.dx / P.flame_u_floor); }
         let gg = sqrt(P.gx * P.gx + P.gy * P.gy);

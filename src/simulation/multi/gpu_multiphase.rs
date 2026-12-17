@@ -1714,6 +1714,7 @@ impl MultiphaseGpu {
         }
         // corps en mouvement : vitesse maximale de leur surface (pas de temps, miroir de choose_dt)
         w[84] = f(if sim.has_moving_bodies() { sim.body_surface_speed() } else { 0.0 });
+        w[85] = f(sim.cfl_grains);
         w
     }
 

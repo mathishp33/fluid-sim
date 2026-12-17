@@ -4875,3 +4875,137 @@ simuler 50 ms
     assert!(0.3 - pc[1] > 0.01 && 0.3 - pa[1] > 0.01, "rien ne tombe");
     assert!(err < 1e-9, "{err}");
 }
+
+#[test]
+fn the_settings_table_is_consistent_with_the_solver_defaults() {
+    // noms et autres noms uniques ; chaque valeur par défaut du solveur dans ses bornes ; lecture puis écriture sans changement
+    use super::mp_settings::{find, table};
+    let mut sim = build_scenario(MpScenario::DamBreak, 8, 6, 0.01, 9.81);
+    let mut seen = std::collections::HashSet::new();
+    for (k, s) in table().iter().enumerate() {
+        for n in std::iter::once(&s.name).chain(s.aliases.iter()) {
+            assert!(seen.insert(super::mp_experiment::norm(n).replace(['_', ' '], "")), "nom en double : {n}");
+            assert_eq!(find(n).map(|f| f.0), Some(k), "{n}");
+        }
+        let v = (s.get)(&sim);
+        s.check(v).unwrap_or_else(|e| panic!("défaut hors bornes : {e}"));
+        (s.set)(&mut sim, v);
+        assert_eq!((s.get)(&sim).to_bits(), v.to_bits(), "{}", s.name);
+        assert!(s.name.len() < 40 && !s.help.is_empty() && !s.label.is_empty());
+    }
+    assert_eq!(find("Tension de surface").map(|f| f.1.name), Some("tension_de_surface"));
+    assert_eq!(find("changements d'état").map(|f| f.1.name), Some("changements_d_état"));
+    assert!(find("cfll").is_none());
+}
+
+#[test]
+fn every_setting_is_documented_in_experiences_md() {
+    let doc = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/EXPERIENCES.md")).unwrap();
+    for s in super::mp_settings::table() {
+        assert!(doc.contains(&format!("`{}`", s.name)), "réglage « {} » absent de EXPERIENCES.md", s.name);
+    }
+}
+
+#[test]
+fn settings_are_read_checked_and_applied_at_their_time() {
+    // réglages au départ et datés, noms en plusieurs mots, unités, « infini », valeur calculée ; le journal les note ; réglages.exp,
+    // écrit au premier « simuler », se relit et redonne les réglages de cet instant
+    let text = "départ scénario \"cuve vide\" grille 16 x 12
+réglage cfl = 0.25
+réglage tension de surface = non
+réglage Échange_entre_phases = infini
+réglage pas max = 2 ms
+réglage itérations pression = 800
+réglage surchauffe nucléation = 6 K
+réglage cfl_grains = 0.3
+réglage limite vitesse = 3600 km/h
+soit k = 0.7
+réglage cfl_capillaire = {k / 2}
+à 5 ms : réglage cfl = 0.1
+simuler 10 ms
+";
+    let p = proto(text);
+    let acts: Vec<&Action> = p.steps.iter().filter_map(|(s, _)| if let Step::Do(a) = s { Some(a) } else { None }).collect();
+    let set = |a: &Action| match a {
+        Action::Setting { index, value } => Some((super::mp_settings::table()[*index].name, *value)),
+        _ => None,
+    };
+    assert_eq!(set(acts[0]), Some(("cfl", 0.25)));
+    assert_eq!(set(acts[1]), Some(("tension_de_surface", 0.0)));
+    assert_eq!(set(acts[2]), Some(("échange_entre_phases", f64::INFINITY)));
+    assert_eq!(set(acts[3]), Some(("pas_max", 0.002)));
+    assert!(matches!(set(acts[7]), Some(("limite_vitesse", v)) if (v - 1000.0).abs() < 1e-9));
+    let out = tmp_dir("reglages");
+    let r = run(text, Some(out.clone()));
+    let s = &r.sim;
+    assert_eq!((s.cfl, s.surface_tension, s.dt_max, s.pressure_max_iter), (0.1, false, 0.002, 800));
+    assert_eq!((s.phase_heat_exchange, s.nucleation_superheat, s.cfl_grains), (f64::INFINITY, 6.0, 0.3));
+    assert!((s.speed_limit - 1000.0).abs() < 1e-9, "{}", s.speed_limit);
+    assert!((s.cap_safety - 0.35).abs() < 1e-15, "{}", s.cap_safety);
+    let log = r.log.join("\n");
+    assert!(log.contains("réglage cfl = 0.1") && log.contains("réglages autres que par défaut : cfl = 0.25"), "{log}");
+    let file = std::fs::read_to_string(out.join("réglages.exp")).unwrap();
+    assert!(file.contains("réglage cfl = 0.25   # défaut : 0.4") && file.contains("réglage multigrille = oui   # CPU seulement"), "{file}");
+    let again = run(&format!("départ scénario \"cuve vide\" grille 16 x 12\n{file}\nsimuler 1 ms\n"), None);
+    for t in super::mp_settings::table() {
+        let want = if t.name == "cfl" { 0.25 } else { (t.get)(s) };
+        assert_eq!((t.get)(&again.sim).to_bits(), want.to_bits(), "{}", t.name);
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    // erreurs à la lecture, avec leur ligne
+    for (bad, what) in [
+        ("réglage cfll = 0.3", "inconnu : cfl"),
+        ("réglage nimporte = 1", "inconnu ; réglages : cfl,"),
+        ("réglage cfl = 3", "entre 0.01 et 1"),
+        ("réglage cfl 0.3", "il faut « = »"),
+        ("réglage viscosité = 0.5", "oui ou non"),
+        ("réglage viscosité = bof", "oui ou non"),
+        ("réglage itérations pression = 10.5", "nombre entier"),
+        ("réglage surchauffe nucléation = 4 °C", "écart de température, en K"),
+        ("réglage cfl = infini", "valeur du réglage « cfl »"),
+        ("réglage pas max = 2 m", "il faut ici une durée"),
+        ("réglage = 2", "nom du réglage"),
+    ] {
+        let e = parse(&format!("départ scénario \"cuve vide\"\n{bad}\n"), None).unwrap_err();
+        assert!(e[0].line == 2 && e[0].msg.contains(what), "{bad} : {e:?}");
+    }
+}
+
+#[test]
+fn kinetic_heat_and_the_new_courant_numbers_are_kept_in_saved_states() {
+    let mut sim = build_scenario(MpScenario::DamBreak, 8, 6, 0.01, 9.81);
+    (sim.kinetic_heat, sim.cfl_bodies, sim.spring_steps, sim.cfl_grains) = (false, 0.07, 40.0, 0.25);
+    let bytes = super::mp_state::state_to_bytes(&sim, None, None, None).unwrap();
+    let back = super::mp_state::state_from_bytes(&bytes).unwrap().sim;
+    assert_eq!((back.kinetic_heat, back.cfl_bodies, back.spring_steps, back.cfl_grains), (false, 0.07, 40.0, 0.25));
+}
+
+#[test]
+fn the_gpu_takes_the_courant_number_of_a_protocol() {
+    // le pas du GPU suit « réglage cfl » (les paramètres du GPU sont refaits du solveur à chaque pas)
+    let probe = build_scenario(MpScenario::DamBreak, 40, 30, 0.01, 9.81);
+    if super::mp_gpu_tests::gpu_or_skip(&probe).is_none() {
+        return;
+    }
+    let dt = |cfl: f64| {
+        let text = format!("départ scénario \"barrage\" grille 40 x 30\nréglage cfl = {cfl}\nsimuler 60 ms\n");
+        let mut r = Runner::new(proto(&text), Path::new("."), None, Some(true)).unwrap();
+        assert!(r.gpu.is_some(), "{}", r.log.join("\n"));
+        run_to_end(&mut r);
+        let (dt, u) = (r.gpu.as_ref().unwrap().last.dt, r.sim.max_speed());
+        eprintln!("cfl {cfl} : dernier pas {dt:.3e} s, |u| max {u:.3} m/s, Courant {:.3}", u * dt / 0.01);
+        u * dt / 0.01
+    };
+    let (c4, c1) = (dt(0.4), dt(0.1));
+    assert!(c1 < 0.13 && c4 > 0.2 && c4 < 0.5, "Courant {c4} et {c1}");
+}
+
+#[test]
+#[ignore]
+fn print_settings_table() {
+    // tableau des réglages de EXPERIENCES.md (« Réglages du solveur »), défauts d'une scène avec réactions (rayonnement actif)
+    let sim = build_scenario(MpScenario::DamBreak, 8, 6, 0.01, 9.81);
+    let mut d = MultiphaseSim::new(1, 1, sim.dx, sim.reg.clone(), sim.ambient_phase);
+    d.radiation = true;
+    println!("{}", super::mp_settings::markdown_table(&d));
+}

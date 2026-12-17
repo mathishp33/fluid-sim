@@ -1982,16 +1982,16 @@ impl super::multiphase::MultiphaseSim {
                 // le pas, et la projection lui donne la poussée de la position où il arrive : V^{n+1} = V^n + h_n a_n. Cette poussée
                 // vaut pour l'intervalle (h_n + h_{n+1})/2 qui entoure la position ; la projection n'en a donné que h_n, le
                 // complément ½ (h_{n+1} − h_n) a_n vient ici, h_{n+1} connu (rien à pas constant). Sans lui, un pas qui suit le
-                // mouvement — raccourci au bas de la course d'un pendule par `FREE_BODY_CFL` — pèse trop la descente et trop peu la
+                // mouvement — raccourci au bas de la course d'un pendule par `cfl_bodies` — pèse trop la descente et trop peu la
                 // remontée : un pendule libre dans l'air gagnait 3 % de son énergie par demi-période à pas ≤ 5 ms (SOLID.md § 8).
                 // Départ (`KickStart`) : les deux premiers pas ont avancé le corps sans la demi-poussée ½ h_0 a_0. La vitesse la reçoit
-                // au troisième, et le déplacement ½ h_0 (h_0 + h_1) a_0 qui manque est rattrapé pendant ce pas, borné à `FREE_BODY_CFL`
+                // au troisième, et le déplacement ½ h_0 (h_0 + h_1) a_0 qui manque est rattrapé pendant ce pas, borné à `cfl_bodies`
                 // maille à la surface du corps. Sans cela, une chute libre gardait ½ (h_0 − h_n) g de retard de vitesse (2.3 % à
                 // 0.2 s, pas de 10 à 0.8 ms).
                 let h1 = t1 - t0;
                 let mut catch_up = [0.0; 3];
                 if let Some(h0) = self.bodies[k].kick_dt {
-                    let dx = self.dx;
+                    let (dx, cfl_b) = (self.dx, self.cfl_bodies);
                     let b = &mut self.bodies[k];
                     let c = 0.5 * (h1 - h0);
                     let mut dv: [f64; 3] = std::array::from_fn(|r| c * b.kick[r]);
@@ -2007,7 +2007,7 @@ impl super::multiphase::MultiphaseSim {
                         b.last_vel = [b.last_vel[0] + 0.5 * ks.h0 * a0[0], b.last_vel[1] + 0.5 * ks.h0 * a0[1]];
                         let lag = 0.5 * ks.h0 * ks.lag;
                         let surf = lag * (a0[0].hypot(a0[1]) + a0[2].abs() * b.shape.radius());
-                        let f = if surf > 0.0 { (super::mp_step::FREE_BODY_CFL * dx / surf).min(1.0) } else { 1.0 };
+                        let f = if surf > 0.0 { (cfl_b * dx / surf).min(1.0) } else { 1.0 };
                         if h1 > 0.0 {
                             catch_up = std::array::from_fn(|r| lag * f / h1 * a0[r]);
                         }
@@ -5236,7 +5236,7 @@ mod tests {
     }
 
     /// Bilan d'énergie d'un pendule libre sur un pivot dans l'air : bras d'acier de 12 × 1 cm, maille de 1 cm, lâché à 40°. Le
-    /// pas, borné par la vitesse du corps (`FREE_BODY_CFL`), se raccourcit au bas de la course ; l'énergie mécanique du bras ne
+    /// pas, borné par la vitesse du corps (`cfl_bodies`), se raccourcit au bas de la course ; l'énergie mécanique du bras ne
     /// change que du travail du fluide (Σ dt τ_F ω̄ autour du pivot), quel que soit le pas permis. Sans le complément de poussée du
     /// saute-mouton à pas variable (`move_bodies`), le pendule gagnait 0.85 % de son énergie par demi-période à pas ≤ 2.5 ms, 3 % à
     /// pas ≤ 5 ms (41.9° au bout de deux périodes) ; à pas constant (≤ 1.5 ms), rien. Sans la demi-poussée de départ et le

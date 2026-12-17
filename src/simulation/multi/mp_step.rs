@@ -16,7 +16,7 @@ use super::multiphase::MultiphaseSim;
 /// croissance maximale du pas de temps d'un pas au suivant (voir `choose_dt`). ×1.25 était trop serré : après un pas refait (dt/4),
 /// le pas ne remontait pas assez vite et les retours arrière s'enchaînaient (braséro : dt jusqu'à 1.5e-6 s)
 pub(crate) const DT_GROWTH: f64 = 2.0;
-/// déplacement maximal de la surface d'un corps libre par pas, en mailles (voir `choose_dt`)
+/// déplacement maximal par défaut de la surface d'un corps libre par pas, en mailles (réglage `cfl_bodies`, voir `choose_dt`)
 pub(crate) const FREE_BODY_CFL: f64 = 0.15;
 /// pas de temps (s) en dessous duquel la simulation s'arrête (`diverged`), quand ce n'est pas l'appelant qui l'a borné si court : une
 /// vitesse qui s'emballe vers `speed_limit` fait accepter des pas toujours plus courts sans jamais d'état invalide, et le temps
@@ -112,21 +112,22 @@ impl MultiphaseSim {
             dt = dt.min((self.heat_tau * 20.0 / gap).max(1e-6));
         }
         dt = dt.min(self.cfl * dx / umax.max(1e-9));
-        // corps libres : leur surface ne parcourt pas plus de 0.15 maille par pas — au-delà, l'écart entre le volume que la projection
-        // anticipe (linéarisé) et celui que le corps balaie vraiment faisait osciller une cuve fermée de liquide (±26 kPa à 0.33 maille
-        // par pas)
+        // corps libres : leur surface ne parcourt pas plus de `cfl_bodies` maille par pas (0.15) — au-delà, l'écart entre le volume
+        // que la projection anticipe (linéarisé) et celui que le corps balaie vraiment faisait osciller une cuve fermée de liquide
+        // (±26 kPa à 0.33 maille par pas)
         if self.has_free_bodies() {
             let vmax = self.bodies.iter().filter(|b| b.is_free()).map(|b| b.vel[0].hypot(b.vel[1]) + b.omega.abs() * b.shape.radius()).fold(0.0, f64::max);
-            dt = dt.min(FREE_BODY_CFL * dx / vmax.max(1e-9));
+            dt = dt.min(self.cfl_bodies * dx / vmax.max(1e-9));
             // contacts (mp_contacts.rs) : pénétration bornée près d'un obstacle
             dt = dt.min(self.contact_dt_bound());
-            // ressorts (mp_links.rs) : au moins SPRING_STEPS pas par période
+            // ressorts (mp_links.rs) : au moins `spring_steps` pas par période
             dt = dt.min(self.spring_dt_bound());
         }
-        // grains : la dérive explicite ne traverse pas plus d'une demi-maille par pas ; percolation : |q| dt ≤ 0.4 du fluide amont
+        // grains : la dérive explicite ne traverse pas plus de `cfl_grains` maille par pas (0.5) ; percolation : |q| dt ≤ 0.4 du
+        // fluide amont
         let w = if self.has_granular() { self.max_settling_speed() } else { 0.0 }.max(self.max_darcy_speed());
         if w > 0.0 {
-            dt = dt.min(0.5 * dx / w);
+            dt = dt.min(self.cfl_grains * dx / w);
         }
         // flamme présente (facteur d'épaississement du pas précédent) : borne de pas propre aux flammes
         if self.flames_active() && self.flame_factor.iter().any(|&f| f > 1.0) {

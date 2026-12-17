@@ -838,6 +838,7 @@ impl MultiphaseWindow {
                     ui.checkbox(&mut self.sim.conservative_momentum, "Quantité de mouvement conservative").on_hover_text("Sinon semi-lagrangien");
                     ui.checkbox(&mut self.sim.predictor_corrector, "Prédicteur-correcteur")
                         .on_hover_text("Advecte masses et énergie avec la moyenne des vitesses du début et de la fin du pas (≈ 2× plus lent)");
+                    egui::CollapsingHeader::new("Tous les réglages").id_salt("mp_all_settings").show(ui, |ui| self.all_settings_ui(ui));
                 });
 
                 section(ui, "Bords", false, |ui| {
@@ -981,6 +982,84 @@ impl MultiphaseWindow {
     }
 
     /// Éditeur de matériaux de la fenêtre : agit sur une copie, appliquée par « Appliquer et recommencer ».
+    /// Tous les réglages du solveur (table de mp_settings.rs, la même que celle des protocoles : `réglage <nom> = <valeur>`) ; ceux du
+    /// CPU seul sont grisés sur le GPU
+    fn all_settings_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::simulation::multi::mp_settings::{table, Kind, Where};
+        ui.weak("Les mêmes noms dans un protocole : réglage <nom> = <valeur> (bulles d'aide).");
+        if ui.button("Copier pour un protocole").on_hover_text("Les réglages qui diffèrent des valeurs par défaut, en lignes « réglage … »").clicked() {
+            let def = MultiphaseSim::new(1, 1, self.sim.dx, self.sim.reg.clone(), self.sim.ambient_phase);
+            let lines: Vec<String> =
+                table().iter().filter(|s| (s.get)(&self.sim).to_bits() != (s.get)(&def).to_bits()).map(|s| s.line(&self.sim)).collect();
+            ui.ctx().copy_text(if lines.is_empty() { "# réglages par défaut\n".into() } else { lines.join("\n") + "\n" });
+            self.status = format!("{} réglage(s) autres que par défaut copié(s)", lines.len());
+        }
+        let mut group = "";
+        for s in table() {
+            if s.group != group {
+                group = s.group;
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(group).strong());
+            }
+            let cpu_only = s.on == Where::Cpu;
+            let tip = format!("{}\nProtocole : réglage {} = …{}", s.help, s.name, if cpu_only { " (CPU seulement)" } else { "" });
+            let mut v = (s.get)(&self.sim);
+            let changed = ui
+                .add_enabled_ui(!(cpu_only && self.backend == Backend::Gpu), |ui| match s.kind {
+                    Kind::Bool => {
+                        let mut b = v != 0.0;
+                        let r = ui.checkbox(&mut b, s.label).on_hover_text(&tip).changed();
+                        v = if b { 1.0 } else { 0.0 };
+                        r
+                    }
+                    Kind::Real { min, max, log, infinite } => {
+                        ui.horizontal(|ui| {
+                            let mut ch = false;
+                            if infinite {
+                                let mut inf = v.is_infinite();
+                                if ui.checkbox(&mut inf, "∞").changed() {
+                                    v = if inf { f64::INFINITY } else { 1.0 };
+                                    ch = true;
+                                }
+                            }
+                            if v.is_finite() {
+                                let unit = s.unit.symbol();
+                                let suffix = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+                                let step = v.abs().max(min.max(1e-30)) * 0.02;
+                                let mut d = egui::DragValue::new(&mut v).range(min..=max).suffix(suffix);
+                                d = if log {
+                                    d.speed(step)
+                                        .custom_formatter(|x, _| if x == 0.0 { "0".into() } else { format!("{x:.3e}") })
+                                        .custom_parser(|t| t.trim().replace(',', ".").parse::<f64>().ok())
+                                } else {
+                                    d.speed((max - min) / 400.0).max_decimals(4)
+                                };
+                                ch |= ui.add(d).changed();
+                            }
+                            ui.label(s.label).on_hover_text(&tip);
+                            ch
+                        })
+                        .inner
+                    }
+                    Kind::Int { min, max } => {
+                        ui.horizontal(|ui| {
+                            let ch = ui.add(egui::DragValue::new(&mut v).range(min..=max).speed(1.0).fixed_decimals(0)).changed();
+                            ui.label(s.label).on_hover_text(&tip);
+                            ch
+                        })
+                        .inner
+                    }
+                })
+                .inner;
+            if changed {
+                v = if let Kind::Int { .. } = s.kind { v.round() } else { v };
+                if s.check(v).is_ok() {
+                    (s.set)(&mut self.sim, v);
+                }
+            }
+        }
+    }
+
     fn materials_ui(&mut self, ui: &mut egui::Ui) {
         let mut apply = false;
         section(ui, "Matériaux", false, |ui| {
