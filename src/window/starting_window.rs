@@ -68,7 +68,7 @@ impl StartingGui {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("Fluid Simulation Settings");
+                ui.heading("Phasme");
                 ui.add_space(8.0);
 
                 let sc = MpScenario::from_index(self.settings.mp_scenario);

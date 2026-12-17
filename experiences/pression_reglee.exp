@@ -3,7 +3,7 @@
 # consommateur (un puits de 2 × 2 cm) se met à puiser de l'air dans la cuve : la pression fléchit de 1.5 kPa, le régulateur fait
 # souffler la pompe et la ramène à la consigne en une demi-seconde. L'intégrale trouve le débit qui compense le consommateur
 # (0.43 m/s), sans écart restant.
-#   fluid-sim experience experiences/pression_reglee.exp
+#   phasme experience experiences/pression_reglee.exp
 
 départ scénario "Cuve vide" grille 30 x 24 maille 1 cm
 bord haut ouvert

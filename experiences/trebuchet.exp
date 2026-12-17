@@ -5,7 +5,7 @@
 # quand le bras passe l'angle ANGLE_LACHER, la règle « quand » défait la fronde : le boulet part. Des butées arrêtent le bras
 # (rebond 0.2), 150° après la pose. Les relevés suivent le bras et le boulet (portée, hauteur, vitesse). Lâché à −100°, le boulet
 # monte à 2.3 m et retombe 5 m plus loin ; à −85°, il part presque à la verticale : essayer d'autres angles. ~1 min de calcul.
-#   fluid-sim experience experiences/trebuchet.exp
+#   phasme experience experiences/trebuchet.exp
 
 paramètre ANGLE_LACHER = -100         # angle du bras (°, depuis l'horizontale) auquel la fronde lâche
 paramètre CONTREPOIDS = 12 cm         # rayon du contrepoids d'acier

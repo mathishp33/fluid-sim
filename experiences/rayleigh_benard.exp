@@ -5,7 +5,7 @@
 # chaleur : la deuxième rangée (« fond »), à 3.31 K au-dessus de la plaque en conduction pure, se tient à 2.13 K — nombre de
 # Nusselt Nu = 3.31 / 2.13 = 1.55. (Lancés en huit rouleaux étroits, cos(4πx/0.05), ils tiennent 40 s à Nu = 1.17, puis se
 # regroupent en quatre.)
-#   fluid-sim experience experiences/rayleigh_benard.exp
+#   phasme experience experiences/rayleigh_benard.exp
 
 départ scénario "cuve vide" grille 100 x 22 maille 1 mm gravité 9.81
 bord haut mur

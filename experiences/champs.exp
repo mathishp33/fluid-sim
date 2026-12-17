@@ -1,6 +1,6 @@
 # Conditions initiales par champs de valeurs : une poche d'eau chaude dans l'eau froide, de l'air qui souffle au-dessus.
 # Les champs peuvent aussi venir d'un fichier : champ T fichier "carte.csv" (une rangée par ligne) ou "carte.png" (niveaux de gris).
-#   fluid-sim experience experiences/champs.exp
+#   phasme experience experiences/champs.exp
 
 départ scénario "Cuve vide" grille 80 x 60 maille 5 mm
 

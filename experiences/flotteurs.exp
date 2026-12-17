@@ -1,6 +1,6 @@
 # Flotteurs : un bloc de bois (600 kg/m³) et un bouchon de liège (240 kg/m³) posés sur l'eau s'enfoncent jusqu'à leur tirant d'eau
 # d'Archimède (0.6 et 0.24 fois leur volume sous l'eau), en oscillant de moins en moins (les vagues qu'ils font emportent l'énergie).
-#   fluid-sim experience experiences/flotteurs.exp
+#   phasme experience experiences/flotteurs.exp
 
 départ scénario "Cuve vide" grille 80 x 40 maille 1 cm
 remplir rect (0, 0) (0.8, 0.2) avec "eau" à 20 °C

@@ -4,7 +4,7 @@
 # relèvent le niveau tous les 9 cm, un quart de longueur d'onde : la houle y passe avec la même hauteur, 26 à 29 mm (réflexion de
 # l'ordre de 5 %). Sans la plage (un # devant la ligne « éponge »), les vagues réfléchies au fond reviennent vers 3 s et s'ajoutent
 # à la houle : une onde stationnaire, de 22 à 39 mm d'une sonde à l'autre entre 5 et 6 s, qui grandit encore (le bassin résonne).
-#   fluid-sim experience experiences/plage.exp
+#   phasme experience experiences/plage.exp
 #
 # Une sonde est la part d'eau d'une colonne de 20 cm de haut (0.5 : 10 cm d'eau).
 

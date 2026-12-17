@@ -1,6 +1,6 @@
 # Couche d'eau chauffée par le fond, pour trois températures de chauffe (balayage).
 # Résultats : résultats/chauffage/T=330_K/, T=350_K/, T=370_K/
-#   fluid-sim experience experiences/chauffage.exp
+#   phasme experience experiences/chauffage.exp
 
 départ scénario "Cuve vide" grille 60 x 40 maille 5 mm
 balayage T = 330 K, 350 K, 370 K

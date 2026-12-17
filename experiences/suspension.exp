@@ -7,7 +7,7 @@
 # En haut, la voiture est rigide : ses roues tournent sur des articulations de la caisse. Sa caisse saute de 11 mm (à 0.4 m/s),
 # la roue avant lui prend les trois quarts de sa vitesse (0.16 m/s), et la roue arrière cale presque sur l'arête (3 cm/s à 1.6 s).
 # Maille de 1 cm : trois quarts de minute de calcul.
-#   fluid-sim experience experiences/suspension.exp
+#   phasme experience experiences/suspension.exp
 
 départ scénario "Cuve vide" grille 150 x 40 maille 1 cm
 

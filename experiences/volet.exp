@@ -4,7 +4,7 @@
 # 70° (vers 1.4 s) puis revient ; ensuite, elle bat autour de 27° (de 19 à 41°, période 0.5 s), là où le couple du ressort
 # (≈ 1 N) équilibre celui de la poussée de l'eau sur la charnière (≈ 22 N/m à mi-hauteur de la plaque). Maille de 1 cm :
 # une demi-minute de calcul.
-#   fluid-sim experience experiences/volet.exp
+#   phasme experience experiences/volet.exp
 
 départ scénario "Cuve vide" grille 80 x 30 maille 1 cm
 remplir partout avec "eau" à 20 °C

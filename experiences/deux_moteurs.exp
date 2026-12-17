@@ -4,7 +4,7 @@
 # ≈ 620 tr/min, son frein absorbant ≈ 3.6 kW par mètre de profondeur ; « droite » ralentit et se tient vers 570 tr/min, sous le seuil
 # du frein : allumée trop tôt, sa charge brûle pendant la compression, contre le piston qui monte (pointe ≈ 3500 K, contre 3000 K
 # à gauche). Colonnes « gauche … » et « droite … » côte à côte dans mesures.csv.
-#   fluid-sim experience experiences/deux_moteurs.exp
+#   phasme experience experiences/deux_moteurs.exp
 
 départ scénario "Explosion confinée (hydrogène–air)" grille 60 x 40 maille 5 mm
 remplir partout avec "air sec (O2 + N2)" à 20 °C

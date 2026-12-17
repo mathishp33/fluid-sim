@@ -2,7 +2,7 @@
 # le gaz la traverse, le liquide non). De l'air est soufflé au fond : les bulles montent, l'air passe la membrane et le ciel du
 # bocal reste à la pression du dehors. À 1 s, le bocal est secoué de droite à gauche : l'eau gicle contre le couvercle et la
 # membrane, et y reste. Comparer avec `grille` au lieu de `membrane` (l'eau s'échappe par le couvercle).
-#   fluid-sim experience experiences/flacon_respirant.exp
+#   phasme experience experiences/flacon_respirant.exp
 
 départ scénario "cuve vide" grille 40 x 60 maille 5 mm gravité 9.81
 bord haut ouvert

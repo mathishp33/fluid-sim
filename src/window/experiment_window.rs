@@ -270,7 +270,7 @@ COMPOSANTS (fichiers .exp réutilisables, cherchés depuis le dossier du fichier
   dans un composant posé deux fois : zone \"$NOM.sortie\" = … · nom $NOM · soit n_$NOM = 0 · comme \"$NOM rotation\"
 
 Résultats : résultats/<nom du protocole>/ à côté du protocole (mesures.csv, journal.txt, états .mps, copie du protocole).
-Ligne de commande : fluid-sim experience protocole.exp [--gpu] [--sortie dossier]";
+Ligne de commande : phasme experience protocole.exp [--gpu] [--sortie dossier]";
 
 /// Fenêtre d'expérience (écran à part, lancé depuis l'écran de démarrage).
 pub struct ExperimentWindow {
@@ -2194,7 +2194,7 @@ mod tests {
     #[test]
     fn the_window_runs_a_protocol_to_the_end_with_its_measures() {
         let ctx = egui::Context::default();
-        let dir = std::env::temp_dir().join(format!("fluid-sim-expwin-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("phasme-expwin-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut w = window(
             "départ scénario \"barrage\" grille 32 x 24 maille 1 cm\nmesurer toutes les 5 ms : stats, T en (0.05, 0.05)\nsimuler 20 ms\npause\nchauffer partout à 320 K pendant 10 ms\nsimuler 10 ms\n",

@@ -4,7 +4,7 @@ mod simulation;
 mod window;
 
 fn main() -> eframe::Result<()> {
-    // `fluid-sim experience protocole.exp [--gpu] [--sortie dossier]` : expérience sans fenêtre (voir EXPERIENCES.md)
+    // `phasme experience protocole.exp [--gpu] [--sortie dossier]` : expérience sans fenêtre (voir EXPERIENCES.md)
     let args: Vec<String> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("experience" | "expérience" | "exp")) {
         std::process::exit(simulation::multi::mp_experiment::run_cli(&args[1..]));
@@ -24,7 +24,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "SFSDM : Simulation Fluide/Solide Dynamique de Mathis",
+        "Phasme",
         options,
         Box::new(|_cc| Ok(Box::new(window::app::App::new()))),
     )

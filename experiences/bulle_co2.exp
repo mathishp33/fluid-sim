@@ -3,7 +3,7 @@
 # sous 1 atm), et l'eau qui la borde s'en charge au flux k_L (c_s − c), la couche de diffusion renouvelée par l'écoulement.
 # 17 % du CO2 dissous en 0.6 s, k_L ≈ 6.5e-4 m/s (pénétration de Higbie pour d = 8 mm à 0.2 m/s : 2.3e-4 m/s ; mettre toute la
 # maille d'interface à l'équilibre la dissolvait en 0.1 s).
-#   fluid-sim experience experiences/bulle_co2.exp
+#   phasme experience experiences/bulle_co2.exp
 
 matériaux "matériaux/gaz_dissous.json"
 départ scénario "Cuve vide" grille 40 x 100 maille 1 mm

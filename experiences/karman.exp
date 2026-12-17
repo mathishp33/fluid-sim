@@ -6,7 +6,7 @@
 # diamètres de haut). Les forces sont en N par mètre de profondeur ; C = force / (½ ρ U² D), ½ ρ U² D = 1.36e-4 N/m. Le même
 # cylindre en mailles (« adhérent » au lieu de « lisse ») : Strouhal 0.175, portance ± 0.22, traînée 1.36. Le cylindre est décalé
 # d'une demi-maille vers le haut : cette petite dissymétrie déclenche l'oscillation.
-#   fluid-sim experience experiences/karman.exp
+#   phasme experience experiences/karman.exp
 
 départ scénario "Cuve vide" grille 250 x 100 maille 1 mm
 gravité (0, 0)

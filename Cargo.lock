@@ -993,25 +993,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fluid-sim"
-version = "0.1.0"
-dependencies = [
- "bincode",
- "bytemuck",
- "eframe",
- "egui",
- "gif",
- "png",
- "pollster 0.3.0",
- "rand 0.8.5",
- "rayon",
- "rfd",
- "serde",
- "serde_json",
- "wgpu 0.20.1",
-]
-
-[[package]]
 name = "foldhash"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2243,6 +2224,25 @@ name = "percent-encoding"
 version = "2.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3148f5046208a5d56bcfc03053e3ca6334e51da8dfb19b6cdc8b306fae3283e"
+
+[[package]]
+name = "phasme"
+version = "0.1.0"
+dependencies = [
+ "bincode",
+ "bytemuck",
+ "eframe",
+ "egui",
+ "gif",
+ "png",
+ "pollster 0.3.0",
+ "rand 0.8.5",
+ "rayon",
+ "rfd",
+ "serde",
+ "serde_json",
+ "wgpu 0.20.1",
+]
 
 [[package]]
 name = "pin-project"

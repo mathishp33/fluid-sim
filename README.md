@@ -1,4 +1,4 @@
-# fluid-sim — simulateur de fluides 2D en Rust
+# Phasme — simulateur multiphasique 2D en Rust
 
 Deux solveurs sur une grille MAC 2D, avec une interface egui :
 

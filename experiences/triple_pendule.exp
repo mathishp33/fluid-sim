@@ -3,7 +3,7 @@
 # passe à 1.7 m/s) et repart de l'autre côté, la dernière bille jusqu'à 34° de la verticale du pivot ; puis l'eau l'éteint
 # (masse ajoutée et traînée) : 16° au plus entre 1 et 2 s, 6° après 3 s. Pendue, la première tige porte 250 à 260 N/m : le
 # poids des trois billes moins la poussée d'Archimède, 253 N/m. Maille de 1 cm : un quart de minute de calcul.
-#   fluid-sim experience experiences/triple_pendule.exp
+#   phasme experience experiences/triple_pendule.exp
 
 départ scénario "Cuve vide" grille 70 x 50 maille 1 cm
 remplir partout avec "eau" à 20 °C

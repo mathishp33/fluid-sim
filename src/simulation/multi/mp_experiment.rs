@@ -1,6 +1,6 @@
 //! Expériences reproductibles (voir EXPERIENCES.md) : un PROTOCOLE — un départ, des mesures, une suite d'actions en temps simulé —
 //! exécuté pas à pas, sans egui : par la fenêtre d'expérience (`window/experiment_window.rs`) ou en ligne de commande
-//! (`fluid-sim experience protocole.exp`, voir `run_cli`). Le script en français est lu par `mp_script`, les champs de valeurs
+//! (`phasme experience protocole.exp`, voir `run_cli`). Le script en français est lu par `mp_script`, les champs de valeurs
 //! (fichiers CSV / PNG, formules) par `mp_fields`.
 //!
 //! * Les actions tombent PILE à leur heure : le pas qui précède une échéance est raccourci (`dt_max`), et partagé en deux quand
@@ -3455,7 +3455,7 @@ impl Runner {
     fn log_header(&mut self) {
         let s = &self.sim;
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        self.log.push(format!("fluid-sim {} — expérience lancée (horloge Unix {secs} s)", env!("CARGO_PKG_VERSION")));
+        self.log.push(format!("Phasme {} — expérience lancée (horloge Unix {secs} s)", env!("CARGO_PKG_VERSION")));
         if let Some((n, v)) = &self.proto.variant {
             self.log.push(format!("balayage : {n} = {v}"));
         }
@@ -5488,7 +5488,7 @@ fn describe(a: &Action) -> String {
 
 // ------------------------------------------------------------------------------------------------ ligne de commande
 
-const USAGE: &str = "usage : fluid-sim experience <protocole.exp> [--gpu | --cpu] [--sortie <dossier>] [--fils <n>]\n\
+const USAGE: &str = "usage : phasme experience <protocole.exp> [--gpu | --cpu] [--sortie <dossier>] [--fils <n>]\n\
   Exécute le protocole sans fenêtre ; résultats dans <dossier>/<nom du protocole>/ (par défaut : résultats/ à côté du protocole).\n\
   Format du protocole : voir docs/EXPERIENCES.md.";
 
@@ -5502,7 +5502,7 @@ pub fn results_dir(root: &Path, stem: &str, variant: &Option<(String, String)>) 
     d
 }
 
-/// `fluid-sim experience …` : retourne le code de sortie (0 = toutes les variantes terminées).
+/// `phasme experience …` : retourne le code de sortie (0 = toutes les variantes terminées).
 pub fn run_cli(args: &[String]) -> i32 {
     let (mut file, mut gpu, mut out, mut threads) = (None::<PathBuf>, None, None::<PathBuf>, None::<usize>);
     let mut it = args.iter();

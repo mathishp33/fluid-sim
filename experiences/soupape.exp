@@ -1,7 +1,7 @@
 # Soupape de sécurité : un compresseur gonfle une cuve d'air fermée (0.5 m/s à travers 2 cm de paroi : la pression monte d'environ
 # 49 kPa/s) ; une soupape de 2 cm dans le couvercle s'ouvre au-dessus de 104 kPa et se referme sous 102 kPa (deux règles « quand »
 # aux seuils écartés : une hystérésis). La pression oscille dans cette fourchette au lieu de monter sans fin.
-#   fluid-sim experience experiences/soupape.exp
+#   phasme experience experiences/soupape.exp
 #
 # La soupape est un composant, « composants/soupape.exp » : sa lumière, son capteur et ses seuils sont ses paramètres.
 

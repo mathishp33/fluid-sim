@@ -197,7 +197,7 @@ Lois : PHYSICS.md §§ 3 et 9.
 
 Voir EXPERIENCES.md.
 
-- Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `fluid-sim experience` (2026-11-24, voir
+- Fenêtre d'expérience, protocoles reproductibles `.exp`, ligne de commande `phasme experience` (2026-11-24, voir
   EXPERIENCES.md) : actions à l'heure pile, mesures sans effet sur le résultat, CPU reproductible au bit près, balayages, champs de
   valeurs (CSV, PNG, formules), exemples dans `experiences/`.
 - Protocoles : `simuler jusqu'à ce que <relevé> < <seuil> [et | ou …] [au plus d]` (condition d'arrêt sur une ou plusieurs

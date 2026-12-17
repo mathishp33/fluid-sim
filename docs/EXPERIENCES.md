@@ -486,7 +486,7 @@ Composants fournis (`experiences/composants/` ; leurs paramètres et leurs noms 
 ## 5. Ligne de commande
 
 ```
-fluid-sim experience protocole.exp [--gpu | --cpu] [--sortie dossier] [--fils n]
+phasme experience protocole.exp [--gpu | --cpu] [--sortie dossier] [--fils n]
 cargo run --release -- experience experiences/chauffage.exp
 ```
 

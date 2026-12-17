@@ -2,7 +2,7 @@
 # l'air, l'huile et l'eau, les trois tensions tirent chacune de son côté. Ici σ_eau−air = 0.073 N/m l'emporte sur
 # σ_huile−air + σ_huile−eau = 0.057 N/m : la goutte s'étale en lentille de plus en plus mince sur l'eau (sans la tension huile–eau,
 # elle y flotte sans s'étaler).
-#   fluid-sim experience experiences/huile_sur_eau.exp
+#   phasme experience experiences/huile_sur_eau.exp
 
 matériaux "matériaux/huile_et_eau.json"
 départ scénario "Cuve vide" grille 80 x 40 maille 1 mm

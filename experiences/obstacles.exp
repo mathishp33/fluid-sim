@@ -1,6 +1,6 @@
 # Rupture de barrage contre deux obstacles fixes (corps rigides aux bords lissés, voir SOLID.md) : combien d'eau franchit le muret ?
 # Domaine 0.6 × 0.4 m ; colonne d'eau de 0.15 × 0.2 m à gauche.
-#   fluid-sim experience experiences/obstacles.exp
+#   phasme experience experiences/obstacles.exp
 
 départ scénario "Rupture de barrage" grille 120 x 80 maille 5 mm
 

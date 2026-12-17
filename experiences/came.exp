@@ -2,7 +2,7 @@
 # un bassin de 10 cm d'eau ; la plaque va et vient de 2 cm deux fois par seconde et lève des vagues, qui courent vers le fond du
 # bassin et s'y réfléchissent : à 30 cm de la plaque, le niveau monte et descend de 8.4 à 11.9 cm. On relève aussi le couple qu'il
 # faut pour mener la came (bruité dans l'eau, voir TODO).
-#   fluid-sim experience experiences/came.exp
+#   phasme experience experiences/came.exp
 #
 # La came et sa plaque sont le composant « composants/excentrique.exp » : deux pièces d'un mécanisme dont la position est une
 # formule de l'angle de l'arbre.

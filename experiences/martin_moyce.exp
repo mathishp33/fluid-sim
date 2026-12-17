@@ -2,7 +2,7 @@
 # sur un fond sec, dans l'air. On relève le front de l'eau (le point le plus avancé de la ligne α = ½) : en Z = front / a selon
 # T = t √(2g/a), à comparer aux mesures de Martin & Moyce (voir docs/MESURES.md). T = 3.33 tombe à t = 0.18 s.
 # Maille a/24 ; domaine 5.25 a × 2.5 a, fermé.
-#   fluid-sim experience experiences/martin_moyce.exp
+#   phasme experience experiences/martin_moyce.exp
 
 départ scénario "cuve vide" grille 126 x 60 maille 2.38125 mm gravité 9.81
 

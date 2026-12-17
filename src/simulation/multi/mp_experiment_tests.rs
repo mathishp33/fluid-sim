@@ -23,7 +23,7 @@ fn proto(text: &str) -> super::mp_experiment::Protocol {
 
 /// dossier temporaire propre à un test
 fn tmp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("fluid-sim-exp-{name}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("phasme-exp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d

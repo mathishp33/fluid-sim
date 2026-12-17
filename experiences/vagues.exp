@@ -1,6 +1,6 @@
 # Batteur à vagues : une palette oscille au bord gauche d'un bassin de 20 cm d'eau (course ± 1.6 cm, période 1 s) et fait des vagues.
 # La sonde compte l'eau au-dessus de 18 cm au bout du bassin : elle oscille quand les vagues arrivent.
-#   fluid-sim experience experiences/vagues.exp
+#   phasme experience experiences/vagues.exp
 
 départ scénario "Cuve vide" grille 120 x 40 maille 1 cm
 remplir rect (0, 0) (1.2, 0.2) avec "eau" à 20 °C

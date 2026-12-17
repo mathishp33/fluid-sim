@@ -3,7 +3,7 @@
 # compresseur y pousse l'air du dehors à 8 m/s (admission : la pression de la chambre pousse le piston) ; de 150 à 355°, elle est
 # ouverte (échappement) ; puis fermée jusqu'au tour suivant. Le compresseur donne un débit fixé : le moteur prend de la vitesse
 # tant que le piston ne le dépasse pas, puis se stabilise quand le frein absorbe ce que l'air lui donne.
-#   fluid-sim experience experiences/moteur.exp
+#   phasme experience experiences/moteur.exp
 #
 # Le moteur est un composant, « composants/moteur_air.exp », sur le même cylindre que le moteur à explosion
 # (« composants/cylindre.exp »).

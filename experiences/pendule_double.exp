@@ -4,7 +4,7 @@
 # seconde, à 3 mm à 2.5 s, puis se séparent : 15 mm à 3 s, 9 cm à 3.5 s. Une différence de départ croît exponentiellement.
 # De groupes de contact différents, ils se traversent, comme s'ils battaient dans deux plans. Maille de 1 cm : trois quarts de
 # minute de calcul.
-#   fluid-sim experience experiences/pendule_double.exp
+#   phasme experience experiences/pendule_double.exp
 
 départ scénario "Cuve vide" grille 60 x 50 maille 1 cm
 

@@ -1,7 +1,7 @@
 # Chasse d'eau automatique : un filet d'eau remplit un réservoir ; dès qu'il contient plus de 10 kg (par mètre de profondeur), un
 # bloc « quand … fin » ouvre la vanne du fond (4 cm), attend que le réservoir soit presque vide (moins de 3 kg), puis la referme,
 # et recommence à chaque remplissage (4 chasses en 8 s), en parallèle du protocole, qui ne fait que simuler.
-#   fluid-sim experience experiences/chasse.exp
+#   phasme experience experiences/chasse.exp
 #
 # Le réservoir est un composant, « composants/reservoir.exp » (le même que dans « bachees.exp », avec une sortie plus large) ; le
 # protocole le désigne par ses zones nommées « réservoir.intérieur » et « réservoir.sortie ».

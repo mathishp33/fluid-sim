@@ -1,7 +1,7 @@
 # Bille chaude : un disque d'acier à 90 °C lâché dans l'eau à 15 °C coule, se pose au fond en moins d'une demi-seconde et cède sa
 # chaleur à l'eau (81 °C après 5 s). Le disque n'a qu'une température (métal : nombre de Biot faible), SOLID.md § 6.4. L'eau chauffée
 # à son contact ne monte que lentement : à 2 mm par maille, la convection naturelle autour d'un corps est sous-résolue (SOLID.md § 8).
-#   fluid-sim experience experiences/bille_chaude.exp
+#   phasme experience experiences/bille_chaude.exp
 
 départ scénario "Cuve vide" grille 40 x 50 maille 2 mm
 remplir rect (0, 0) (0.08, 0.08) avec "eau" à 15 °C
