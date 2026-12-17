@@ -5044,3 +5044,154 @@ simuler 2 ms
     assert!((s.p[c] / 1e5 - 1.0).abs() < 1e-6 && (u / 686.0 - 1.0).abs() < 1e-6, "p {}, u {u}", s.p[c]);
     assert!(worst < 1e-3, "écart de pression {worst}");
 }
+
+/// mesure de la dernière ligne des relevés, par nom de colonne
+fn last_col(r: &Runner, name: &str) -> f64 {
+    let k = r.columns.iter().position(|c| c.starts_with(name)).unwrap_or_else(|| panic!("colonne {name} : {:?}", r.columns));
+    r.rows.last().unwrap()[k]
+}
+
+#[test]
+fn a_motor_drives_its_joint_at_its_speed_and_a_torque_accelerates_it() {
+    // moteur à 60 tr/min sur une articulation au décor : la roue tourne d'un demi-tour en 0.5 s, exactement ; un couple de 0.1 N
+    // sur une roue libre lui donne α = τ / I (dans l'air : à 1 % près) ; un moteur de glissière pousse un bloc à 5 cm/s
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 9.81
+corps disque (0.1, 0.25) rayon 3 cm \"acier\" libre nom \"roue\"
+liaison articulation entre décor et \"roue\" en (0.1, 0.25) moteur 60 tr/min nom \"axe\"
+corps disque (0.3, 0.25) rayon 3 cm \"acier\" libre nom \"volant\"
+liaison articulation entre décor et \"volant\" en (0.3, 0.25) couple 0.1
+corps rect (0.05, 0.05) (0.09, 0.07) \"acier\" libre nom \"chariot\"
+liaison glissière entre décor et \"chariot\" angle 0 moteur 5 cm/s
+mesurer toutes les 0.1 s : corps \"roue\" angle, corps \"volant\" rotation, corps \"chariot\" x, liaison \"axe\" couple
+simuler 0.5 s
+";
+    let r = run(text, None);
+    let s = &r.sim;
+    let (roue, volant, chariot) = (&s.bodies[0], &s.bodies[1], &s.bodies[2]);
+    let inertia = s.body_mass3(1)[2];
+    let alpha = 0.1 / inertia;
+    eprintln!(
+        "moteur : angle {:.9} rad (π), couple {:.3e} N ; volant ω {:.4} rad/s (τ/I t = {:.4}) ; chariot x {:.6} m (0.095)",
+        roue.angle, last_col(&r, "liaison axe couple"), volant.omega, alpha * s.time, chariot.pos[0]
+    );
+    assert!((roue.angle - std::f64::consts::PI).abs() < 1e-6, "angle {}", roue.angle);
+    assert!((volant.omega / (alpha * s.time) - 1.0).abs() < 0.01, "ω {} pour {}", volant.omega, alpha * s.time);
+    assert!((chariot.pos[0] - 0.095).abs() < 1e-6 && (chariot.pos[1] - 0.06).abs() < 1e-6, "chariot {:?}", chariot.pos);
+}
+
+#[test]
+fn a_hinged_bar_stops_on_its_limit_and_rebounds_with_its_restitution() {
+    // barre articulée à un bout, posée à l'horizontale : elle tombe de 45° jusqu'à sa butée et rebondit à la vitesse e × celle
+    // du choc (rebond 0.5) ; elle ne passe pas la butée de plus d'un degré
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 9.81
+corps rect (0.1, 0.25) (0.3, 0.26) \"acier\" libre nom \"barre\"
+liaison articulation entre décor et \"barre\" en (0.1, 0.255) butées -45 0 rebond 0.5 nom \"charnière\"
+";
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(false)).unwrap();
+    r.advance(Duration::from_millis(1));
+    let s = &mut r.sim;
+    let (mut lowest, mut w_in, mut w_out) = (0.0f64, 0.0f64, 0.0f64);
+    let mut hit = false;
+    while s.time < 0.4 {
+        let w0 = s.bodies[0].omega;
+        s.step();
+        let (a, w) = (s.bodies[0].angle, s.bodies[0].omega);
+        lowest = lowest.min(a);
+        if !hit && w0 < 0.0 && w >= 0.0 {
+            // premier retournement : la vitesse du choc est la plus grande atteinte en descendant
+            hit = true;
+        }
+        if !hit {
+            w_in = w_in.min(w);
+        } else if w > w_out {
+            w_out = w;
+        }
+        if hit && w < w_out {
+            break;
+        }
+    }
+    eprintln!("butée : angle le plus bas {:.3}°, ω au choc {w_in:.3}, au rebond {w_out:.3} rad/s (rapport {:.3})", lowest.to_degrees(), -w_out / w_in);
+    assert!(hit, "la barre n'a pas rebondi");
+    assert!(lowest.to_degrees() > -46.0, "la barre passe la butée : {}°", lowest.to_degrees());
+    assert!((-w_out / w_in - 0.5).abs() < 0.1, "rebond {} pour 0.5", -w_out / w_in);
+}
+
+#[test]
+fn dry_friction_holds_a_joint_under_its_torque_and_lets_it_slip_beyond() {
+    // barre horizontale articulée à un bout : la pesanteur y fait 15.4 N de couple ; un frottement de 20 N la tient (elle ne
+    // bouge pas en 0.1 s), un frottement de 10 N la laisse partir — un pas après (le décollage se lit sur l'effort qui la tenait) —
+    // à α = (15.4 − 10) / I, relevé entre 40 et 80 ms
+    let run_with = |f: f64| {
+        let text = format!(
+            "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 9.81
+corps rect (0.1, 0.25) (0.3, 0.26) \"acier\" libre nom \"barre\"
+liaison articulation entre décor et \"barre\" en (0.1, 0.255) frottement {f}
+pas max 2 ms
+mesurer toutes les 40 ms : corps \"barre\" rotation
+simuler 80 ms
+"
+        );
+        run(&text, None)
+    };
+    let held = run_with(20.0);
+    let a_held = held.sim.bodies[0].angle;
+    let slips = run_with(10.0);
+    let s = &slips.sim;
+    let m = s.body_mass3(0)[0];
+    let i_end = s.body_mass3(0)[2] + m * 0.1f64.powi(2);
+    let g_torque = m * 9.81 * 0.1;
+    let alpha = (g_torque - 10.0) / i_end;
+    let w: Vec<f64> = slips.rows.iter().map(|r| -r[2].to_radians()).collect();
+    let alpha_sim = (w[2] - w[1]) / 0.04;
+    eprintln!("frottement : 20 N → {:.2e}° ; 10 N → α {alpha_sim:.3} rad/s² ({alpha:.3}), couple de pesanteur {g_torque:.2} N", a_held.to_degrees());
+    assert!(a_held.to_degrees().abs() < 1e-6, "la barre tenue bouge de {}°", a_held.to_degrees());
+    assert!((alpha_sim / alpha - 1.0).abs() < 0.03, "α {alpha_sim} pour {alpha}");
+}
+
+#[test]
+fn a_joint_breaks_beyond_its_strength_and_a_rule_can_undo_one() {
+    // un bloc soudé au décor par une soudure de 50 N/m de résistance (son poids : 61 N/m) se détache tout de suite (journal) ;
+    // un autre, tenu par une goupille, ne tombe qu'après « défaire liaison » à 0.1 s
+    let text = "départ scénario \"cuve vide\" grille 40 x 40 maille 1 cm gravité 9.81
+corps rect (0.05, 0.3) (0.1, 0.32) \"acier\" libre nom \"faible\"
+liaison soudure entre décor et \"faible\" rupture 50 nom \"colle\"
+corps rect (0.25, 0.3) (0.3, 0.32) \"acier\" libre nom \"tenu\"
+liaison soudure entre décor et \"tenu\" nom \"goupille\"
+à 0.1 s : défaire liaison \"goupille\"
+mesurer toutes les 0.05 s : corps \"tenu\" y
+simuler 0.2 s
+";
+    let r = run(text, None);
+    let s = &r.sim;
+    let log = r.log.join("\n");
+    let ys: Vec<f64> = r.rows.iter().map(|row| row[2]).collect();
+    eprintln!("rupture : y du bloc tenu {ys:?} ; faible à {:.4} m", s.bodies[0].pos[1]);
+    assert!(log.contains("liaison « colle » rompue (force au-delà de 50 N/m)") && log.contains("défaire liaison"), "{log}");
+    assert!(s.joints[0].broken && s.joints[1].broken);
+    assert!(s.bodies[0].pos[1] < 0.2, "le bloc faible n'est pas tombé : {}", s.bodies[0].pos[1]);
+    assert!((ys[2] - 0.31).abs() < 1e-6 && ys[4] < 0.29, "le bloc tenu : {ys:?}");
+}
+
+#[test]
+fn the_trebuchet_example_throws_its_ball() {
+    // `experiences/trebuchet.exp` sur 1.2 s : la règle défait la fronde à −100°, le boulet part vers la droite à plus de 3 m/s ;
+    // les butées tiennent le bras (150° après sa pose, à 35° : −115°, au degré près)
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("experiences");
+    let text = std::fs::read_to_string(dir.join("trebuchet.exp")).unwrap();
+    let text = text.replace("paramètre DUREE = 2.5 s", "paramètre DUREE = 1.2 s");
+    let mut r = Runner::new(parse_all_in(&text, &dir).unwrap().remove(0), &dir, None, Some(false)).unwrap();
+    run_to_end(&mut r);
+    let s = &r.sim;
+    let fronde = s.joints.iter().position(|j| j.name == "fronde").unwrap();
+    let (k_arm, k_ball) = (s.body_named("bras").unwrap(), s.body_named("boulet").unwrap());
+    let arm_min = r.rows.iter().map(|row| row[2]).fold(f64::MAX, f64::min);
+    let vx_max = r.rows.iter().map(|row| row[5]).fold(f64::MIN, f64::max);
+    eprintln!(
+        "trébuchet : fronde défaite {}, bras au plus bas {arm_min:.1}°, boulet en ({:.2}, {:.2}) m, vx max {vx_max:.2} m/s",
+        s.joints[fronde].broken, s.bodies[k_ball].pos[0], s.bodies[k_ball].pos[1]
+    );
+    assert!(s.joints[fronde].broken, "la fronde tient encore");
+    assert!(vx_max > 3.0 && s.bodies[k_ball].pos[0] > 1.8, "le boulet ne part pas : vx {vx_max}, x {}", s.bodies[k_ball].pos[0]);
+    assert!(arm_min > -116.5, "le bras passe sa butée : {arm_min}°");
+    let _ = k_arm;
+}

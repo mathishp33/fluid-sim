@@ -63,8 +63,9 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Choc de deux corps libres** : la vitesse de l'autre corps est celle du pas précédent (restitution 0.777 pour 0.8).
 - **Vitesse relevée d'un corps libre** (`corps n vx | vy | rotation`) : celle de la fin de la projection, en avance d'un demi-pas
   sur l'instant du relevé (½ a dt : 0.2 % de la vitesse d'une chute libre au bout de 0.2 s, à pas de 0.8 ms).
-- **Liaisons et ressorts** (2026-12-16) : ni butée (angle ou course limités), ni frottement dans les articulations ; un engrenage
-  ne lie que les rotations (sans dents, les roues ne se touchent pas). Les ressorts sont explicites : le pas descend à 1/20 de la
+- **Liaisons et ressorts** (2026-12-16 ; commandes le 2026-12-17) : un engrenage ne lie que les rotations (sans dents, les roues
+  ne se touchent pas). Le frottement sec décolle un pas après que la charge a dépassé f ; le rebond sur une butée suit le rebond
+  demandé à ±0.1 (il dépend de l'entrée dans le choc, 3 à 5 pas). Les ressorts sont explicites : le pas descend à 1/20 de la
   période d'un ressort raide. Une liaison entre deux corps ne laisse pas de contact entre eux. Le contact entre deux corps libres
   reste réglé sur leurs poids (la charge qu'un ressort ajoute à l'un d'eux n'y entre pas).
 - **Mailles à remplir près des corps fixes** (`carry_fluid`) : le filet qui remplit une maille coupée dont le fluide n'occupe plus

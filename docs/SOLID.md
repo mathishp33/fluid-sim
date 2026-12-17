@@ -1223,6 +1223,43 @@ torsion — et non plus les seuls mécanismes à un degré de liberté (`mécani
   composant `roue_suspendue.exp`).
 - Sur le GPU : les corps libres, donc les liaisons et les ressorts, restent sur le CPU.
 
+**Commandes des liaisons (fait le 2026-12-17).** Moteurs, couples, frottement sec, butées et ruptures sur les liaisons : de quoi
+faire des mécanismes qui travaillent (treuil, vérin, charnière qui freine, porte qui bute, fronde qui lâche). Elles portent sur
+la coordonnée de la liaison : la rotation de B par rapport à A (articulation, pivot glissant ; c = θ_B − θ_A) ou le déplacement
+de l'ancrage de B le long de l'axe (glissière ; et la course d'un pivot glissant).
+- Moteur à vitesse imposée (`moteur ω` ou `moteur v`) : une équation de plus, c − c★(t) = 0, dont la cible avance de ω h au
+  déplacement des corps (avant leur remise sur les liaisons) ; sa vitesse visée dans g reçoit ω. Le couple ou la force qu'il
+  fournit est le multiplicateur de cette équation (relevé `liaison "L" couple`). Avancée à la projection, la cible avait un pas
+  de retard (0.04 rad à 60 tr/min) : la pose du pas n est ramenée sur la cible du temps n + 1. Mesuré : un demi-tour en 0.5 s
+  à 60 tr/min, à 1e-9 rad ; un vérin de glissière à 5 cm/s, à 1e-9 m.
+- Couple ou force imposés (`couple τ`, `force F`) : un effort constant, comme la tension d'un ressort, dans b. Un volant libre
+  sous 0.1 N : ω à +0.6 % de τ t / I.
+- Frottement sec (`frottement f`), Coulomb, collé-glissé. Méthodes comparées :
+  - amortisseur régularisé c = f / max(|ċ|, ε) : implicite, mais il met des pas à décoller (la vitesse croît d'un facteur
+    charge/f par pas depuis ε : 0.5 % du glissement attendu en 30 ms à pas de 10 ms), et une charge sous f la fait ramper (à la
+    vitesse ε × charge/f) ; écarté ;
+  - collé-glissé (retenu) : collée, une équation tient la coordonnée (c − c_collée = 0) et son multiplicateur donne l'effort
+    qui la tient ; s'il dépasse f, la liaison glisse au pas suivant sous l'effort constant f, dans le sens opposé à cet effort ;
+    elle se recolle quand la vitesse relative s'annule ou s'inverse. Exact quand elle tient (barre chargée sous f : 1e-15°),
+    un pas de retard au décollage ; en glissement, α = (Γ_poids − f)/I à −0.6 %.
+- Butées (`butées a b` en degrés, `course a b` en mètres, depuis la pose ; `rebond e`) : un ressort unilatéral au-delà des
+  limites, comme un contact (mp_contacts.rs) plutôt qu'une inégalité dans la résolution (qui demanderait une complémentarité
+  couplée à la pression) :
+  - raideur : huit pas par période sur la masse effective de la coordonnée — rotation de chaque corps autour de la liaison,
+    I + m s², les deux corps en série — prise au premier pas du choc et gardée jusqu'à sa fin, le pas borné en conséquence ;
+    à l'approche, le pas n'y fait pas entrer de plus de 0.01 rad (ou d'un quart de maille). Avec la masse du seul centre de
+    masse (quatre fois trop petite pour une barre articulée au bout), la butée était molle (1.4° d'enfoncement) ; avec une
+    raideur qui suit un pas qui double pendant le choc, l'énergie du ressort se perdait (rebond 0.28 pour 0.5) ;
+  - amortissement implicite calé sur le schéma discret : c h / m = e^(−3/N) − 1 (N = 8), ajusté sur le choc d'un ressort
+    explicite et d'un amortisseur implicite (la valeur continue 2 ζ ω m amortit davantage à ce pas). Le rebond obtenu dépend un
+    peu de l'entrée dans le choc (3 à 5 pas) : barre articulée lâchée sur une butée à 10 rad/s, rebond 0.58 pour 0.5,
+    enfoncement 0.42°.
+- Rupture (`rupture F`, N/m) : au-delà de cette force, la liaison ne tient plus rien (et ses corps se touchent de nouveau) ;
+  notée au journal. `défaire liaison "L"` (action, aussi dans une règle `quand`) fait de même.
+- Pas refait : les liaisons sont dans l'instantané du pas (cible des moteurs, collé ou glissant, ruptures). État en version 35.
+- Exemple : `trebuchet.exp` (bras de bois articulé, contrepoids articulé, fronde en tige défaite par une règle à −100°, butées) :
+  le boulet monte à 2.3 m et retombe 5 m plus loin.
+
 ## 9. Choix (validés le 2026-11-24)
 
 - Corps rigides seulement, en 2D, formes convexes (disque, rectangle, polygone), et leurs unions et différences (corps composés,

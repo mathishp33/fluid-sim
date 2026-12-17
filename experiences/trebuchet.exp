@@ -1,0 +1,27 @@
+# Trébuchet à contrepoids (mécanismes : articulations, fronde, butées, liaison défaite par une règle). Un bras de bois de 1.2 m
+# (masse volumique 600 kg/m³) tourne autour d'un axe fixe à 30 cm de son bout droit ; au départ, son grand côté descend vers le sol
+# (35° sous l'horizontale). Au bout court pend un contrepoids d'acier, par une articulation ; au bout long, une fronde — une tige
+# sans masse de 70 cm — tient le boulet posé au sol. Le contrepoids tombe, la fronde traîne le boulet sur le sol puis le fouette ;
+# quand le bras passe l'angle ANGLE_LACHER, la règle « quand » défait la fronde : le boulet part. Des butées arrêtent le bras
+# (rebond 0.2), 150° après la pose. Les relevés suivent le bras et le boulet (portée, hauteur, vitesse). Lâché à −100°, le boulet
+# monte à 2.3 m et retombe 5 m plus loin ; à −85°, il part presque à la verticale : essayer d'autres angles. ~1 min de calcul.
+#   fluid-sim experience experiences/trebuchet.exp
+
+paramètre ANGLE_LACHER = -100         # angle du bras (°, depuis l'horizontale) auquel la fronde lâche
+paramètre CONTREPOIDS = 12 cm         # rayon du contrepoids d'acier
+paramètre DUREE = 2.5 s
+
+départ scénario "cuve vide" grille 200 x 80 maille 4 cm gravité 9.81
+bord haut mur
+# bras : axe en (1.5, 1.2), grand côté de 0.9 m vers le bas à gauche, petit côté de 0.3 m ; centre en (1.2545, 1.028)
+corps rect (0.6545, 1.013) (1.8545, 1.043) "acier" libre masse volumique 600 angle 35 nom "bras"
+liaison articulation entre décor et "bras" en (1.5, 1.2) butées -150 60 rebond 0.2 nom "axe"
+# bout court en (1.746, 1.372) : le contrepoids y pend
+corps disque (1.746, $(1.372 - CONTREPOIDS - 0.1)) rayon $CONTREPOIDS "acier" libre nom "contrepoids"
+liaison articulation entre "bras" et "contrepoids" en (1.746, 1.372) nom "attache"
+# bout long en (0.763, 0.684) : la fronde y tient le boulet, posé au sol 30 cm plus loin
+corps disque (1.063, 0.045) rayon 4 cm "acier" libre nom "boulet"
+liaison tige entre "bras" (0.763, 0.684) et "boulet" nom "fronde"
+quand corps "bras" angle < $ANGLE_LACHER : défaire liaison "fronde"
+mesurer toutes les 20 ms : corps "bras" angle, corps "boulet" x, corps "boulet" y, corps "boulet" vx, corps "boulet" vy, liaison "axe" force
+simuler $DUREE

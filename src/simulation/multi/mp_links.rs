@@ -17,6 +17,14 @@
 //! * Ressorts (`Spring`) : linéaires entre deux points (F = k (L − L0) + c L̇ le long de la ligne ; une corde ne fait que tirer) ou
 //!   de torsion (couple k (Δθ − a0) + c Δω). Raideur explicite (saute-mouton : sans perte, au moins `SPRING_STEPS` pas par
 //!   période), amortisseur implicite (dans K : stable quel que soit c).
+//! * Commandes d'une liaison (articulation, pivot glissant : sur la rotation de B par rapport à A ; glissière : sur le déplacement
+//!   le long de l'axe) : MOTEUR à vitesse imposée (une équation de plus, dont la cible avance de ω dt à chaque pas), couple ou
+//!   force imposés, FROTTEMENT sec (Coulomb, collé-glissé : collée, une équation tient la coordonnée et son effort est relevé ;
+//!   au-delà de f, la liaison glisse au pas suivant sous l'effort constant f opposé au mouvement, et se recolle quand la vitesse
+//!   relative s'annule), BUTÉES (ressort unilatéral dont la raideur suit le pas — huit pas par période sur la masse effective de
+//!   la coordonnée, rotation autour de la liaison comprise, comme les contacts — et l'amortissement le rebond voulu), RUPTURE
+//!   au-delà d'une force (la liaison ne tient plus rien, et les corps se touchent de nouveau). Couple, frottement qui glisse et
+//!   butées entrent dans la résolution du groupe comme les ressorts : effort explicite, amortissement implicite.
 
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +66,19 @@ impl JointKind {
     }
 }
 
+/// Butées d'une liaison : position relative permise, depuis la pose — angle de B par rapport à A (rad) ou déplacement le long de
+/// l'axe (m, `travel`) —, et rebond (coefficient de restitution, 0 à 1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    pub lo: f64,
+    pub hi: f64,
+    pub restitution: f64,
+    pub travel: bool,
+}
+
+/// pas par période d'une butée sur sa masse effective : sa raideur suit le pas (comme celle d'un contact, mp_contacts.rs)
+const STOP_STEPS: f64 = 8.0;
+
 /// Liaison entre le corps `b` et le corps `a` (ou le décor).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Joint {
@@ -73,9 +94,33 @@ pub struct Joint {
     /// écart d'angle gardé, pris à la pose : θ_B − θ_A (soudure, glissière), θ_B − ratio θ_A (rapport)
     pub angle0: f64,
     /// force de la liaison sur B au dernier pas : (Fx, Fy) en N/m, couple autour du centre de masse de B en N (sur A : la force
-    /// opposée)
+    /// opposée) ; commandes comprises (moteur, couple, frottement, butées)
     #[serde(skip)]
     pub reaction: [f64; 3],
+    /// moteur : vitesse relative imposée — rotation de B par rapport à A (rad/s ; articulation, pivot glissant) ou déplacement le
+    /// long de l'axe (m/s ; glissière)
+    pub motor: Option<f64>,
+    /// position que vise le moteur (rad ou m), avancée de `motor` dt à chaque pas
+    pub motor_at: f64,
+    /// couple (N, par m de profondeur) ou force le long de l'axe (N/m) que la liaison applique à B (l'opposé à A)
+    pub drive: f64,
+    /// frottement sec : couple (N) ou force (N/m) qui s'oppose au mouvement relatif, au plus
+    pub friction: f64,
+    /// frottement : collée (une équation tient la coordonnée à `stick_at`) ou qui glisse
+    pub stuck: bool,
+    pub stick_at: f64,
+    /// sens du glissement (±1) : se recolle quand la vitesse relative en change
+    pub slip_sign: f64,
+    pub limits: Option<Limits>,
+    /// butée en cours de choc : ω² de son ressort (1/s²), fixé au premier pas du choc et gardé jusqu'à la fin (le pas est borné
+    /// en conséquence, `spring_dt_bound`, comme celui d'un contact) ; 0 hors d'un choc
+    pub stop_w2: f64,
+    /// position relative à la pose (rad pour la rotation, m le long de l'axe) : origine des butées
+    pub q0: [f64; 2],
+    /// force (N/m) au-delà de laquelle la liaison cède ; infini : jamais
+    pub strength: f64,
+    /// liaison rompue ou défaite : elle ne tient plus rien
+    pub broken: bool,
 }
 
 /// Ressort linéaire ou de torsion.
@@ -197,6 +242,17 @@ fn ang(ea: &End, eb: &End, k: f64, c0: f64) -> Row {
     Row { ga: [0.0, 0.0, -k], gb: [0.0, 0.0, 1.0], c: eb.th - k * ea.th - c0, angular: true }
 }
 
+/// Équation « e·(P_B − P_A) » le long de l'axe `axis` (repère de A), qui tourne avec A : le déplacement de B sur sa glissière.
+fn along_axis(ea: &End, eb: &End, axis: [f64; 2]) -> Row {
+    let (sn, cs) = ea.th.sin_cos();
+    let n = axis[0].hypot(axis[1]).max(1e-300);
+    let e = [(cs * axis[0] - sn * axis[1]) / n, (sn * axis[0] + cs * axis[1]) / n];
+    let mut r = lin(ea, eb, e);
+    let d = [eb.p[0] - ea.p[0], eb.p[1] - ea.p[1]];
+    r.ga[2] += e[0] * d[1] - e[1] * d[0];
+    r
+}
+
 impl Joint {
     /// équations de la liaison à la position actuelle des corps
     pub(crate) fn rows(&self, bodies: &[RigidBody]) -> Vec<Row> {
@@ -205,8 +261,123 @@ impl Joint {
 
     /// équations de la liaison, les corps à la pose `pose` (toujours dans le même ordre)
     pub(crate) fn rows_at(&self, pose: &dyn Fn(usize) -> Pose) -> Vec<Row> {
+        if self.broken {
+            return vec![];
+        }
         let ea = end_of(pose, self.a, self.anchor_a);
         let eb = end_of(pose, Some(self.b), self.anchor_b);
+        let mut rows = self.kind_rows(&ea, &eb);
+        // moteur : la coordonnée de la commande tenue à sa cible (la dernière équation, `assemble_group` la fait avancer) ;
+        // frottement collé : tenue là où elle s'est collée
+        let target = if self.motor.is_some() { Some(self.motor_at) } else if self.sticks() { Some(self.stick_at) } else { None };
+        if let Some(at) = target {
+            if let Some(mut r) = self.coord(&ea, &eb, false) {
+                r.c -= at;
+                rows.push(r);
+            }
+        }
+        rows
+    }
+
+    /// frottement sec collé (sans moteur : le moteur tient déjà la coordonnée)
+    pub(crate) fn sticks(&self) -> bool {
+        self.friction > 0.0 && self.stuck && self.motor.is_none()
+    }
+
+    /// Coordonnée que commandent moteur, couple et frottement (`travel` false) ou que bornent les butées de course (`travel`
+    /// true) : rotation de B par rapport à A (articulation, pivot glissant ; c = θ_B − θ_A), déplacement de l'ancrage de B le long
+    /// de l'axe (glissière ; et course d'un pivot glissant). None : la liaison n'a pas ce mouvement.
+    fn coord(&self, ea: &End, eb: &End, travel: bool) -> Option<Row> {
+        match (&self.kind, travel) {
+            (JointKind::Pivot, false) | (JointKind::Rail { .. }, false) => Some(ang(ea, eb, 1.0, 0.0)),
+            (JointKind::Slider { axis }, _) | (JointKind::Rail { axis }, true) => Some(along_axis(ea, eb, *axis)),
+            _ => None,
+        }
+    }
+
+    /// la commande porte-t-elle sur une rotation (articulation, pivot glissant) ou sur un déplacement (glissière) ?
+    pub fn drives_rotation(&self) -> bool {
+        matches!(self.kind, JointKind::Pivot | JointKind::Rail { .. })
+    }
+
+    /// une liaison peut-elle porter moteur, couple, frottement (`travel` false) ou butées de ce genre ?
+    pub fn has_coord(&self, travel: bool) -> bool {
+        match (&self.kind, travel) {
+            (JointKind::Pivot, false) | (JointKind::Rail { .. }, _) | (JointKind::Slider { .. }, _) => true,
+            _ => false,
+        }
+    }
+
+    /// Masse effective (kg/m) ou moment d'inertie effectif (kg·m) d'une coordonnée de la liaison : rotation de chaque corps
+    /// autour de son ancrage (I + m s², la liaison le tenant en ce point) ou translation (m), les deux corps en série ; `mass(k)` :
+    /// (m, I) d'un corps qui bouge avec la liaison, None pour le décor ou un corps fixe ou mené (infini).
+    fn coord_mass(&self, ea: &End, eb: &End, travel: bool, mass: &dyn Fn(usize) -> Option<(f64, f64)>) -> f64 {
+        let rotation = !travel && self.drives_rotation();
+        let mut inv = 0.0;
+        for (k, e) in [(self.a, ea), (Some(self.b), eb)] {
+            if let Some((m, i)) = k.and_then(mass) {
+                let eff = if rotation { i + m * (e.s[0] * e.s[0] + e.s[1] * e.s[1]) } else { m };
+                if eff > 0.0 {
+                    inv += 1.0 / eff;
+                }
+            }
+        }
+        if inv > 0.0 { 1.0 / inv } else { 0.0 }
+    }
+
+    /// Efforts de la liaison qui ne sont pas des équations — couple ou force imposés, frottement qui glisse, butées — sous la forme
+    /// d'un ressort : (ligne de vitesse de la coordonnée, effort élastique explicite qui ramène la coordonnée, amortissement
+    /// implicite). `mass` : comme pour `coord_mass` ; `dt` : le pas.
+    pub(crate) fn drive_lines(
+        &self,
+        bodies: &[RigidBody],
+        mass: &dyn Fn(usize) -> Option<(f64, f64)>,
+        dt: f64,
+    ) -> Vec<(Row, f64, f64)> {
+        if self.broken {
+            return vec![];
+        }
+        let ea = end_of(&now(bodies), self.a, self.anchor_a);
+        let eb = end_of(&now(bodies), Some(self.b), self.anchor_b);
+        let vel = |k: Option<usize>| k.map_or([0.0; 3], |k| [bodies[k].vel[0], bodies[k].vel[1], bodies[k].omega]);
+        let (va, vb) = (vel(self.a), vel(Some(self.b)));
+        let rate = |r: &Row| (0..3).map(|q| r.ga[q] * va[q] + r.gb[q] * vb[q]).sum::<f64>();
+        let mut out = vec![];
+        if let Some(r) = self.coord(&ea, &eb, false) {
+            // couple ou force imposés : un effort qui pousse la coordonnée en avant (« tension » négative)
+            if self.drive != 0.0 {
+                out.push((r, -self.drive, 0.0));
+            }
+            // frottement qui glisse : l'effort f contre le mouvement (collé, c'est une équation : `rows_at`)
+            if self.friction > 0.0 && self.motor.is_none() && !self.stuck {
+                let dir = if self.slip_sign != 0.0 { self.slip_sign } else { rate(&r).signum() };
+                out.push((r, self.friction * dir, 0.0));
+            }
+        }
+        if let Some(l) = self.limits {
+            if let Some(r) = self.coord(&ea, &eb, l.travel) {
+                let q = r.c - self.q0[l.travel as usize];
+                let pen = if q > l.hi { q - l.hi } else if q < l.lo { q - l.lo } else { 0.0 };
+                if pen != 0.0 && dt > 0.0 {
+                    // raideur : STOP_STEPS pas par période sur la masse effective (celle du premier pas du choc, `stop_w2`).
+                    // Amortissement implicite calé sur le schéma discret (ressort explicite, amortisseur implicite, N = 8 pas par
+                    // période) : c h / m = e^(−3/N) − 1 donne le rebond e à ±0.05 (0.30 pour e = 0.5 ; la valeur continue 2 ζ ω m,
+                    // ζ = −ln e / √(π² + ln² e), donnait 0.28 pour 0.5 : l'amortisseur implicite dissipe plus à ce pas)
+                    let m = self.coord_mass(&ea, &eb, l.travel, mass);
+                    let w = if self.stop_w2 > 0.0 { self.stop_w2.sqrt() } else { 2.0 * std::f64::consts::PI / (STOP_STEPS * dt) };
+                    let h = 2.0 * std::f64::consts::PI / (STOP_STEPS * w);
+                    let e = l.restitution.clamp(1e-3, 1.0);
+                    let c = m * (e.powf(-3.0 / STOP_STEPS) - 1.0) / h;
+                    out.push((r, m * w * w * pen, c));
+                }
+            }
+        }
+        out
+    }
+
+    /// équations propres au genre de liaison
+    fn kind_rows(&self, ea: &End, eb: &End) -> Vec<Row> {
+        let (ea, eb) = (*ea, *eb);
         match &self.kind {
             JointKind::Pivot => vec![lin(&ea, &eb, [1.0, 0.0]), lin(&ea, &eb, [0.0, 1.0])],
             JointKind::Weld => vec![lin(&ea, &eb, [1.0, 0.0]), lin(&ea, &eb, [0.0, 1.0]), ang(&ea, &eb, 1.0, self.angle0)],
@@ -228,6 +399,79 @@ impl Joint {
         let th = |k: Option<usize>| k.map_or(0.0, |k| bodies[k].angle);
         let r = if let JointKind::Gear { ratio } = self.kind { ratio } else { 1.0 };
         self.angle0 = th(Some(self.b)) - r * th(self.a);
+        // origines des butées et de la cible du moteur : les coordonnées de la pose
+        let ea = end_of(&now(bodies), self.a, self.anchor_a);
+        let eb = end_of(&now(bodies), Some(self.b), self.anchor_b);
+        for travel in [false, true] {
+            if let Some(r) = self.coord(&ea, &eb, travel) {
+                self.q0[travel as usize] = r.c;
+            }
+        }
+        if let Some(r) = self.coord(&ea, &eb, false) {
+            self.motor_at = r.c;
+            self.stick_at = r.c;
+        }
+    }
+
+    /// Butées : enfoncement de la coordonnée au-delà de ses limites (rad ou m, signé ; 0 entre elles), sa vitesse, et la distance
+    /// à la limite vers laquelle elle va (infinie si elle s'en éloigne). None sans butées.
+    pub(crate) fn stop_state(&self, bodies: &[RigidBody]) -> Option<(f64, f64, f64)> {
+        let l = self.limits?;
+        if self.broken {
+            return None;
+        }
+        let ea = end_of(&now(bodies), self.a, self.anchor_a);
+        let eb = end_of(&now(bodies), Some(self.b), self.anchor_b);
+        let r = self.coord(&ea, &eb, l.travel)?;
+        let vel = |k: Option<usize>| k.map_or([0.0; 3], |k| [bodies[k].vel[0], bodies[k].vel[1], bodies[k].omega]);
+        let (va, vb) = (vel(self.a), vel(Some(self.b)));
+        let rate: f64 = (0..3).map(|q| r.ga[q] * va[q] + r.gb[q] * vb[q]).sum();
+        let q = r.c - self.q0[l.travel as usize];
+        let pen = if q > l.hi { q - l.hi } else if q < l.lo { q - l.lo } else { 0.0 };
+        let gap = if rate > 0.0 { (l.hi - q).max(0.0) } else if rate < 0.0 { (q - l.lo).max(0.0) } else { f64::INFINITY };
+        Some((pen, rate, gap))
+    }
+
+    /// coordonnée de commande de la liaison à la pose actuelle (rad ou m), None sans elle
+    pub(crate) fn coord_now(&self, bodies: &[RigidBody]) -> Option<f64> {
+        let ea = end_of(&now(bodies), self.a, self.anchor_a);
+        let eb = end_of(&now(bodies), Some(self.b), self.anchor_b);
+        self.coord(&ea, &eb, false).map(|r| r.c)
+    }
+
+    /// vitesse de la coordonnée de commande (rad/s ou m/s)
+    pub(crate) fn coord_rate(&self, bodies: &[RigidBody]) -> Option<f64> {
+        let ea = end_of(&now(bodies), self.a, self.anchor_a);
+        let eb = end_of(&now(bodies), Some(self.b), self.anchor_b);
+        let vel = |k: Option<usize>| k.map_or([0.0; 3], |k| [bodies[k].vel[0], bodies[k].vel[1], bodies[k].omega]);
+        let (va, vb) = (vel(self.a), vel(Some(self.b)));
+        self.coord(&ea, &eb, false).map(|r| (0..3).map(|q| r.ga[q] * va[q] + r.gb[q] * vb[q]).sum())
+    }
+
+    /// Liaison sans commande : ni moteur, ni couple, ni frottement, ni butées, ni rupture.
+    pub fn new(name: String, kind: JointKind, a: Option<usize>, b: usize, anchor_a: [f64; 2], anchor_b: [f64; 2]) -> Self {
+        Joint {
+            name,
+            kind,
+            a,
+            b,
+            anchor_a,
+            anchor_b,
+            angle0: 0.0,
+            reaction: [0.0; 3],
+            motor: None,
+            motor_at: 0.0,
+            drive: 0.0,
+            friction: 0.0,
+            stuck: true,
+            stick_at: 0.0,
+            slip_sign: 0.0,
+            limits: None,
+            stop_w2: 0.0,
+            q0: [0.0; 2],
+            strength: f64::INFINITY,
+            broken: false,
+        }
     }
 
     /// les corps de la liaison
@@ -442,7 +686,8 @@ pub(crate) fn link_groups(bodies: &[RigidBody], joints: &[Joint], springs: &[Spr
         i
     }
     let free = |k: Option<usize>| k.filter(|&k| k < n && bodies[k].is_free());
-    let ends = joints.iter().map(|j| (j.a, j.b)).chain(springs.iter().map(|s| (s.a, s.b)));
+    // (une liaison rompue ne relie plus rien)
+    let ends = joints.iter().filter(|j| !j.broken).map(|j| (j.a, j.b)).chain(springs.iter().map(|s| (s.a, s.b)));
     for (a, b) in ends {
         match (free(a), free(Some(b))) {
             (Some(x), Some(y)) => {
@@ -579,6 +824,36 @@ pub(crate) fn assemble_group(bodies: &[RigidBody], members: &[usize], terms: &[M
             }
         }
     }
+    // commandes des liaisons (couple ou force, frottement qui glisse, butées) : comme un ressort, effort explicite, amortissement
+    // implicite ; masse et inertie d'un membre (masse ajoutée comprise) pour la raideur des butées, infinies hors du groupe
+    let mass = |k: usize| slot(Some(k)).map(|m| (terms[m].k[0][0], terms[m].k[2][2]));
+    for j in joints {
+        let (sa, sb) = (slot(j.a), slot(Some(j.b)));
+        if sa.is_none() && sb.is_none() {
+            continue;
+        }
+        for (row, tension, c) in j.drive_lines(bodies, &mass, dt) {
+            let mut g = vec![0.0; d];
+            let mut known = 0.0;
+            for (sl, gp, k_end) in [(sa, row.ga, j.a), (sb, row.gb, Some(j.b))] {
+                match sl {
+                    Some(m) => g[3 * m..3 * m + 3].copy_from_slice(&gp),
+                    None => {
+                        let v = known_velocity(bodies, k_end);
+                        known += gp[0] * v[0] + gp[1] * v[1] + gp[2] * v[2];
+                    }
+                }
+            }
+            for r in 0..d {
+                b[r] -= dt * (tension + c * known) * g[r];
+                if c > 0.0 {
+                    for q in 0..d {
+                        k[r * d + q] += dt * c * g[r] * g[q];
+                    }
+                }
+            }
+        }
+    }
     // mouvements permis : B (d × nbt), par blocs
     let nbt: usize = terms.iter().map(|t| t.basis.len()).sum();
     let mut bm = vec![0.0; d * nbt];
@@ -619,7 +894,9 @@ pub(crate) fn assemble_group(bodies: &[RigidBody], members: &[usize], terms: &[M
             continue;
         }
         let later = j.rows_at(&ahead);
-        for (row, row_h) in j.rows(bodies).into_iter().zip(later) {
+        let rows_now = j.rows(bodies);
+        let n_rows = rows_now.len();
+        for (ri, (row, row_h)) in rows_now.into_iter().zip(later).enumerate() {
             let mut g = vec![0.0; d];
             let (mut known, mut drift) = (0.0, 0.0);
             for (sl, gp, k_end) in [(sa, row.ga, j.a), (sb, row.gb, Some(j.b))] {
@@ -637,7 +914,9 @@ pub(crate) fn assemble_group(bodies: &[RigidBody], members: &[usize], terms: &[M
             }
             rows.push((ji, row));
             gmat.extend_from_slice(&g);
-            gvec.push(if dt > 0.0 { drift - (row_h.c - row.c) / dt } else { -known });
+            // (moteur : sa cible avance de ω dt pendant le pas, la vitesse relative visée en reçoit ω)
+            let motor = if ri + 1 == n_rows { j.motor.unwrap_or(0.0) } else { 0.0 };
+            gvec.push(if dt > 0.0 { drift - (row_h.c - row.c) / dt + motor } else { -known });
         }
     }
     let nr = rows.len();
@@ -826,9 +1105,10 @@ impl MultiphaseSim {
         !self.joints.is_empty() || !self.springs.is_empty()
     }
 
-    /// les corps k et l sont-ils reliés par une liaison ? (leurs contacts sont ignorés : ils se recouvrent à l'articulation)
+    /// les corps k et l sont-ils reliés par une liaison ? (leurs contacts sont ignorés : ils se recouvrent à l'articulation ; une
+    /// liaison rompue les rend à leurs contacts)
     pub(crate) fn joined(&self, k: usize, l: usize) -> bool {
-        self.joints.iter().any(|j| (j.a == Some(k) && j.b == l) || (j.a == Some(l) && j.b == k))
+        self.joints.iter().any(|j| !j.broken && ((j.a == Some(k) && j.b == l) || (j.a == Some(l) && j.b == k)))
     }
 
     /// masse et moment d'inertie autour du centre de masse (m, m, I) du corps k, par m de profondeur
@@ -877,12 +1157,20 @@ impl MultiphaseSim {
         for j in &mut self.joints {
             j.reaction = [0.0; 3];
         }
+        // effort de l'équation de frottement collé de chaque liaison (sa dernière équation ; couple en N ou force en N/m)
+        let mut stick_force = vec![0.0; self.joints.len()];
         if dt > 0.0 {
             for g in groups {
                 let s: Vec<f64> = g.cis.iter().flat_map(|&ci| couplings[ci].jtp(p)).collect();
                 let mu = g.multipliers(&s, dt);
                 for (i, (ji, row)) in g.rows.iter().enumerate() {
                     let f = mu[i] / dt;
+                    let last = g.rows.get(i + 1).is_none_or(|(jn, _)| jn != ji);
+                    if last && self.joints[*ji].sticks() {
+                        // (ligne normalisée : l'effort le long de la coordonnée est f × sa composante sur B)
+                        let gq = if self.joints[*ji].drives_rotation() { row.gb[2] } else { row.gb[0].hypot(row.gb[1]) };
+                        stick_force[*ji] = f * gq;
+                    }
                     let j = &mut self.joints[*ji];
                     for r in 0..3 {
                         j.reaction[r] += row.gb[r] * f;
@@ -899,6 +1187,59 @@ impl MultiphaseSim {
         let vel = |bodies: &[RigidBody], k: Option<usize>| -> [f64; 3] {
             k.map(|k| [bodies[k].vel[0], bodies[k].vel[1], bodies[k].omega]).unwrap_or([0.0; 3])
         };
+        // commandes des liaisons (couple, frottement, butées) : l'effort appliqué, l'amortissement à la vitesse de fin de pas (les
+        // butées et le frottement avec la masse effective et la vitesse de fin de pas : un relevé, à peu près l'effort de
+        // `assemble_group`) ; moteurs : leur cible avance de ω dt ; rupture au-delà de la force permise
+        let masses: Vec<[f64; 3]> = (0..self.bodies.len()).map(|k| self.body_mass3(k)).collect();
+        let bodies = &self.bodies;
+        let mass = |k: usize| bodies[k].is_free().then(|| (masses[k][0], masses[k][2]));
+        for (ji, j) in self.joints.iter_mut().enumerate() {
+            if j.broken {
+                continue;
+            }
+            let (ja, jb) = (j.a, j.b);
+            let (va, vb) = (vel(bodies, ja), vel(bodies, Some(jb)));
+            for (row, t0, c) in j.drive_lines(bodies, &mass, dt) {
+                let rate: f64 = (0..3).map(|r| row.ga[r] * va[r] + row.gb[r] * vb[r]).sum();
+                let f = t0 + c * rate;
+                for r in 0..3 {
+                    j.reaction[r] -= f * row.gb[r];
+                    out[jb][r] -= f * row.gb[r];
+                }
+                if let Some(a) = ja {
+                    for r in 0..3 {
+                        out[a][r] -= f * row.ga[r];
+                    }
+                }
+            }
+            // frottement : collé, il décolle si l'effort qui le tient dépasse f ; glissant, il se recolle quand la vitesse relative
+            // change de signe ou s'annule
+            if j.friction > 0.0 && j.motor.is_none() {
+                if j.stuck {
+                    // (l'effort qui la tient s'oppose à la charge : elle glissera dans l'autre sens)
+                    if stick_force[ji].abs() > j.friction {
+                        j.stuck = false;
+                        j.slip_sign = -stick_force[ji].signum();
+                    }
+                } else if let Some(rate) = j.coord_rate(bodies) {
+                    if rate * j.slip_sign <= 0.0 {
+                        j.stuck = true;
+                        j.stick_at = j.coord_now(bodies).unwrap_or(j.stick_at);
+                    }
+                }
+            }
+            // butées : la pulsation du choc, prise à son premier pas, tenue jusqu'à sa fin
+            if let Some((pen, _, _)) = j.stop_state(bodies) {
+                if pen == 0.0 {
+                    j.stop_w2 = 0.0;
+                } else if j.stop_w2 == 0.0 && dt > 0.0 {
+                    j.stop_w2 = (2.0 * std::f64::consts::PI / (STOP_STEPS * dt)).powi(2);
+                }
+            }
+            if j.reaction[0].hypot(j.reaction[1]) > j.strength {
+                j.broken = true;
+            }
+        }
         let lines: Vec<(f64, f64, Row)> = self
             .springs
             .iter()
@@ -944,6 +1285,19 @@ impl MultiphaseSim {
     /// extrémités libres (sans les liaisons ni la masse ajoutée, qui allongent la période : borne prudente). Infini sans ressort.
     pub(crate) fn spring_dt_bound(&self) -> f64 {
         let mut bound = f64::INFINITY;
+        // butées des liaisons : un choc en cours reste résolu (le pas de son début) ; à l'approche, le pas ne fait pas entrer dans
+        // la butée de plus de 0.01 rad (angle) ou d'un quart de maille (course)
+        for j in &self.joints {
+            if let Some((_, rate, gap)) = j.stop_state(&self.bodies) {
+                if j.stop_w2 > 0.0 {
+                    bound = bound.min(2.0 * std::f64::consts::PI / (STOP_STEPS * j.stop_w2.sqrt()));
+                }
+                let margin = if j.limits.is_some_and(|l| l.travel) { 0.25 * self.dx } else { 0.01 };
+                if rate != 0.0 && gap.is_finite() {
+                    bound = bound.min((gap + margin) / rate.abs());
+                }
+            }
+        }
         for s in &self.springs {
             let (row, _, _) = s.line(&self.bodies);
             let mut inv = 0.0;
@@ -1005,7 +1359,7 @@ mod physics {
     }
 
     fn joint(kind: JointKind, a: Option<usize>, b: usize, anchor_a: [f64; 2], anchor_b: [f64; 2]) -> Joint {
-        Joint { name: String::new(), kind, a, b, anchor_a, anchor_b, angle0: 0.0, reaction: [0.0; 3] }
+        Joint::new(String::new(), kind, a, b, anchor_a, anchor_b)
     }
 
     /// instants où f passe de > 0 à ≤ 0 (interpolés), pendant `t_end`

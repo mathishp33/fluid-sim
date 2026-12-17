@@ -132,6 +132,9 @@ Voir SOLID.md.
   son glissement par rapport au corps d'un pas à l'autre. Masse ajoutée d'un disque lâché dans l'eau stable, 0.95 à 1.02 après le
   premier pas (elle croissait jusqu'à 1.15 au 40e) ; disque fixe à Re = 20 et 40 : C_D 1.99 et 1.51 (1.89 et 1.42 avant ; Dennis &
   Chang 2.05 et 1.52).
+- Commandes des liaisons (2026-12-17, SOLID.md § 8) : moteur à vitesse imposée (rotation ou vérin de glissière, exact au 1e-9),
+  couple ou force imposés, frottement sec collé-glissé (tient exactement sous f), butées et course (ressort unilatéral réglé sur
+  le pas, rebond choisi), rupture au-delà d'une force et `défaire liaison` (aussi dans une règle) ; exemple `trebuchet.exp`.
 
 ## Bords et cellules spéciales
 

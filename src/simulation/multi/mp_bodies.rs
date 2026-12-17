@@ -2052,6 +2052,12 @@ impl super::multiphase::MultiphaseSim {
             }
             b.last_vel = b.vel;
         }
+        // moteurs des liaisons : leur cible avance avec le temps du pas, avant que les corps n'y soient ramenés
+        for j in self.joints.iter_mut().filter(|j| !j.broken) {
+            if let Some(w) = j.motor {
+                j.motor_at += w * (t1 - t0);
+            }
+        }
         // corps reliés par des liaisons (mp_links.rs) : ramenés sur elles, l'écart du pas (ordre h² |V|²/R) corrigé
         self.project_links();
         self.update_body_fractions();
@@ -5174,7 +5180,7 @@ mod tests {
                 let q = s.bodies[k].pos;
                 let kind = if suspended { JointKind::Rail { axis: [0.0, 1.0] } } else { JointKind::Pivot };
                 let anchor_a = anchor_of(&s.bodies, Some(0), q);
-                s.joints.push(Joint { name: String::new(), kind, a: Some(0), b: k, anchor_a, anchor_b: [0.0; 2], angle0: 0.0, reaction: [0.0; 3] });
+                s.joints.push(Joint::new(String::new(), kind, Some(0), k, anchor_a, [0.0; 2]));
                 if suspended {
                     // ressort entre le dessous de la caisse et le moyeu : il porte la moitié de la caisse (44.1 N/m) à la pose
                     let top = [q[0], floor + 0.08];

@@ -728,6 +728,8 @@ pub enum Action {
     DtMax(f64),
     /// `réglage <nom> = <valeur>` : le réglage `index` de `mp_settings::table` (valeur vérifiée à la lecture)
     Setting { index: usize, value: f64 },
+    /// `défaire liaison "X"` : la liaison ne tient plus rien
+    BreakJoint(Who),
     SaveState(String),
     /// image PNG du champ `display` dans le dossier des résultats (`nom.png`)
     SaveImage { name: String, display: super::mp_view::MpDisplay },
@@ -988,6 +990,24 @@ pub struct JointSpec {
     pub ends: [LinkEnd; 2],
     pub at: [Option<[f64; 2]>; 2],
     pub name: Option<String>,
+    pub drive: JointDrive,
+}
+
+/// Commandes d'une liaison (`mp_links::Joint`) : moteur (vitesse relative imposée, rad/s ou m/s), couple (N) ou force (N/m)
+/// imposés, frottement sec (N ou N/m), butées, force de rupture (N/m ; infini : jamais).
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointDrive {
+    pub motor: Option<f64>,
+    pub drive: f64,
+    pub friction: f64,
+    pub limits: Option<super::mp_links::Limits>,
+    pub strength: f64,
+}
+
+impl Default for JointDrive {
+    fn default() -> Self {
+        JointDrive { motor: None, drive: 0.0, friction: 0.0, limits: None, strength: f64::INFINITY }
+    }
 }
 
 /// Ressort : `ressort | corde | amortisseur | ressort de torsion entre X [(x, y)] et Y [(x, y)] …`. Longueur (m) ou angle (rad) de
@@ -2097,6 +2117,12 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
             (s.set)(sim, *value);
             Ok(0)
         }
+        Action::BreakJoint(who) => {
+            let k = who.find(sim.joints.iter().map(|j| j.name.as_str()));
+            let j = sim.joints.get_mut(k).ok_or_else(|| format!("défaire : pas de liaison {}", who.label()))?;
+            j.broken = true;
+            Ok(0)
+        }
         Action::HeatPower { zone, power } => {
             // mailles solides de la zone : solides chauffants, leur température gardée (pas de nouveau solide posé)
             let cs: Vec<usize> = idx_cells(sim, zone).into_iter().filter(|&c| sim.is_solid(c)).collect();
@@ -2263,17 +2289,16 @@ fn add_joint(sim: &mut MultiphaseSim, s: &JointSpec) -> Result<(), String> {
         }
         k => k.clone(),
     };
-    let mut j = Joint {
-        name: s.name.clone().unwrap_or_default(),
-        kind,
-        a,
-        b,
-        anchor_a: anchor_of(&sim.bodies, a, qa),
-        anchor_b: anchor_of(&sim.bodies, Some(b), qb),
-        angle0: 0.0,
-        reaction: [0.0; 3],
-    };
+    let (anchor_a, anchor_b) = (anchor_of(&sim.bodies, a, qa), anchor_of(&sim.bodies, Some(b), qb));
+    let mut j = Joint::new(s.name.clone().unwrap_or_default(), kind, a, b, anchor_a, anchor_b);
     j.take_pose(&sim.bodies);
+    // commandes : moteur, couple ou force, frottement, butées, rupture (vérifiées à la lecture : `JointDrive`)
+    let d = &s.drive;
+    j.motor = d.motor;
+    j.drive = d.drive;
+    j.friction = d.friction;
+    j.strength = d.strength;
+    j.limits = d.limits;
     sim.joints.push(j);
     Ok(())
 }
@@ -3174,6 +3199,8 @@ pub struct Runner {
     chem_trunc_noted: bool,
     /// `réglages.exp` écrit dans le dossier des résultats (au premier « simuler »)
     settings_written: bool,
+    /// liaisons rompues déjà notées au journal
+    broken_noted: Vec<bool>,
     probes: Vec<Probe>,
     stats: bool,
     /// en-têtes des colonnes des mesures (t, pas, puis les mesures)
@@ -3253,6 +3280,7 @@ impl Runner {
             quiet: false,
             chem_trunc_noted: false,
             settings_written: false,
+            broken_noted: vec![],
             probes: vec![],
             stats: false,
             columns: vec!["t (s)".into(), "pas".into()],
@@ -4732,6 +4760,22 @@ impl Runner {
                 self.sim.diag.chem_truncated
             ));
         }
+        // liaisons rompues pendant le pas (au-delà de leur force de rupture) : notées au journal
+        if self.sim.joints.iter().any(|j| j.broken) {
+            self.broken_noted.resize(self.sim.joints.len(), false);
+            let new: Vec<(usize, String, f64)> = (0..self.sim.joints.len())
+                .filter(|&k| self.sim.joints[k].broken && !self.broken_noted[k])
+                .map(|k| (k, self.sim.joints[k].name.clone(), self.sim.joints[k].strength))
+                .collect();
+            for (k, name, f) in new {
+                self.broken_noted[k] = true;
+                // (une liaison défaite par le protocole l'est déjà au journal : son action)
+                if f.is_finite() {
+                    let who = if name.is_empty() { format!("{}", k + 1) } else { format!("« {name} »") };
+                    self.note(format!("liaison {who} rompue (force au-delà de {} N/m)", fmt_num(f)));
+                }
+            }
+        }
         // pas effondré (aussi sur le GPU) : une vitesse s'emballe vers la limite, les pas acceptés raccourcissent sans fin
         let collapse = super::mp_step::DT_COLLAPSE;
         if self.sim.diverged || (self.sim.last_dt < collapse && remaining > 1e3 * collapse) {
@@ -5272,6 +5316,7 @@ fn describe(a: &Action) -> String {
             let cpu = if s.on == super::mp_settings::Where::Cpu { " (CPU seulement)" } else { "" };
             format!("réglage {} = {}{cpu}", s.name, s.show(*value))
         }
+        Action::BreakJoint(who) => format!("défaire liaison {}", who.label()),
         _ => format!("{a:?}"),
     }
 }

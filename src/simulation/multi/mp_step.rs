@@ -88,6 +88,8 @@ pub(crate) struct Snapshot {
     contact_springs: Vec<super::mp_contacts::ContactSpring>,
     /// mécanismes (angle et vitesse de leur arbre)
     mechanisms: Vec<super::mp_mechanism::Mechanism>,
+    /// liaisons : cible d'un moteur et rupture, que fait avancer le pas
+    joints: Vec<super::mp_links::Joint>,
     /// forces sur les corps de la dernière projection : un mécanisme libre avance avec elles au pas suivant (un pas refait gardait
     /// celles, NaN, du pas raté)
     body_force: Vec<[f64; 3]>,
@@ -310,6 +312,7 @@ impl MultiphaseSim {
             bodies: self.bodies.clone(),
             contact_springs: self.contact_springs.clone(),
             mechanisms: self.mechanisms.clone(),
+            joints: self.joints.clone(),
             body_force: self.body_force.clone(), body_force_visc: self.body_force_visc.clone(),
             body_contact: self.body_contact.clone(), body_applied: self.body_applied.clone(), body_links: self.body_links.clone(),
             dissolved: self.dissolved.clone(),
@@ -323,8 +326,8 @@ impl MultiphaseSim {
             mass, alpha, e, temp, p, u, v, q_u, q_v, sigma, skel, eg, tg, rho_mix, mu_cell, k_cell, boundary_flux, transferred, frozen,
             fusion_front, energy_input, tp_mix, flame_factor, heat_release, chem_heat, radiated, reacted, dt_chem, mfx, mfy, m_tot_old,
             flux_acc, time, last_dt, last_pressure_iters, step_count, dt_phase, pressure_clamped, last_newton_iters, last_friction_iters,
-            friction_heat, viscous_heat, pc_dvol, bodies, contact_springs, mechanisms, body_force, body_force_visc, body_contact,
-            body_applied, body_links, diag, dissolved,
+            friction_heat, viscous_heat, pc_dvol, bodies, contact_springs, mechanisms, joints, body_force, body_force_visc,
+            body_contact, body_applied, body_links, diag, dissolved,
         } = s;
         mass.clone_from(&self.mass); alpha.clone_from(&self.alpha); e.clone_from(&self.e); temp.clone_from(&self.temp); p.clone_from(&self.p);
         u.clone_from(&self.u); v.clone_from(&self.v); q_u.clone_from(&self.q_u); q_v.clone_from(&self.q_v); sigma.clone_from(&self.sigma);
@@ -343,6 +346,7 @@ impl MultiphaseSim {
         bodies.clone_from(&self.bodies);
         contact_springs.clone_from(&self.contact_springs);
         mechanisms.clone_from(&self.mechanisms);
+        joints.clone_from(&self.joints);
         body_force.clone_from(&self.body_force); body_force_visc.clone_from(&self.body_force_visc);
         body_contact.clone_from(&self.body_contact); body_applied.clone_from(&self.body_applied); body_links.clone_from(&self.body_links);
         dissolved.clone_from(&self.dissolved);
@@ -369,6 +373,8 @@ impl MultiphaseSim {
         let (rs, rc) = (self.diag.rollback_state, self.diag.rollback_courant);
         self.diag = s.diag;
         (self.diag.rollback_state, self.diag.rollback_courant) = (rs, rc);
+        // (liaisons : cible des moteurs, ruptures)
+        self.joints.clone_from(&s.joints);
         if self.has_bodies() || !s.bodies.is_empty() {
             // fractions et faces : fonction exacte de la position des corps
             self.bodies.clone_from(&s.bodies);

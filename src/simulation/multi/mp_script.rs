@@ -1678,6 +1678,15 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             }
             push(proto, Action::Solid { zone, material, thermal, temp, surface, smooth }, ln);
         }
+        "defaire" | "rompre" => {
+            // défaire liaison "X" : la liaison ne tient plus rien (une fronde qui lâche, une goupille qu'on retire)
+            if !p.eat_w("liaison") {
+                return p.err(format!("il faut « défaire liaison \"nom\" » (ou son numéro){}", p.here()));
+            }
+            let who = p.who("la liaison : son numéro (1 pour la première posée) ou son nom entre guillemets", Kind::Joint)?;
+            p.end()?;
+            push(proto, Action::BreakJoint(who), ln);
+        }
         "effacer" => {
             let zone = p.zone()?;
             p.end()?;
@@ -1814,6 +1823,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             // liaison articulation | glissière | pivot glissant | soudure | tige | rapport | engrenage | courroie
             //     entre X [(x, y)] et Y [(x, y)]
             //   [en (x, y)] [axe (ax, ay) | angle a] [longueur L] [rapport k] [nom "L"] ; X, Y : "nom", numéro ou décor
+            //   commandes (articulation, pivot glissant : la rotation ; glissière : le déplacement le long de l'axe) :
+            //   [moteur ω | v] [couple τ | force F] [frottement f] [butées a1 a2 | course d1 d2] [rebond e] [rupture F]
             use super::mp_links::JointKind;
             let ty = p.word("le type de liaison (articulation, glissière, pivot glissant, soudure, tige, rapport, engrenage, courroie)")?;
             let mut kind = match ty.as_str() {
@@ -1829,8 +1840,51 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
             let (ends, mut at) = p.link_ends(&what)?;
             let per_side = at.iter().any(|a| a.is_some());
             let (mut on, mut name) = (false, None);
+            let mut drive = super::mp_experiment::JointDrive::default();
+            let mut rebound = None;
+            // (commande d'une rotation ou d'un déplacement : connu au premier mot-clé de genre, vérifié à la fin)
+            let rotation = |k: &JointKind| matches!(k, JointKind::Pivot | JointKind::Rail { .. });
             while !p.done() {
-                match p.word("une option (en, axe, angle, longueur, rapport, nom)")?.as_str() {
+                let opts = "une option (en, axe, angle, longueur, rapport, moteur, couple, force, frottement, butées, course, rebond, rupture, nom)";
+                match p.word(opts)?.as_str() {
+                    "moteur" => {
+                        drive.motor = Some(if rotation(&kind) {
+                            p.rotation_speed("la vitesse du moteur (°/s sans unité, tr/min, rad/s)")?
+                        } else {
+                            p.quantity(Dim::Speed, "la vitesse du moteur le long de l'axe (m/s)")?
+                        });
+                    }
+                    "couple" => drive.drive = p.number("le couple (N, par mètre de profondeur ; positif : sens trigonométrique)")?,
+                    "force" => drive.drive = p.number("la force le long de l'axe (N/m ; positive : dans le sens de l'axe)")?,
+                    "frottement" => drive.friction = p.non_negative("le frottement (couple en N, ou force en N/m)")?,
+                    w @ ("butees" | "butee" | "course") => {
+                        let travel = w == "course";
+                        let (lo, hi) = if travel {
+                            let lo = p.quantity(Dim::Length, "la course vers l'arrière")?;
+                            (lo, p.quantity(Dim::Length, "la course vers l'avant")?)
+                        } else {
+                            let lo = p.degrees("l'angle de la première butée (°)")?.to_radians();
+                            (lo, p.degrees("l'angle de la seconde butée (°)")?.to_radians())
+                        };
+                        if !(lo < hi) || !(lo <= 0.0 && hi >= 0.0) {
+                            return p.err(format!("{w} : il faut « {w} a b » avec a ≤ 0 ≤ b (depuis la pose)"));
+                        }
+                        drive.limits = Some(super::mp_links::Limits { lo, hi, restitution: 0.3, travel });
+                    }
+                    "rebond" => {
+                        let e = p.number("le rebond sur une butée (coefficient de restitution, 0 à 1)")?;
+                        if !(0.0..=1.0).contains(&e) {
+                            return p.err("le rebond est entre 0 (aucun) et 1 (élastique)");
+                        }
+                        rebound = Some(e);
+                    }
+                    "rupture" => {
+                        let f = p.number("la force de rupture (N/m)")?;
+                        if !(f > 0.0) {
+                            return p.err("la force de rupture est positive");
+                        }
+                        drive.strength = f;
+                    }
                     "en" => {
                         let q = p.point()?;
                         at = [Some(q), Some(q)];
@@ -1900,10 +1954,35 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                 JointKind::Gear { ratio } if ratio.is_nan() => return p.err(format!("{what} : il faut « rapport k » (ω du second corps = k × ω du premier)")),
                 _ => {}
             }
+            // commandes : sur une liaison qui a ce mouvement
+            let commanded = drive.motor.is_some() || drive.drive != 0.0 || drive.friction > 0.0;
+            if commanded && !matches!(kind, JointKind::Pivot | JointKind::Rail { .. } | JointKind::Slider { .. }) {
+                let k = kind.name();
+                return p.err(format!("moteur, couple, force et frottement : pour une articulation, un pivot glissant ou une glissière, pas une {k}"));
+            }
+            if let Some(l) = &mut drive.limits {
+                let ok = if l.travel {
+                    matches!(kind, JointKind::Rail { .. } | JointKind::Slider { .. })
+                } else {
+                    matches!(kind, JointKind::Pivot | JointKind::Rail { .. })
+                };
+                if !ok {
+                    return p.err(if l.travel {
+                        "« course » : pour une glissière ou un pivot glissant"
+                    } else {
+                        "« butées » (angles) : pour une articulation ou un pivot glissant"
+                    });
+                }
+                if let Some(e) = rebound {
+                    l.restitution = e;
+                }
+            } else if rebound.is_some() {
+                return p.err("« rebond » : sur des butées (« butées a b » ou « course a b »)");
+            }
             if let Some(n) = &name {
                 p.decls.push((Kind::Joint, n.clone()));
             }
-            push(proto, Action::Joint(JointSpec { kind, ends, at, name }), ln);
+            push(proto, Action::Joint(JointSpec { kind, ends, at, name, drive }), ln);
         }
         "ressort" | "corde" | "amortisseur" => {
             // ressort [de torsion] | corde | amortisseur entre X [(x, y)] et Y [(x, y)] [raideur k] [longueur L0 | angle a0]
