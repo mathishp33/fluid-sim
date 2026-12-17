@@ -645,7 +645,7 @@ pub(crate) mod tests {
         }
         s.finalize_init(|_, _| 293.15);
         if vin > 0.0 {
-            s.inlet[2] = Some(MpInlet { vx: 0.0, vy: vin, phase: air, temp: 293.15, offset: 0 });
+            s.inlet[2] = Some(MpInlet { vx: 0.0, vy: vin, phase: air, temp: 293.15, offset: 0, p: f64::NAN, free: false });
             s.bc[2] = Bc::Wall;
         }
         s.bc[3] = Bc::Open { p: 101325.0 };
@@ -761,7 +761,7 @@ pub(crate) mod fluidization_tests {
             s.set_effect(q, Some(MpEffect::Grille { hole: 0.002, open: 0.4 }));
         }
         s.finalize_init(|_, _| 293.15);
-        s.inlet[2] = Some(MpInlet { vx: 0.0, vy: vin, phase: air, temp: 293.15, offset: 0 });
+        s.inlet[2] = Some(MpInlet { vx: 0.0, vy: vin, phase: air, temp: 293.15, offset: 0, p: f64::NAN, free: false });
         s.bc[2] = Bc::Wall;
         s.bc[3] = Bc::Open { p: 101325.0 };
         s.refresh();

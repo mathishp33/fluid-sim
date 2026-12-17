@@ -112,6 +112,13 @@ impl MultiphaseSim {
             dt = dt.min((self.heat_tau * 20.0 / gap).max(1e-6));
         }
         dt = dt.min(self.cfl * dx / umax.max(1e-9));
+        // borne acoustique, en option (FORLATER.md S2) : (u_max + c_max) dt/dx ≤ cfl_acoustic, le son du schéma (implicite) résolu
+        if self.cfl_acoustic > 0.0 {
+            let c = self.max_sound_speed();
+            if c > 0.0 {
+                dt = dt.min(self.cfl_acoustic * dx / (umax + c));
+            }
+        }
         // corps libres : leur surface ne parcourt pas plus de `cfl_bodies` maille par pas (0.15) — au-delà, l'écart entre le volume
         // que la projection anticipe (linéarisé) et celui que le corps balaie vraiment faisait osciller une cuve fermée de liquide
         // (±26 kPa à 0.33 maille par pas)
@@ -201,6 +208,43 @@ impl MultiphaseSim {
         dt
     }
 
+    /// κ_eff d'une maille pour la vitesse du son : celui de la dernière projection (`sound_kappa`), sinon (avant la première, après
+    /// une lecture d'état) celui de la fermeture à l'état présent, chaque groupe à sa température et adiabatique pour son compte
+    /// (χ = 0 : la plus grande vitesse du son d'un mélange). Envoyé au GPU avec l'état (`upload`).
+    pub(crate) fn sound_kappa_at(&self, c: usize) -> f64 {
+        if self.sound_kappa.len() == self.nx * self.ny {
+            return self.sound_kappa[c];
+        }
+        if self.is_solid(c) || self.pinned(c) || self.body_trace(c) {
+            return 0.0;
+        }
+        let ng = self.groups.len().min(super::phases::MAX_PHASES);
+        const MP: usize = super::phases::MAX_PHASES;
+        let (mut t, mut ga, mut wp) = ([0.0f64; MP], [0.0f64; MP], [0.0f64; MP]);
+        for g in 0..ng {
+            t[g] = self.tg[g][c];
+        }
+        self.cell_closure_g(c, self.p[c], &t[..ng], 0.0, &mut ga[..ng], &mut wp[..ng]).1
+    }
+
+    /// Plus grande vitesse du son du schéma, c = √(place / (ρ κ_eff)), κ_eff de `sound_kappa_at` ; mailles fluides seulement (ni
+    /// épinglées ni couvertes par un corps). Miroir de `k_red_dt` (GPU).
+    pub(crate) fn max_sound_speed(&self) -> f64 {
+        let n = self.nx * self.ny;
+        let mut c2 = 0.0f64;
+        for c in 0..n {
+            if self.is_solid(c) || self.pinned(c) || self.body_trace(c) {
+                continue;
+            }
+            let k = self.sound_kappa_at(c);
+            if !(k > 1e-29) || !(self.rho_mix[c] > 0.0) {
+                continue;
+            }
+            c2 = c2.max(self.fluid_room(c) / (self.rho_mix[c] * k));
+        }
+        c2.sqrt()
+    }
+
     /// État physiquement exploitable ? (aucun NaN/∞, T dans [50 ; 5000] K, masses ≥ 0, p ≥ 0 dans le fluide, vitesses < speed_limit,
     /// corps et mécanismes finis)
     pub fn state_is_sane(&self) -> bool {
@@ -221,14 +265,14 @@ impl MultiphaseSim {
             if self.solid[c] >= 0 {
                 continue;
             }
-            if self.temp[c] < 50.0 || self.temp[c] > 5000.0 || self.p[c] < 0.0 {
+            if self.temp[c] < self.t_min || self.temp[c] > self.t_max || self.p[c] < 0.0 {
                 return false;
             }
             // température de chaque groupe présent
             for g in 0..self.groups.len() {
                 if self.group_mass(g, c) > 0.0 {
                     let t = self.tg[g][c];
-                    if !t.is_finite() || t < 50.0 || t > 5000.0 || !self.eg[g][c].is_finite() {
+                    if !t.is_finite() || t < self.t_min || t > self.t_max || !self.eg[g][c].is_finite() {
                         return false;
                     }
                 }
@@ -369,7 +413,9 @@ impl MultiphaseSim {
     fn step_guarded_from(&mut self, snap: &Snapshot) -> f64 {
         let dt_max0 = self.dt_max;
         let dt = self.step_pc();
-        let sane = self.state_is_sane();
+        // (borne acoustique : un écrêtage du travail de pression hors d'une maille presque vide rend le pas invalide, FORLATER.md
+        // S3)
+        let sane = self.state_is_sane() && self.diag.pw_unresolved == snap.diag.pw_unresolved;
         if sane && self.courant_ok(dt) {
             if dt < DT_COLLAPSE && dt < 0.5 * dt_max0 {
                 self.diverged = true;
@@ -391,7 +437,7 @@ impl MultiphaseSim {
                 self.diag.rollback_courant += 1;
             }
             let dt = self.step_pc();
-            let sane = self.state_is_sane();
+            let sane = self.state_is_sane() && self.diag.pw_unresolved == snap.diag.pw_unresolved;
             bad_state = !sane;
             if sane && self.courant_ok(dt) {
                 self.dt_max = dt_max0;

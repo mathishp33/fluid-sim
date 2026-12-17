@@ -240,6 +240,18 @@ fn k_red_dt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocati
         }
     }
     wg_reduce(v, 8u, 1u, l.x, w.x, 0u);
+    // borne acoustique en option (miroir de max_sound_speed) : c² = place / (ρ κ_eff), κ_eff de la dernière projection (0 avant la
+    // première : maille sautée) ; neuvième grandeur, rangée après les huit premières
+    if (P.cfl_ac > 0.0) {
+        var a: array<f32, 8>;
+        a[0] = -3.0e38;
+        if (i < ncell() && !is_solid(i) && !pinned(i) && !body_trace(i)) {
+            let k = S[O_kappa + i];
+            let r = S[O_rho_mix + i];
+            if (k > 1e-29 && r > 0.0) { a[0] = fluid_room(i) / (r * k); }
+        }
+        wg_reduce(a, 1u, 1u, l.x, w.x, 8u);
+    }
 }
 @compute @workgroup_size(256)
 fn k_dt_final(@builtin(local_invocation_id) l: vec3<u32>) {
@@ -252,6 +264,8 @@ fn k_dt_final(@builtin(local_invocation_id) l: vec3<u32>) {
     let gap = final_reduce(5u, nw, 1u, l.x);
     let flame = final_reduce(6u, nw, 1u, l.x);
     let wset = final_reduce(7u, nw, 1u, l.x);
+    var c2 = 0.0;
+    if (P.cfl_ac > 0.0) { c2 = final_reduce(8u, nw, 1u, l.x); }
     if (l.x == 0u) {
         var dt = min(min(P.dt_max, D[D_DTCHEM]), min(D[D_DTPHASE], P.dt_cap));
         // borne des poudres (k_burn_dt, recalculée à chaque pas quand une poudre peut brûler ; 0 = aucune : une série de pas remet à
@@ -260,6 +274,8 @@ fn k_dt_final(@builtin(local_invocation_id) l: vec3<u32>) {
         if (gap > 0.0) { dt = min(dt, max(P.heat_tau * 20.0 / gap, 1e-6)); }
         // (corps en mouvement : la vitesse de leur surface entre dans le CFL, miroir de choose_dt ; 0 sans corps qui bouge)
         dt = min(dt, P.cfl * P.dx / max(max(umax, P.body_speed), 1e-9));
+        // borne acoustique en option (miroir de choose_dt)
+        if (P.cfl_ac > 0.0 && c2 > 0.0) { dt = min(dt, P.cfl_ac * P.dx / (max(umax, P.body_speed) + sqrt(c2))); }
         // grains : la dérive explicite ne traverse pas plus de cfl_grains maille par pas (0.5) ; percolation : |q| dt ≤ 0.4 du fluide amont
         if ((has(F_GRAN) || has(F_PERC)) && wset > 0.0) { dt = min(dt, P.cfl_grains * P.dx / wset); }
         // flamme présente (miroir de choose_dt)
@@ -282,7 +298,7 @@ fn k_dt_final(@builtin(local_invocation_id) l: vec3<u32>) {
         D[D_PCG_DONE] = 0.0; D[D_PCG_IT] = 0.0; D[D_PCG_ITN] = 0.0; D[D_MAXPCG_N] = 0.0;
         D[D_DTCHEM_NEW] = 3.0e38; D[D_DTPHASE_NEW] = 3.0e38;
         D[D_REDO] = 0.0; D[D_NSUB_S_MAX] = 0.0; D[D_PCG_UNCONV] = 0.0; D[D_NSUB_C] = 0.0; D[D_NSUB_S] = 0.0;
-        D[D_FR_UNCONV] = 0.0; D[D_FR_IT] = 0.0;
+        D[D_FR_UNCONV] = 0.0; D[D_FR_IT] = 0.0; D[D_PW_BAD] = 0.0;
     }
 }
 
@@ -1112,7 +1128,7 @@ fn k_sweep_flux(@builtin(global_invocation_id) g: vec3<u32>) {
         // entrée par le bord : ambiant (pur ou mélange) ou fluide de l'entrée du côté
         var side = 0u;
         if (dir == 0u) { if (info.fi != 0u) { side = 1u; } } else { if (info.fj == 0u) { side = 2u; } else { side = 3u; } }
-        let ib = T_INL + side * 6u;
+        let ib = T_INL + side * 8u;
         var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
         var gt = P.t_amb;
         if (T[ib] > 0.5 && bc == 0u) {
@@ -1318,6 +1334,11 @@ fn k_sweep_seq(@builtin(global_invocation_id) g: vec3<u32>) {
             var mf = 0.0; var t_d = 0.0;
             if (ghost) {
                 var pr = 0.0; if (r >= 0) { pr = S[O_prel + u32(r)]; }
+                // (entrée supersonique : la pression imposée du fluide entrant, miroir de inlet_pressure)
+                var side = 0u;
+                if (dir == 0u) { if (q != 0u) { side = 1u; } } else { if (q == 0u) { side = 2u; } else { side = 3u; } }
+                let pin = inlet_p_abs(side);
+                if (pin > 0.0) { pr = pin - p0(); }
                 t_d = S[O_ftf + f];
                 mf = fk * rho_k(k, pr, t_d);
                 if (r >= 0) { S[O_bflux + k * n + u32(r)] += mf * a2; }
@@ -1431,6 +1452,13 @@ fn carry_vx(f: f32, lo: i32, j: i32) -> f32 {
     return muscl_carry(-f, mv_cv(lo + 1, j), vy_(lo + 2, j), vy_(lo + 1, j), vy_(lo, j));
 }
 // vitesse tangentielle du fluide qui entre par le côté `side` à travers le bord voisin des mailles a et b (indices le long du côté) :
+// pression absolue du fluide d'une entrée supersonique du côté (0 : aucune ; miroir de inlet_pressure)
+fn inlet_p_abs(side: u32) -> f32 {
+    let ib = T_INL + side * 8u;
+    var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
+    if (T[ib] > 0.5 && bc == 0u && T[ib + 6u] < 0.5) { return T[ib + 7u]; }
+    return 0.0;
+}
 // celle de l'entrée de bord (rampe `offset_factor`), 0 pour l'ambiant d'un bord ouvert (miroir de advect_momentum, AUDIT.md A2)
 fn offset_f(x: u32, size: u32, off: f32) -> f32 {
     if (off < 0.5) { return 1.0; }
@@ -1438,7 +1466,7 @@ fn offset_f(x: u32, size: u32, off: f32) -> f32 {
     return clamp(f32(min(x, size - 1u - x)) / off, 0.0, 1.0);
 }
 fn inlet_tang(side: u32, a: u32, b: u32, size: u32) -> f32 {
-    let ib = T_INL + side * 6u;
+    let ib = T_INL + side * 8u;
     var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
     if (T[ib] > 0.5 && bc == 0u) { return 0.5 * T[ib + 4u] * (offset_f(a, size, T[ib + 5u]) + offset_f(b, size, T[ib + 5u])); }
     return 0.0;
@@ -2089,12 +2117,21 @@ fn k_pressure_work(@builtin(global_invocation_id) g: vec3<u32>) {
         }
         S[O_pc_dv + gs * n + c] = 0.0;
     }
+    var clipped = abs(dt * raw) > 0.5;
+    var cap_cell = 0.0;
     for (var gq = 0u; gq < P.ng; gq++) {
         let t = max(ts[gq], 1.0);
         let cap = group_cap_at(gq, c, t);
         let de_min = min(max(-0.5 * cap * t, cap * (T_PW_MIN - t)), 0.0);
-        S[O_epsg + gq * n + c] += select(0.0, clamp(de_g[gq], de_min, cap * t), group_mass(gq, c) > 0.0);
+        let present = group_mass(gq, c) > 0.0;
+        let de = clamp(de_g[gq], de_min, cap * t);
+        clipped = clipped || (present && de != de_g[gq]);
+        cap_cell += select(0.0, cap, present);
+        S[O_epsg + gq * n + c] += select(0.0, de, present);
     }
+    // borne acoustique : un écrêtage hors d'une maille presque vide refait le pas (miroir de pressure_work ; écriture d'une même
+    // valeur par plusieurs fils)
+    if (clipped && cap_cell >= P.cap_trace) { D[D_PW_BAD] = 1.0; }
     cell_sync(c);
 }
 // cavités sans liquide volatil : cellule bloquée au plancher dont le contenu n'occupe plus tout le volume → gaz ambiant à cette
@@ -2208,9 +2245,9 @@ fn k_sanity(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocati
         let t = S[O_temp + i]; let e = S[O_eps + i]; let p = S[O_prel + i] + p0();
         if (!(t == t) || !(e == e) || !(p == p) || abs(t) > 1e30 || abs(e) > 1e37 || abs(p) > 1e37) { v[0] = 1.0; }
         if (!is_solid(i)) {
-            if (t < 50.0 || t > 5000.0 || p < 0.0) { v[0] = 1.0; }
+            if (t < P.t_min || t > P.t_max || p < 0.0) { v[0] = 1.0; }
             for (var gq = 0u; gq < P.ng; gq++) {
-                if (group_mass(gq, i) > 0.0) { let tq = tgrp(gq, i); if (!(tq == tq) || tq < 50.0 || tq > 5000.0) { v[0] = 1.0; } }
+                if (group_mass(gq, i) > 0.0) { let tq = tgrp(gq, i); if (!(tq == tq) || tq < P.t_min || tq > P.t_max) { v[0] = 1.0; } }
             }
             for (var k = 0u; k < P.np; k++) { let m = mass(k, i); if (!(m == m) || m < -1e-6 || abs(m) > 1e30) { v[0] = 1.0; } }
             v[2] = -p; v[3] = p;
@@ -2232,6 +2269,8 @@ fn k_sanity_final(@builtin(local_invocation_id) l: vec3<u32>) {
         // vitesses produites par le pas trop grandes pour son dt (choc thermique, effondrement de poche) : pas refait à dt/4
         var b = bad;
         if (um * dtv() > P.cfl_reject * P.dx) { b = 1.0; }
+        // borne acoustique : compression ou détente qu'un pas ne résout pas (k_pressure_work)
+        if (D[D_PW_BAD] > 0.5) { b = 1.0; }
         D[D_BAD] = b; D[D_UMAX] = um; D[D_PMIN] = pmin; D[D_PMAX] = pmax; D[D_TMIN] = tmin; D[D_TMAX] = tmax;
         D[D_DTCHEM] = D[D_DTCHEM_NEW];
         D[D_DTPHASE] = D[D_DTPHASE_NEW];

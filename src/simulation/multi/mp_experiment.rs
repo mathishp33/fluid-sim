@@ -492,10 +492,14 @@ pub enum BoundarySpec {
     NoSlip { v: f64 },
     /// ouvert à la pression p (Pa) au point le plus haut du bord
     Open(f64),
-    /// paroi à vitesse imposée qui fait entrer un fluide
-    Inlet { v: [f64; 2], temp: Option<f64>, fluid: Option<String> },
+    /// paroi à vitesse imposée qui fait entrer un fluide ; `p` : sa pression (absolue), l'état entrant tout imposé (entrée
+    /// supersonique, FORLATER.md S4) ; sans elle, celle de la maille du bord
+    Inlet { v: [f64; 2], temp: Option<f64>, fluid: Option<String>, p: Option<f64> },
     /// paroi à vitesse imposée, dirigée vers l'extérieur : le fluide des mailles du bord sort (pompe, vidange)
     Outlet { v: [f64; 2] },
+    /// sortie LIBRE (supersonique, FORLATER.md S4) : rien d'imposé, chaque face du bord prend la vitesse sortante de sa voisine
+    /// intérieure (`MpInlet::free`)
+    FreeOutlet,
 }
 
 /// Grandeur d'un champ de valeurs (conditions initiales).
@@ -2055,18 +2059,25 @@ pub fn apply_action(sim: &mut MultiphaseSim, a: &Action, base: &Path) -> Result<
                     sim.bc[k] = Bc::Open { p: *p };
                     sim.inlet[k] = None;
                 }
-                BoundarySpec::Inlet { v, temp, fluid } => {
+                BoundarySpec::Inlet { v, temp, fluid, p } => {
                     let phase = match fluid {
                         Some(f) => find_phase(sim, f)?,
                         None => sim.liquid_phases().first().copied().unwrap_or(sim.ambient_phase),
                     };
                     sim.bc[k] = Bc::Wall;
-                    sim.inlet[k] = Some(MpInlet { vx: v[0], vy: v[1], phase, temp: temp.unwrap_or(t_amb), offset: 0 });
+                    let (temp, p) = (temp.unwrap_or(t_amb), p.unwrap_or(f64::NAN));
+                    sim.inlet[k] = Some(MpInlet { vx: v[0], vy: v[1], phase, temp, offset: 0, p, free: false });
+                }
+                BoundarySpec::FreeOutlet => {
+                    sim.bc[k] = Bc::Wall;
+                    let phase = sim.ambient_phase;
+                    sim.inlet[k] = Some(MpInlet { vx: 0.0, vy: 0.0, phase, temp: t_amb, offset: 0, p: f64::NAN, free: true });
                 }
                 BoundarySpec::Outlet { v } => {
                     // une entrée de bord à vitesse sortante : rien n'entre, le fluide des mailles du bord sort à cette vitesse
                     sim.bc[k] = Bc::Wall;
-                    sim.inlet[k] = Some(MpInlet { vx: v[0], vy: v[1], phase: sim.ambient_phase, temp: t_amb, offset: 0 });
+                    let phase = sim.ambient_phase;
+                    sim.inlet[k] = Some(MpInlet { vx: v[0], vy: v[1], phase, temp: t_amb, offset: 0, p: f64::NAN, free: false });
                 }
             }
             Ok(0)
@@ -5231,7 +5242,11 @@ fn describe(a: &Action) -> String {
                 BoundarySpec::NoSlip { v } if *v == 0.0 => format!("bord {s} : mur adhérent"),
                 BoundarySpec::NoSlip { v } => format!("bord {s} : mur mobile à {} m/s", fmt_num(*v)),
                 BoundarySpec::Open(p) => format!("bord {s} : ouvert à {} Pa", fmt_num(*p)),
-                BoundarySpec::Inlet { v, .. } => format!("bord {s} : entrée à {} m/s", fmt_point(*v)),
+                BoundarySpec::Inlet { v, p: None, .. } => format!("bord {s} : entrée à {} m/s", fmt_point(*v)),
+                BoundarySpec::Inlet { v, p: Some(p), .. } => {
+                    format!("bord {s} : entrée à {} m/s sous {} Pa", fmt_point(*v), fmt_num(*p))
+                }
+                BoundarySpec::FreeOutlet => format!("bord {s} : sortie libre"),
                 BoundarySpec::Outlet { v } => format!("bord {s} : sortie à {} m/s", fmt_point(*v)),
             }
         }

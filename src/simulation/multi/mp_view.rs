@@ -255,7 +255,7 @@ pub fn build_scenario_with(lib: &MaterialLibrary, sc: MpScenario, nx: usize, ny:
                 let c = s.idx(i, 2);
                 s.set_effect(c, Some(MpEffect::Grille { hole: 0.002, open: 0.4 }));
             }
-            s.inlet[2] = Some(MpInlet { vx: 0.0, vy: 1.4, phase: air, temp: 293.15, offset: 0 });
+            s.inlet[2] = Some(MpInlet { vx: 0.0, vy: 1.4, phase: air, temp: 293.15, offset: 0, p: f64::NAN, free: false });
             s.bc[2] = Bc::Wall;
             s.bc[3] = Bc::Open { p: P_ATM };
         }

@@ -154,6 +154,13 @@ pub struct MpInlet {
     pub phase: usize,
     pub temp: f64,
     pub offset: usize,
+    /// pression absolue du fluide qui entre (Pa) : sa masse volumique est ρ(p, T), l'état entrant tout imposé — entrée
+    /// supersonique (FORLATER.md S4) ; NaN : la pression de la maille du bord (entrée subsonique)
+    pub p: f64,
+    /// sortie LIBRE (supersonique, FORLATER.md S4) : rien d'imposé — chaque face du bord prend, au début du pas, la vitesse
+    /// sortante de la face intérieure voisine (0 si elle rentre) ; la pression n'y est pas fixée (gradient nul), masse et énergie
+    /// sortent par le transport. `vx`, `vy`, `phase`, `temp` sans objet
+    pub free: bool,
 }
 
 /// Cellule épinglée : 1 = puits (ou source de téléporteur), 2 = émetteur (ou destination de téléporteur)
@@ -450,7 +457,8 @@ impl MultiphaseSim {
                 }
             }
         }
-        // 2. entrées de bord (uniquement sur un bord fermé)
+        // 2. entrées de bord (uniquement sur un bord fermé) ; sortie libre : vitesse sortante de la face intérieure voisine
+        // (miroir GPU : k_free_outlet)
         for side in 0..4 {
             let Some(inl) = self.inlet[side] else { continue };
             if self.bc[side] != Bc::Wall {
@@ -463,7 +471,15 @@ impl MultiphaseSim {
                         let cell = if side == 0 { self.idx(0, j) } else { self.idx(nx - 1, j) };
                         if !self.is_solid(cell) {
                             let f = self.uidx(i, j);
-                            fx.pf_u[f] = inl.vx * offset_factor(j, ny, inl.offset);
+                            fx.pf_u[f] = if !inl.free {
+                                inl.vx * offset_factor(j, ny, inl.offset)
+                            } else if nx < 2 {
+                                0.0
+                            } else if side == 0 {
+                                self.u[self.uidx(1, j)].min(0.0)
+                            } else {
+                                self.u[self.uidx(nx - 1, j)].max(0.0)
+                            };
                         }
                     }
                 }
@@ -473,7 +489,15 @@ impl MultiphaseSim {
                         let cell = if side == 2 { self.idx(i, 0) } else { self.idx(i, ny - 1) };
                         if !self.is_solid(cell) {
                             let f = self.vidx(i, j);
-                            fx.pf_v[f] = inl.vy * offset_factor(i, nx, inl.offset);
+                            fx.pf_v[f] = if !inl.free {
+                                inl.vy * offset_factor(i, nx, inl.offset)
+                            } else if ny < 2 {
+                                0.0
+                            } else if side == 2 {
+                                self.v[self.vidx(i, 1)].min(0.0)
+                            } else {
+                                self.v[self.vidx(i, ny - 1)].max(0.0)
+                            };
                         }
                     }
                 }
@@ -831,15 +855,31 @@ impl MultiphaseSim {
         }
     }
 
-    /// (fractions volumiques, T) du fluide qui ENTRE par la face de bord (dir, fi, fj) : celui de l'entrée du côté concerné, sinon l'ambiant.
-    pub(crate) fn ghost_source(&self, dir: usize, fi: usize, fj: usize) -> (Vec<f64>, f64) {
-        let side = if dir == 0 {
+    /// Côté du domaine d'une face de bord (dir, fi, fj) : 0 gauche, 1 droite, 2 bas, 3 haut.
+    fn boundary_side(dir: usize, fi: usize, fj: usize) -> usize {
+        if dir == 0 {
             if fi == 0 { 0 } else { 1 }
         } else if fj == 0 {
             2
         } else {
             3
-        };
+        }
+    }
+
+    /// Pression imposée du fluide qui ENTRE par la face de bord (dir, fi, fj) : celle de l'entrée supersonique du côté, s'il en a
+    /// une.
+    pub(crate) fn inlet_pressure(&self, dir: usize, fi: usize, fj: usize) -> Option<f64> {
+        let side = Self::boundary_side(dir, fi, fj);
+        match self.inlet[side] {
+            Some(inl) if self.bc[side] == Bc::Wall && inl.p.is_finite() && !inl.free => Some(inl.p),
+            _ => None,
+        }
+    }
+
+    /// (fractions volumiques, T) du fluide qui ENTRE par la face de bord (dir, fi, fj) : celui de l'entrée du côté concerné, sinon
+    /// l'ambiant.
+    pub(crate) fn ghost_source(&self, dir: usize, fi: usize, fj: usize) -> (Vec<f64>, f64) {
+        let side = Self::boundary_side(dir, fi, fj);
         match self.inlet[side] {
             Some(inl) if self.bc[side] == Bc::Wall => {
                 let k = inl.phase.min(self.reg.phases.len() - 1);

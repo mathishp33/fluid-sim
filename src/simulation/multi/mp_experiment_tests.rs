@@ -89,7 +89,7 @@ simuler jusqu'à 2.5 s
     assert!(matches!(acts[4], Action::Accelerate { a, duration: Some(d), .. } if *a == [5.0, 0.0] && (*d - 0.2).abs() < 1e-12));
     assert!(matches!(acts[5], Action::Velocity { v, .. } if *v == [0.5, -0.5]));
     assert!(matches!(acts[6], Action::Boundary { side: 3, spec: BoundarySpec::Open(p) } if *p == 101325.0));
-    assert!(matches!(acts[7], Action::Boundary { side: 0, spec: BoundarySpec::Inlet { v, temp: Some(t), fluid: Some(f) } } if *v == [0.3, 0.0] && (*t - 288.15).abs() < 1e-9 && f == "eau"));
+    assert!(matches!(acts[7], Action::Boundary { side: 0, spec: BoundarySpec::Inlet { v, temp: Some(t), fluid: Some(f), p: None } } if *v == [0.3, 0.0] && (*t - 288.15).abs() < 1e-9 && f == "eau"));
     assert!(matches!(acts[8], Action::Field { qty: FieldQty::T, source: FieldSource::Formula(_), .. }));
     assert!(matches!(acts[9], Action::Field { qty: FieldQty::Fraction(_), source: FieldSource::File { top_origin: false, .. }, zone: Zone::Partout, .. }));
     assert!(matches!(acts[11], Action::DtMax(d) if (*d - 0.002).abs() < 1e-15));
@@ -4908,8 +4908,8 @@ fn every_setting_is_documented_in_experiences_md() {
 
 #[test]
 fn settings_are_read_checked_and_applied_at_their_time() {
-    // réglages au départ et datés, noms en plusieurs mots, unités, « infini », valeur calculée ; le journal les note ; réglages.exp,
-    // écrit au premier « simuler », se relit et redonne les réglages de cet instant
+    // réglages au départ et datés, noms en plusieurs mots, unités, « infini », valeur calculée ; le journal les note ;
+    // réglages.exp, écrit au premier « simuler », se relit et redonne les réglages de cet instant
     let text = "départ scénario \"cuve vide\" grille 16 x 12
 réglage cfl = 0.25
 réglage tension de surface = non
@@ -4945,7 +4945,8 @@ simuler 10 ms
     let log = r.log.join("\n");
     assert!(log.contains("réglage cfl = 0.1") && log.contains("réglages autres que par défaut : cfl = 0.25"), "{log}");
     let file = std::fs::read_to_string(out.join("réglages.exp")).unwrap();
-    assert!(file.contains("réglage cfl = 0.25   # défaut : 0.4") && file.contains("réglage multigrille = oui   # CPU seulement"), "{file}");
+    assert!(file.contains("réglage cfl = 0.25   # défaut : 0.4"), "{file}");
+    assert!(file.contains("réglage multigrille = oui   # CPU seulement"), "{file}");
     let again = run(&format!("départ scénario \"cuve vide\" grille 16 x 12\n{file}\nsimuler 1 ms\n"), None);
     for t in super::mp_settings::table() {
         let want = if t.name == "cfl" { 0.25 } else { (t.get)(s) };
@@ -5008,4 +5009,38 @@ fn print_settings_table() {
     let mut d = MultiphaseSim::new(1, 1, sim.dx, sim.reg.clone(), sim.ambient_phase);
     d.radiation = true;
     println!("{}", super::mp_settings::markdown_table(&d));
+}
+
+#[test]
+fn supersonic_boundaries_are_read_and_applied() {
+    // entrée supersonique (vitesse, température et pression imposées) et sortie libre : lecture, journal, état du solveur ; le
+    // canal, parti de 0.9 bar, prend l'état de l'entrée (Mach 2) et le garde : rien ne remonte de la sortie
+    let text = "départ scénario \"cuve vide\" grille 40 x 4 maille 1 cm gravité 0
+réglage cfl acoustique = 0.5
+réglage limite vitesse = 3000 m/s
+bord gauche entrée (686, 0) m/s à 20 °C à 1 bar \"air\"
+bord droite sortie libre
+bord haut mur
+remplir partout avec \"air\" à 20 °C à 0.9 bar
+vitesse partout (686, 0) m/s
+simuler 2 ms
+";
+    let p = proto(text);
+    let acts: Vec<&Action> = p.steps.iter().filter_map(|(s, _)| if let Step::Do(a) = s { Some(a) } else { None }).collect();
+    assert!(acts.iter().any(|a| matches!(a, Action::Boundary { side: 0, spec: BoundarySpec::Inlet { p: Some(p), .. } } if *p == 1e5)));
+    assert!(acts.iter().any(|a| matches!(a, Action::Boundary { side: 1, spec: BoundarySpec::FreeOutlet })));
+    let r = run(text, None);
+    let s = &r.sim;
+    let inl = s.inlet[0].unwrap();
+    assert!(inl.p == 1e5 && !inl.free && s.inlet[1].unwrap().free, "{:?} {:?}", s.inlet[0], s.inlet[1]);
+    let log = r.log.join("\n");
+    assert!(log.contains("bord gauche : entrée à (686, 0) m/s sous 100000 Pa") && log.contains("bord droite : sortie libre"), "{log}");
+    // écoulement uniforme gardé : pression et vitesse au milieu du canal
+    let c = s.idx(20, 2);
+    let u = 0.5 * (s.u[s.uidx(20, 2)] + s.u[s.uidx(21, 2)]);
+    let worst = (0..s.nx).map(|i| (s.p[s.idx(i, 2)] / 1e5 - 1.0).abs()).fold(0.0, f64::max);
+    eprintln!("canal à Mach 2 : p {:.1} Pa, u {u:.2} m/s, écart de pression le plus grand {worst:.1e}", s.p[c]);
+    // (au milieu : l'état d'entrée à 1e-7 ; le départ à 0.9 bar sorti, il en reste 1e-4 au plus)
+    assert!((s.p[c] / 1e5 - 1.0).abs() < 1e-6 && (u / 686.0 - 1.0).abs() < 1e-6, "p {}, u {u}", s.p[c]);
+    assert!(worst < 1e-3, "écart de pression {worst}");
 }

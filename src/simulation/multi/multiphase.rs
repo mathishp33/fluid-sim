@@ -40,6 +40,9 @@ pub struct NumDiag {
     /// +100 % de T, T ≥ T_PW_MIN) ont agi (AUDIT.md D5), et énergie qu'elles ont créée, appliquée − exacte (J/m ; < 0 : retirée)
     pub pw_clipped: u64,
     pub pw_clip_energy: f64,
+    /// borne acoustique active (`cfl_acoustic` > 0) : mailles écrêtées qui ne sont pas presque vides — une compression ou une
+    /// détente qu'un pas ne résout pas (FORLATER.md S3) ; le pas est refait (`step_guarded`)
+    pub pw_unresolved: u64,
     /// chimie : mailles dont l'intégration a atteint le plafond de sous-pas avant la fin du pas — avancement tronqué (AUDIT.md D3)
     pub chem_truncated: u64,
     /// filet de sécurité (`step`) : pas refaits pour un état invalide (NaN, T ou masse aberrante, vitesse au-delà de la limite), et
@@ -153,6 +156,16 @@ pub struct MultiphaseSim {
     pub spring_steps: f64,
     /// grains et percolation : dt ≤ `cfl_grains` dx / (dérive des grains ou vitesse de Darcy) (0.5)
     pub cfl_grains: f64,
+    /// borne acoustique du pas, en option (FORLATER.md S2) : (u_max + c_max) dt/dx ≤ `cfl_acoustic` ; 0 (défaut) : sans borne, le
+    /// son étant implicite. c² = (place du fluide)/(ρ κ_eff), κ_eff de la dernière projection (`sound_kappa`)
+    pub cfl_acoustic: f64,
+    /// κ_eff de chaque maille à la dernière projection (1/Pa ; vide avant la première) : la vitesse du son du schéma
+    #[serde(skip)]
+    pub(crate) sound_kappa: Vec<f64>,
+    /// bornes de la température d'un état valide (K ; `state_is_sane`) : 50 et 5000 par défaut ; un choc de Mach 10 dans l'air à
+    /// 293 K le porte à 6000 K (FORLATER.md S3)
+    pub t_min: f64,
+    pub t_max: f64,
     /// advection de vitesse : false (défaut) = semi-lagrangien bicubique borné (dissipatif, ne crée pas d'énergie) ;
     /// true = MacCormack (moins diffusif mais CRÉE de l'énergie cinétique avec un rapport de densités eau/air de 1000 : déconseillé)
     pub maccormack: bool,
@@ -501,6 +514,10 @@ impl MultiphaseSim {
             cfl_bodies: super::mp_step::FREE_BODY_CFL,
             spring_steps: super::mp_links::SPRING_STEPS,
             cfl_grains: 0.5,
+            cfl_acoustic: 0.0,
+            sound_kappa: vec![],
+            t_min: 50.0,
+            t_max: 5000.0,
             maccormack: false,
             cap_safety: 0.3,
             dt_max: 1e-2,

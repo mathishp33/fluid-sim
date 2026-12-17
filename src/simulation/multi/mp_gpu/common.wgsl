@@ -28,7 +28,8 @@ struct Params {
     ns_l: u32, ns_r: u32, ns_b: u32, ns_t: u32,   // paroi adhérente (non-glissement) de chaque côté (1), sinon glissement libre (0)
     uw_l: f32, uw_r: f32, uw_b: f32, uw_t: f32,   // sa vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut)
     pblo_l: f32, pblo_r: f32, pblo_b: f32, pblo_t: f32,   // reste de la pression des bords ouverts : p − pb_* (pb_rel)
-    body_speed: f32, cfl_grains: f32, bres1: f32, bres2: f32,   // corps en mouvement : vitesse maximale de leur surface (pas de temps) ; Courant des grains ; réserve
+    body_speed: f32, cfl_grains: f32, cfl_ac: f32, bres2: f32,   // vitesse maximale de la surface des corps en mouvement (pas de temps) ; Courant des grains ; Courant acoustique (0 : sans) ; réserve
+    t_min: f32, t_max: f32, cap_trace: f32, bres3: f32,   // bornes de T d'un état valide ; capacité d'une maille presque vide (borne acoustique ; 3e38 : sans) ; réserve
 };
 // drapeaux (Params.flags)
 const F_ST: u32 = 1u;        // tension de surface
@@ -532,7 +533,8 @@ const D_NEWTON_MAX: u32 = 29u; // itérations de Newton sur le pas
 const D_REDO: u32 = 30u;       // budget de sous-pas insuffisant : le pas doit être refait (l'hôte augmente le budget)
 const D_NSUB_S_MAX: u32 = 31u; // sous-pas de diffusion des espèces nécessaires (max sur les groupes)
 const D_SCALE: u32 = 32u;      // 32..38 : échelles du rendu (7)
-const D_PREF: u32 = 39u;       // pression de référence p_ref de prel, absolue (envoi ; recentrée par k_pref_final)
+const D_PREF: u32 = 39u;
+const D_PW_BAD: u32 = 40u;     // borne acoustique : travail de pression écrêté hors d'une maille presque vide (pas refait, miroir de pw_unresolved)       // pression de référence p_ref de prel, absolue (envoi ; recentrée par k_pref_final)
 const D_PCG_UNCONV: u32 = 48u; // un gradient conjugué s'est arrêté sur le budget d'itérations
 const D_WMAX: u32 = 49u;       // senseur de flamme : dégagement de chaleur max
 // série de pas soumise d'un bloc (step_batch) : cumuls et maxima sur la série (remis à zéro par l'hôte au début)

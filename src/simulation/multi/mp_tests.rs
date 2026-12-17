@@ -1019,7 +1019,7 @@ fn inlet_boundary_injects_the_chosen_phase_with_exact_bookkeeping() {
     let (mut s, _air, eau) = open_tank(24, 16, 0.0);
     s.bc[0] = Bc::Wall;
     s.bc[1] = Bc::Open { p: P_ATM };
-    s.inlet[0] = Some(MpInlet { vx: 0.4, vy: 0.0, phase: eau, temp: 310.0, offset: 0 });
+    s.inlet[0] = Some(MpInlet { vx: 0.4, vy: 0.0, phase: eau, temp: 310.0, offset: 0, p: f64::NAN, free: false });
     run_for(&mut s, 0.3);
     let w = s.total_mass(eau);
     assert!((w - s.boundary_flux[eau]).abs() < 1e-9 * w.max(1.0), "bilan");

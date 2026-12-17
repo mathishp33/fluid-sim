@@ -243,6 +243,10 @@ pub(crate) fn clone_sim(s: &MultiphaseSim) -> MultiphaseSim {
     if !c.bodies.is_empty() {
         c.update_body_fractions();
     }
+    // tous les réglages du solveur (mp_settings.rs : nombres de Courant, borne acoustique, lois, tolérances…)
+    for t in super::mp_settings::table() {
+        (t.set)(&mut c, (t.get)(s));
+    }
     c
 }
 
@@ -668,7 +672,7 @@ fn extras_scene() -> MultiphaseSim {
         let src = s.idx(i, j);
         s.set_effect(src, Some(MpEffect::Teleporter { dest: dst, speed: 0.3, radius: 2 }));
     }
-    s.inlet[0] = Some(MpInlet { vx: 0.3, vy: 0.0, phase: s.ambient_phase, temp: t_amb + 20.0, offset: 0 });
+    s.inlet[0] = Some(MpInlet { vx: 0.3, vy: 0.0, phase: s.ambient_phase, temp: t_amb + 20.0, offset: 0, p: f64::NAN, free: false });
     s.bc[0] = Bc::Wall;
     s.bc[3] = Bc::Open { p: 101325.0 };
     let _ = (nx, ny);
@@ -2703,3 +2707,141 @@ fn gpu_moving_bodies_step_cost() {
     }
     eprintln!("CPU : {:.2} ms/pas", t0.elapsed().as_secs_f64() * 1e3 / 100.0);
 }
+
+/// Borne acoustique du pas sur le GPU (réglage `cfl_acoustique`, miroir de choose_dt) : tube de Sod de 200 mailles mené jusqu'à
+/// 0.55 ms ; même nombre de pas que le CPU à 2 près, (u + c) dt/dx au plus 0.5, plateau de pression et choc de la solution exacte
+/// (f32 : plateau à 0.3 %, choc à une maille).
+#[test]
+fn gpu_acoustic_time_step_bound_follows_the_cpu() {
+    use super::mp_acoustic_tests::{tube_exact, tube_state, Prim};
+    let (l, r) = (Prim { rho: 1.2, u: 0.0, p: 1e5 }, Prim { rho: 0.15, u: 0.0, p: 1e4 });
+    let (nx, t_end) = (200, 0.55e-3);
+    let mut cpu = tube_state(l, r, 1.0, 0.5, nx);
+    cpu.cfl_acoustic = 0.5;
+    let Some(mut g) = gpu_or_skip(&cpu) else { return };
+    let mut gs = clone_sim(&cpu);
+    let dt_free = cpu.dt_max;
+    let (mut n_cpu, mut n_gpu, mut c_max) = (0, 0, 0.0f64);
+    while cpu.time < t_end - 1e-15 {
+        cpu.dt_max = dt_free.min(t_end - cpu.time);
+        cpu.step();
+        n_cpu += 1;
+    }
+    while gs.time < t_end - 1e-15 {
+        gs.dt_max = dt_free.min(t_end - gs.time);
+        // (u + c) de l'état du début du pas, celui de la borne
+        let c = (0..gs.nx * gs.ny).map(|q| (1.3993 * gs.p[q] / gs.rho_mix[q]).sqrt()).fold(0.0, f64::max);
+        let sp = gs.max_speed() + c;
+        let dt = g.step(&mut gs);
+        g.download(&mut gs);
+        c_max = c_max.max(sp * dt / gs.dx);
+        n_gpu += 1;
+        assert!(n_gpu < 2 * n_cpu + 10, "le GPU ne finit pas");
+    }
+    let ex = tube_exact(l, r);
+    let (xs, j) = (0.5 + ex.right_shock_speed().unwrap() * gs.time, gs.ny / 2);
+    let at = |i: usize| (gs.center(i, j).0, gs.p[gs.idx(i, j)]);
+    let plateau: Vec<f64> = (0..nx).map(at).filter(|(x, _)| *x > 0.55 && *x < 0.7).map(|q| q.1).collect();
+    let p_pl = plateau.iter().sum::<f64>() / plateau.len() as f64;
+    let half = 0.5 * (ex.p_star + r.p);
+    let x_shock = (1..nx).rev().find(|&i| at(i - 1).1 >= half && at(i).1 < half).map(|i| at(i).0).unwrap();
+    eprintln!(
+        "Sod GPU : {n_gpu} pas (CPU {n_cpu}), (u + c) dt/dx ≤ {c_max:.3}, plateau {p_pl:.1} Pa (exact {:.1}), choc à {x_shock:.4} m \
+         (exact {xs:.4})",
+        ex.p_star
+    );
+    assert!((n_gpu as i64 - n_cpu as i64).abs() <= 2, "pas : GPU {n_gpu}, CPU {n_cpu}");
+    assert!(c_max < 0.52, "Courant acoustique du GPU {c_max}");
+    assert!((p_pl / ex.p_star - 1.0).abs() < 3e-3, "plateau {p_pl} pour {}", ex.p_star);
+    assert!((x_shock - xs).abs() < 1.5 / nx as f64, "choc à {x_shock} pour {xs}");
+}
+
+/// Chocs forts et bords supersoniques sur le GPU (FORLATER.md S3, S4) : choc réfléchi de Mach 10 (entrée supersonique à pression
+/// imposée contre une paroi : 6000 K derrière le choc, bornes de température relevées) et problème « 1-2-3 » (sorties libres aux
+/// deux bouts), 200 mailles, menés jusqu'au bout sur le GPU : plateaux et quasi-vide comme sur le CPU, masse entrée ou sortie
+/// comptée.
+#[test]
+fn gpu_strong_shocks_and_supersonic_boundaries_follow_the_cpu() {
+    use super::mp_acoustic_tests::{tube_exact, Prim};
+    use super::mp_cells::MpInlet;
+    let r_air = 287.05;
+    let mk = |rho: f64, u: f64, p: f64, mirror: bool| {
+        let left = Prim { rho, u: if mirror { -u } else { u }, p };
+        let mut s = super::mp_acoustic_tests::tube_state(left, Prim { rho, u, p }, 1.0, 0.5, 200);
+        (s.cfl_acoustic, s.speed_limit, s.t_max) = (0.5, 5000.0, 1e4);
+        s
+    };
+    let run = |s: &mut MultiphaseSim, g: Option<&mut MultiphaseGpu>, t_end: f64| {
+        let dt_free = s.dt_max;
+        match g {
+            Some(g) => {
+                while s.time < t_end - 1e-15 {
+                    s.dt_max = dt_free.min(t_end - s.time);
+                    assert!(g.step(s) > 0.0, "GPU arrêté à {}", s.time);
+                }
+                g.download(s);
+            }
+            None => {
+                while s.time < t_end - 1e-15 {
+                    s.dt_max = dt_free.min(t_end - s.time);
+                    assert!(s.step() > 0.0, "CPU arrêté à {}", s.time);
+                }
+            }
+        }
+    };
+    // choc réfléchi de Mach 10
+    let (t1, p1, u_in) = (293.15, 1e5, 2830.0);
+    let rho1 = p1 / (r_air * t1);
+    let mk10 = || {
+        let mut s = mk(rho1, -u_in, p1, false);
+        s.bc[1] = super::multiphase::Bc::Wall;
+        s.inlet[1] = Some(MpInlet { vx: -u_in, vy: 0.0, phase: s.ambient_phase, temp: t1, offset: 0, p: p1, free: false });
+        s
+    };
+    let mut cpu = mk10();
+    let Some(mut g) = gpu_or_skip(&cpu) else { return };
+    let mut gs = clone_sim(&cpu);
+    let m0 = cpu.total_mass_all();
+    run(&mut cpu, None, 0.5e-3);
+    run(&mut gs, Some(&mut g), 0.5e-3);
+    let ex = tube_exact(Prim { rho: rho1, u: u_in, p: p1 }, Prim { rho: rho1, u: -u_in, p: p1 });
+    let sh = ex.right_shock_speed().unwrap() * 0.5e-3;
+    let mean = |s: &MultiphaseSim, f: &dyn Fn(usize) -> f64| {
+        let v: Vec<f64> = (0..s.nx).filter(|&i| (0.3 * sh..0.8 * sh).contains(&s.center(i, 2).0)).map(|i| f(s.idx(i, 2))).collect();
+        v.iter().sum::<f64>() / v.len() as f64
+    };
+    let (pc, pg) = (mean(&cpu, &|c| cpu.p[c]), mean(&gs, &|c| gs.p[c]));
+    let (tc, tg) = (mean(&cpu, &|c| cpu.temp[c]), mean(&gs, &|c| gs.temp[c]));
+    let mg = (gs.total_mass_all() - m0 - gs.boundary_flux.iter().sum::<f64>()) / gs.total_mass_all();
+    eprintln!("Mach 10 : plateau CPU {pc:.4e} GPU {pg:.4e} (exact {:.4e}) ; T CPU {tc:.0} GPU {tg:.0} K ; masse GPU {mg:+.1e}", ex.p_star);
+    assert!((pg / ex.p_star - 1.0).abs() < 1.5e-2 && (pg / pc - 1.0).abs() < 1e-2, "plateau GPU {pg}, CPU {pc}");
+    assert!(tg > 5800.0 && tg < 6150.0, "T derrière le choc, GPU : {tg}");
+    assert!(mg.abs() < 1e-5, "masse GPU {mg:e}");
+    // problème 1-2-3, sorties libres
+    let (rho0, p0, u0) = (0.25, 0.4e5, 2.0 * (1e5f64 / 0.25).sqrt());
+    let mk123 = || {
+        let mut s = mk(rho0, u0, p0, true);
+        for side in [0, 1] {
+            s.bc[side] = super::multiphase::Bc::Wall;
+            let phase = s.ambient_phase;
+            s.inlet[side] = Some(MpInlet { vx: 0.0, vy: 0.0, phase, temp: 293.15, offset: 0, p: f64::NAN, free: true });
+        }
+        s
+    };
+    let mut cpu = mk123();
+    let mut g = gpu_or_skip(&cpu).unwrap();
+    let mut gs = clone_sim(&cpu);
+    let m0 = cpu.total_mass_all();
+    let t_end = 0.15 / (1e5f64 / 0.25).sqrt();
+    run(&mut cpu, None, t_end);
+    run(&mut gs, Some(&mut g), t_end);
+    let mid = |s: &MultiphaseSim| s.p[s.idx(s.nx / 2, 2)];
+    let edge = |s: &MultiphaseSim| (s.p[s.idx(0, 2)] / p0 - 1.0).abs().max((s.p[s.idx(s.nx - 1, 2)] / p0 - 1.0).abs());
+    let out = -gs.boundary_flux.iter().sum::<f64>() / m0;
+    eprintln!("1-2-3 : milieu CPU {:.1} GPU {:.1} Pa ; bords CPU {:.1e} GPU {:.1e} ; sorti (GPU) {out:.3}", mid(&cpu), mid(&gs), edge(&cpu), edge(&gs));
+    assert!(mid(&gs) < 0.05 * p0, "le milieu ne se vide pas sur le GPU : {} Pa", mid(&gs));
+    // (à 200 mailles, la détente de droite étalée en aval par le balayage PLIC atteint la dernière maille : 4e-3, CPU compris)
+    assert!(edge(&gs) < 1e-2 && (edge(&gs) - edge(&cpu)).abs() < 1e-3, "bords libres : GPU {}, CPU {}", edge(&gs), edge(&cpu));
+    assert!((mid(&gs) / mid(&cpu) - 1.0).abs() < 0.05, "milieu : GPU {}, CPU {}", mid(&gs), mid(&cpu));
+}
+

@@ -110,9 +110,13 @@ poser d'autres) :
 | `pas_par_période_ressort` (aussi `pas_ressort`) | 20 | 4 à 1000 | au moins ce nombre de pas par période propre d'un ressort (raideur explicite). CPU seulement. |
 | `cfl_grains` | 0.5 | 0.05 à 1 | dt ≤ cfl_grains · dx / (dérive des grains ou vitesse de Darcy). |
 | `cfl_capillaire` (aussi `sécurité_capillaire`) | 0.3 | 0.01 à 1 | facteur de la borne de Brackbill, dt ≤ f · √((ρ₁ + ρ₂) dx³ / (4π σ)). |
+| `cfl_acoustique` | 0 | 0 à 10 | en option : (u_max + c_max) dt/dx ≤ cfl_acoustique, le son résolu en temps (chocs, ondes) ; 0 : sans borne, le son étant implicite. |
 | `cfl_refus` | 2 | 1 à 100 | un pas dont les vitesses dépassent ce nombre de Courant est refait (dt / 4). |
 | `pas_max` | 0.01 s | 1e-9 à 1 s | aussi « pas max <durée> ». |
 | `limite_vitesse` | 1000 m/s | 1 à 100000 m/s | un pas qui produit une vitesse plus grande est jugé aberrant et refait en sous-pas. |
+| **Garde-fous** | | | |
+| `température_min` | 50 K | 1 à 300 K | un pas qui laisse une maille fluide plus froide est refait en sous-pas. |
+| `température_max` | 5000 K | 1000 à 100000 K | un pas qui laisse une maille fluide plus chaude est refait en sous-pas (un choc de Mach 10 dans l'air à 293 K le porte à 6000 K). |
 | **Pression et fermeture** | | | |
 | `tolérance_pression` | 1e-10 | 1e-14 à 0.001 | résidu relatif du gradient conjugué de la pression (au moins 1e-6 sur le GPU, en f32). |
 | `itérations_pression` | 600 | entier, 10 à 100000 | plafond d'itérations du gradient conjugué de la pression. |
@@ -217,7 +221,8 @@ d'expérience.
 | `bord … mur adhérent` | paroi ADHÉRENTE : le fluide qui la touche y colle (non-glissement : la viscosité freine la couche qui la longe) — profils de Poiseuille et de Couette, couches limites. CPU et GPU |
 | `bord … mur mobile (vx, vy)` | paroi adhérente qui glisse le long de son bord à cette vitesse ((vx, 0) en bas et en haut, (0, vy) à gauche et à droite) et entraîne le fluide qui la touche : couvercle d'une cavité entraînée, tapis. Exemple : `experiences/cavite.exp` (cavité entraînée à Re = 100, à 2 % des solutions de référence en 40 × 40 mailles) |
 | `bord … ouvert [p]` | ouvert à la pression p (1 atm par défaut) au point le plus haut du bord ; le fluide du dehors qui y entre a pour pression totale celle du dehors (p − ½ ρ v² à la face) |
-| `bord … entrée (vx, vy) [à T] ["fluide"]` | entrée à vitesse imposée (premier liquide par défaut) |
+| `bord … entrée (vx, vy) [à T] [à p] ["fluide"]` | entrée à vitesse imposée (premier liquide par défaut). Avec sa pression `à p` (absolue, `à 1 bar`), l'état entrant est tout imposé — vitesse, température et masse volumique ρ(p, T) : une ENTRÉE SUPERSONIQUE (FORLATER.md S4) ; sans elle, le fluide entre à la pression de la maille du bord (entrée subsonique) |
+| `bord … sortie libre` (ou `sortie supersonique`) | SORTIE LIBRE : rien n'imposé — chaque face du bord prend, au début du pas, la vitesse sortante de sa voisine intérieure (0 si elle rentre), la pression n'y est pas fixée, masse et énergie sortent par le transport. Pour un écoulement qui sort plus vite que le son (tuyère, jet, gaz qui s'échappe) ; une sortie subsonique se fait par `ouvert` (pression imposée). CPU et GPU |
 | `bord … sortie (vx, vy)` | sortie à vitesse imposée, dirigée vers l'extérieur (pompe, vidange) : le fluide des mailles du bord sort à cette vitesse, quel qu'il soit ; seule la composante normale au bord compte. Sur une cuve fermée, la pression baisse (jusqu'à la cavitation d'un liquide) |
 | `champ …` | champ de valeurs, voir ci-dessous |
 | `gravité (gx, gy)` ou `gravité g` | gravité ; un nombre seul est dirigé vers le bas |

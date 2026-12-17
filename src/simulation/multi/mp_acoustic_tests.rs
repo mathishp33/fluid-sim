@@ -1,8 +1,8 @@
 //! Essais de référence de l'acoustique et des chocs (docs/FORLATER.md, « Acoustique et supersonique ») : ce que le schéma fait
 //! aujourd'hui d'une onde sonore et d'un choc, mesuré contre la théorie. Diagnostics ignorés, qui impriment leurs mesures :
 //!
-//! `cargo test --release -- --ignored --nocapture acoustic_standing_wave_probe sod_shock_tube_probe` ; essai : le tube de Sod
-//! depuis la masse de face unique (S1).
+//! `cargo test --release -- --ignored --nocapture acoustic_standing_wave_probe sod_shock_tube_probe` (`TUBE=lax`, `TUBE=mach3`) ;
+//! essais : le tube de Sod depuis la masse de face unique (S1), les tubes de Lax et de Mach 3 avec la borne acoustique du pas (S2).
 
 use super::multiphase::MultiphaseSim;
 use super::phases::{Phase, Registry};
@@ -240,17 +240,18 @@ fn acoustic_standing_wave_probe() {
     }
 }
 
-/// Tube à choc de Sod (1978) : tube d'air de 1 m, membrane au milieu, 1 bar et 1.2 kg/m³ à gauche, 0.1 bar et 0.15 kg/m³ à
-/// droite, `nx` mailles, au bout de 0.55 ms ; `c_ac` : nombre de Courant acoustique (|u| + c) dt/dx visé (0 : le pas libre du
-/// solveur, borné par l'advection). Profils comparés à la solution exacte (choc, contact, détente), conservation de la masse, de la
-/// quantité de mouvement et de l'énergie.
-struct Sod {
+/// Tube à choc : tube d'air fermé de longueur `len`, membrane en `x0`, gaz parfait à gauche (`l`) et à droite (`r`), vitesses de
+/// départ comprises, `nx` mailles, jusqu'à `t_end` ; `c_ac` : nombre de Courant acoustique (u_max + c_max) dt/dx du réglage
+/// `cfl_acoustique` du solveur (FORLATER.md S2 ; 0 : le pas libre, borné par l'advection). Profils comparés à la solution exacte
+/// (choc, contact, détente) ; masse, quantité de mouvement (face à l'impulsion des parois, intégrée pas à pas) et énergie.
+struct Tube {
     nx: usize,
     dx: f64,
     t: f64,
     steps: usize,
     cour_max: f64,
     ex: Riemann,
+    x0: f64,
     /// (x, état calculé, état exact) au milieu du tube
     prof: Vec<(f64, Prim, Prim)>,
     /// plateaux mesurés au milieu de leur étendue exacte : p, u, ρ* à gauche et à droite du contact
@@ -258,33 +259,57 @@ struct Sod {
     u_pl: f64,
     rho_l: f64,
     rho_r: f64,
-    /// choc : dernière maille (depuis la droite) où p dépasse la moitié du saut ; contact : là où ρ passe le milieu des plateaux
+    /// choc de droite : dernière maille (depuis la droite) où p dépasse la moitié du saut ; contact : là où ρ passe le milieu des
+    /// plateaux
     x_shock: Option<f64>,
     x_contact: Option<f64>,
-    /// quantité de mouvement rapportée à l'impulsion des parois, faces pesées par Σ m et par `rho_mix`, moins 1
+    /// variation de la quantité de mouvement rapportée à l'impulsion des parois, faces pesées par Σ m et par `rho_mix`, moins 1
     mom_err: f64,
     mom_err_rho: f64,
     mass_err: f64,
     energy_err: f64,
     pw_clip: f64,
-    redone: u64,
+    /// pas refaits : état invalide, nombre de Courant de refus
+    redone: (u64, u64),
+    /// x en deçà duquel la détente née à la paroi de gauche (gaz de départ qui s'en éloigne) a pu arriver : hors de la solution
+    /// exacte
+    x_wall: f64,
 }
 
-fn run_sod(nx: usize, c_ac: f64) -> Sod {
-    let (mut s, air) = air_tube(nx, 4, 1.0 / nx as f64);
-    let (l, r) = (Prim { rho: 1.2, u: 0.0, p: 1e5 }, Prim { rho: 0.15, u: 0.0, p: 1e4 });
-    set_pt(&mut s, air, |x| if x < 0.5 { (l.p, l.p / (l.rho * R_AIR)) } else { (r.p, r.p / (r.rho * R_AIR)) });
+/// Tube d'air fermé de longueur `len`, `nx` mailles (4 rangées), membrane en `x0` entre les états `l` et `r` (vitesses comprises).
+pub(crate) fn tube_state(l: Prim, r: Prim, len: f64, x0: f64, nx: usize) -> MultiphaseSim {
+    let dx = len / nx as f64;
+    let (mut s, air) = air_tube(nx, 4, dx);
+    set_pt(&mut s, air, |x| if x < x0 { (l.p, l.p / (l.rho * R_AIR)) } else { (r.p, r.p / (r.rho * R_AIR)) });
+    for j in 0..s.ny {
+        for i in 1..s.nx {
+            let x = i as f64 * dx;
+            let f = s.uidx(i, j);
+            s.u[f] = if (x - x0).abs() < 0.5 * dx { 0.5 * (l.u + r.u) } else if x < x0 { l.u } else { r.u };
+        }
+    }
+    s
+}
+
+/// Solution exacte d'un tube d'air (γ de l'air du simulateur)
+pub(crate) fn tube_exact(l: Prim, r: Prim) -> Riemann {
+    Riemann::new(l, r, G_AIR)
+}
+
+fn run_tube(l: Prim, r: Prim, len: f64, x0: f64, nx: usize, t_end: f64, c_ac: f64) -> Tube {
+    let mut s = tube_state(l, r, len, x0, nx);
+    s.cfl_acoustic = c_ac;
     let ex = Riemann::new(l, r, G_AIR);
-    let (e0, m0) = (total_energy(&s), s.total_mass_all());
-    let t_end = 0.55e-3;
+    let (e0, m0, q0) = (total_energy(&s), s.total_mass_all(), momentum_x(&s));
     let dt_free = s.dt_max;
-    let (mut steps, mut cour_max) = (0usize, 0.0f64);
+    let (mut steps, mut cour_max, mut imp) = (0usize, 0.0f64, 0.0f64);
     while s.time < t_end - 1e-15 {
         let sp = max_signal_speed(&s);
-        let cap = if c_ac > 0.0 { c_ac * s.dx / sp } else { dt_free };
-        s.dt_max = cap.min(t_end - s.time);
+        s.dt_max = dt_free.min(t_end - s.time);
         let dt = s.step();
         cour_max = cour_max.max(sp * dt / s.dx);
+        // impulsion des parois : la pression des mailles qui les touchent, en fin de pas (projection implicite)
+        imp += (0..s.ny).map(|j| s.p[s.idx(0, j)] - s.p[s.idx(s.nx - 1, j)]).sum::<f64>() * s.dx * dt;
         steps += 1;
     }
     let j = s.ny / 2;
@@ -294,10 +319,16 @@ fn run_sod(nx: usize, c_ac: f64) -> Sod {
             let c = s.idx(i, j);
             let x = s.center(i, j).0;
             let u = 0.5 * (s.u[s.uidx(i, j)] + s.u[s.uidx(i + 1, j)]);
-            (x, Prim { rho: s.rho_mix[c], u, p: s.p[c] }, ex.sample((x - 0.5) / t))
+            (x, Prim { rho: s.rho_mix[c], u, p: s.p[c] }, ex.sample((x - x0) / t))
         })
         .collect();
-    let (xs, xt, xc) = (0.5 + ex.right_shock_speed().unwrap() * t, 0.5 + ex.left_fan_tail().unwrap() * t, 0.5 + ex.u_star * t);
+    // étendue du plateau : de la queue de la détente de gauche (ou du choc de gauche) au choc de droite (ou à la tête de la
+    // détente de droite)
+    let (xs, xt, xc) = (
+        x0 + ex.right_shock_speed().unwrap_or(ex.u_star) * t,
+        x0 + ex.left_fan_tail().unwrap_or(ex.u_star) * t,
+        x0 + ex.u_star * t,
+    );
     let mean = |a: f64, b: f64, f: &dyn Fn(&Prim) -> f64| {
         let v: Vec<f64> = prof.iter().filter(|q| q.0 > a && q.0 < b).map(|q| f(&q.1)).collect();
         v.iter().sum::<f64>() / v.len().max(1) as f64
@@ -312,19 +343,19 @@ fn run_sod(nx: usize, c_ac: f64) -> Sod {
         w[0].0 + (w[1].0 - w[0].0) * (w[0].1.p - half_p) / (w[0].1.p - w[1].1.p)
     });
     let half_r = 0.5 * (ex.rho_star_l() + ex.rho_star_r());
-    let x_contact = prof.windows(2).find(|w| w[0].0 > xt && w[0].1.rho >= half_r && w[1].1.rho < half_r).map(|w| {
+    let crosses = |w: &[(f64, Prim, Prim)]| (w[0].1.rho - half_r) * (w[1].1.rho - half_r) <= 0.0 && w[0].1.rho != w[1].1.rho;
+    let x_contact = prof.windows(2).find(|w| w[0].0 > xt && crosses(w)).map(|w| {
         w[0].0 + (w[1].0 - w[0].0) * (w[0].1.rho - half_r) / (w[0].1.rho - w[1].1.rho)
     });
-    // quantité de mouvement : les ondes n'ont pas encore atteint les bouts du tube, les parois ont poussé de (p_L − p_R) t H
     let (pm, pr) = momentum_x(&s);
-    let imp = (l.p - r.p) * t * s.ny as f64 * s.dx;
-    Sod {
+    Tube {
         nx,
         dx: s.dx,
         t,
         steps,
         cour_max,
         ex,
+        x0,
         prof,
         p_pl,
         u_pl,
@@ -332,40 +363,89 @@ fn run_sod(nx: usize, c_ac: f64) -> Sod {
         rho_r,
         x_shock,
         x_contact,
-        mom_err: pm / imp - 1.0,
-        mom_err_rho: pr / imp - 1.0,
+        mom_err: (pm - q0.0) / imp - 1.0,
+        mom_err_rho: (pr - q0.1) / imp - 1.0,
         mass_err: s.total_mass_all() / m0 - 1.0,
         energy_err: (total_energy(&s) - e0) / e0,
         pw_clip: s.diag.pw_clip_energy,
-        redone: s.diag.rollback_state + s.diag.rollback_courant,
+        redone: (s.diag.rollback_state, s.diag.rollback_courant),
+        x_wall: if l.u > 0.0 { (l.u + (G_AIR * l.p / l.rho).sqrt()) * t } else { 0.0 },
     }
 }
 
-/// Le tube à choc de Sod, sonde : profils et bilans imprimés (`SOD_NX`, `SOD_CAC`, `SOD_CSV` : fichier des profils).
+/// Tube à choc de Sod (1978) : tube d'air de 1 m, membrane au milieu, 1 bar et 1.2 kg/m³ à gauche, 0.1 bar et 0.15 kg/m³ à
+/// droite, `nx` mailles, au bout de 0.55 ms.
+fn run_sod(nx: usize, c_ac: f64) -> Tube {
+    let (l, r) = (Prim { rho: 1.2, u: 0.0, p: 1e5 }, Prim { rho: 0.15, u: 0.0, p: 1e4 });
+    run_tube(l, r, 1.0, 0.5, nx, 0.55e-3, c_ac)
+}
+
+/// Tube de Lax (1954) : ρ, u, p = (0.445, 0.698, 3.528) contre (0.5, 0, 0.571), en unités de 1 kg/m³, 1e5 Pa et √(1e5) m/s,
+/// jusqu'à t = 0.14 (longueur 1 m) : un choc et un contact forts (rapport de masses volumiques ~2.7 derrière le choc). Tube de
+/// 1.5 m, membrane à 1 m : la détente qui part de la paroi de gauche (le gaz de gauche s'en éloigne à u_L) n'atteint pas celle
+/// du problème.
+fn run_lax(nx_per_m: usize, c_ac: f64) -> Tube {
+    let (u0, p0) = (1e5f64.sqrt(), 1e5);
+    let l = Prim { rho: 0.445, u: 0.698 * u0, p: 3.528 * p0 };
+    let r = Prim { rho: 0.5, u: 0.0, p: 0.571 * p0 };
+    run_tube(l, r, 1.5, 1.0, 3 * nx_per_m / 2, 0.14 / u0, c_ac)
+}
+
+/// Tube à choc de Mach 3 : air à 1 bar et 293.15 K, poussé par de l'air à 60 bar chauffé à 4 × 293.15 K (vitesse du son double),
+/// jusqu'à 0.39 ms (tube de 1 m, membrane au milieu) : choc de Mach 3 (1030 m/s ; T × 2.7 derrière lui), gaz entre le contact et
+/// le choc à 760 m/s.
+fn run_mach3(nx: usize, c_ac: f64) -> Tube {
+    let (t1, p1, p4) = (293.15, 1e5, 60e5);
+    let l = Prim { rho: p4 / (R_AIR * 4.0 * t1), u: 0.0, p: p4 };
+    let r = Prim { rho: p1 / (R_AIR * t1), u: 0.0, p: p1 };
+    run_tube(l, r, 1.0, 0.5, nx, 0.39e-3, c_ac)
+}
+
+fn report(name: &str, o: &Tube) {
+    let ex = &o.ex;
+    let xs = o.x0 + ex.right_shock_speed().unwrap_or(f64::NAN) * o.t;
+    let xc = o.x0 + ex.u_star * o.t;
+    let l1 = |f: &dyn Fn(&Prim) -> f64, scale: f64| {
+        o.prof.iter().filter(|q| q.0 > o.x_wall).map(|q| (f(&q.1) - f(&q.2)).abs()).sum::<f64>() * o.dx / scale
+    };
+    eprintln!("{name} : {} mailles, t = {:.4} ms, {} pas, (|u|+c) dt/dx max {:.2}", o.nx, o.t * 1e3, o.steps, o.cour_max);
+    eprintln!("  plateau p   : {:9.1} Pa   exact {:9.1}   ({:+.2} %)", o.p_pl, ex.p_star, 100.0 * (o.p_pl / ex.p_star - 1.0));
+    eprintln!("  plateau u   : {:9.2} m/s  exact {:9.2}   ({:+.2} %)", o.u_pl, ex.u_star, 100.0 * (o.u_pl / ex.u_star - 1.0));
+    eprintln!("  ρ* gauche   : {:9.4}      exact {:9.4}   ({:+.2} %)", o.rho_l, ex.rho_star_l(), 100.0 * (o.rho_l / ex.rho_star_l() - 1.0));
+    eprintln!("  ρ* droite   : {:9.4}      exact {:9.4}   ({:+.2} %)", o.rho_r, ex.rho_star_r(), 100.0 * (o.rho_r / ex.rho_star_r() - 1.0));
+    eprintln!("  choc        : x = {:?} m, exact {xs:.4} (vitesse exacte {:.1} m/s)", o.x_shock.map(|v| (v * 1e4).round() / 1e4), ex.right_shock_speed().unwrap_or(f64::NAN));
+    eprintln!("  contact     : x = {:?} m, exact {xc:.4}", o.x_contact.map(|v| (v * 1e4).round() / 1e4));
+    let span = |f: &dyn Fn(&Prim) -> f64| {
+        let (a, b) = o.prof.iter().map(|q| f(&q.2)).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        (b - a).max(1e-30)
+    };
+    eprintln!(
+        "  écarts L1   : ρ {:.4}  u {:.4}  p {:.4} (rapportés aux sauts ; × longueur en m ; au-delà de x = {:.3} m)",
+        l1(&|q| q.rho, span(&|q| q.rho)),
+        l1(&|q| q.u, span(&|q| q.u)),
+        l1(&|q| q.p, span(&|q| q.p)),
+        o.x_wall
+    );
+    eprintln!("  quantité de mouvement : pesée Σm {:+.2e}, pesée rho_mix {:+.2e} de l'impulsion des parois", o.mom_err, o.mom_err_rho);
+    eprintln!(
+        "  masse {:+.2e}, énergie {:+.2e} (écrêtée {:.2e} J/m), pas refaits {} (état) + {} (Courant)",
+        o.mass_err, o.energy_err, o.pw_clip, o.redone.0, o.redone.1
+    );
+}
+
+/// Les tubes à choc, sonde : profils et bilans imprimés (`TUBE` : sod, lax ou mach3 ; `SOD_NX` : mailles par mètre ; `SOD_CAC` :
+/// Courant acoustique ; `SOD_CSV` : fichier des profils).
 #[test]
 #[ignore]
 fn sod_shock_tube_probe() {
-    let o = run_sod(env_or("SOD_NX", 400), env_or("SOD_CAC", 0.5));
-    let ex = &o.ex;
-    let (l, r) = (Prim { rho: 1.2, u: 0.0, p: 1e5 }, Prim { rho: 0.15, u: 0.0, p: 1e4 });
-    let xs = 0.5 + ex.right_shock_speed().unwrap() * o.t;
-    let xc = 0.5 + ex.u_star * o.t;
-    let l1 = |f: &dyn Fn(&Prim) -> f64, scale: f64| o.prof.iter().map(|q| (f(&q.1) - f(&q.2)).abs()).sum::<f64>() * o.dx / scale;
-    eprintln!("Sod : {} mailles, t = {:.4} ms, {} pas, (|u|+c) dt/dx max {:.2}", o.nx, o.t * 1e3, o.steps, o.cour_max);
-    eprintln!("  plateau p   : {:9.1} Pa   exact {:9.1}   ({:+.2} %)", o.p_pl, ex.p_star, 100.0 * (o.p_pl / ex.p_star - 1.0));
-    eprintln!("  plateau u   : {:9.2} m/s  exact {:9.2}   ({:+.2} %)", o.u_pl, ex.u_star, 100.0 * (o.u_pl / ex.u_star - 1.0));
-    eprintln!("  ρ* gauche   : {:9.4}      exact {:9.4}   ({:+.2} %) (détente isentropique)", o.rho_l, ex.rho_star_l(), 100.0 * (o.rho_l / ex.rho_star_l() - 1.0));
-    eprintln!("  ρ* droite   : {:9.4}      exact {:9.4}   ({:+.2} %) (Rankine–Hugoniot)", o.rho_r, ex.rho_star_r(), 100.0 * (o.rho_r / ex.rho_star_r() - 1.0));
-    eprintln!("  choc        : x = {:?} m, exact {xs:.4} (vitesse exacte {:.1} m/s)", o.x_shock.map(|v| (v * 1e4).round() / 1e4), ex.right_shock_speed().unwrap());
-    eprintln!("  contact     : x = {:?} m, exact {xc:.4}", o.x_contact.map(|v| (v * 1e4).round() / 1e4));
-    eprintln!(
-        "  écarts L1   : ρ {:.4}  u {:.4}  p {:.4} (rapportés aux sauts ; × longueur du tube en m)",
-        l1(&|q| q.rho, l.rho - r.rho),
-        l1(&|q| q.u, ex.u_star),
-        l1(&|q| q.p, l.p - r.p)
-    );
-    eprintln!("  quantité de mouvement : pesée Σm {:+.2e}, pesée rho_mix {:+.2e} de l'impulsion des parois", o.mom_err, o.mom_err_rho);
-    eprintln!("  masse {:+.2e}, énergie {:+.2e} (écrêtée {:.2e} J/m), pas refaits {}", o.mass_err, o.energy_err, o.pw_clip, o.redone);
+    let (nx, cac) = (env_or("SOD_NX", 400), env_or("SOD_CAC", 0.5));
+    let which: String = env_or("TUBE", "sod".to_string());
+    let o = match which.as_str() {
+        "lax" => run_lax(nx, cac),
+        "mach3" => run_mach3(nx, cac),
+        _ => run_sod(nx, cac),
+    };
+    report(&which, &o);
     if let Ok(path) = std::env::var("SOD_CSV") {
         let mut out = String::from("x;rho;u;p;rho_exact;u_exact;p_exact\n");
         for (x, a, b) in &o.prof {
@@ -401,6 +481,164 @@ fn a_shock_tube_conserves_momentum_and_energy_and_matches_the_exact_solution() {
     assert!((x_shock - xs).abs() < o.dx, "choc à {x_shock} m pour {xs} m");
     assert!(o.mom_err.abs() < 1e-9 && o.mom_err_rho.abs() < 1e-9, "quantité de mouvement {:e} / {:e}", o.mom_err, o.mom_err_rho);
     assert!(o.mass_err.abs() < 1e-12 && o.energy_err.abs() < 1e-12, "masse {:e}, énergie {:e}", o.mass_err, o.energy_err);
-    assert_eq!(o.redone, 0, "pas refaits");
+    assert_eq!(o.redone, (0, 0), "pas refaits");
     assert_eq!(o.pw_clip, 0.0, "travail de pression écrêté");
+}
+
+/// Borne acoustique du pas (FORLATER.md S2, réglage `cfl_acoustique`) : les tubes de Lax (choc et contact forts, gaz de gauche en
+/// mouvement) et de Mach 3 (choc de Mach 3, air derrière lui à 2.7 fois sa température) suivent leur solution exacte — plateaux
+/// à 0.1 %, choc à moins d'une maille —, masse et énergie gardées à l'arrondi, quantité de mouvement égale à l'impulsion des
+/// parois.
+/// Tube de Mach 3 : un pas refait au départ — à la membrane (60 bar contre 1), le gaz moteur qui entre dans la première maille
+/// d'air y occupe, à sa pression, 7 fois sa place, au-delà de la compression qu'un pas peut faire (γ/(γ − 1) ≈ 3.5 avec le
+/// travail de pression du pas, BUGFIXES.md) ; le pas refait au quart passe. La densité du gaz moteur détendu reste 1 % basse
+/// (erreur d'entropie du départ, comme celle de Sod, 0.5 %).
+#[test]
+fn lax_and_mach_3_shock_tubes_follow_their_exact_solutions_with_the_acoustic_bound() {
+    for (name, o) in [("Lax", run_lax(400, 0.5)), ("Mach 3", run_mach3(400, 0.5))] {
+        report(name, &o);
+        let ex = &o.ex;
+        let xs = o.x0 + ex.right_shock_speed().unwrap() * o.t;
+        assert!((o.cour_max - 0.5).abs() < 0.02, "{name} : Courant acoustique {}", o.cour_max);
+        assert!((o.p_pl / ex.p_star - 1.0).abs() < 1e-3, "{name} : plateau de pression {} pour {}", o.p_pl, ex.p_star);
+        assert!((o.u_pl / ex.u_star - 1.0).abs() < 1e-3, "{name} : plateau de vitesse {} pour {}", o.u_pl, ex.u_star);
+        assert!((o.rho_r / ex.rho_star_r() - 1.0).abs() < 1e-3, "{name} : ρ derrière le choc {} pour {}", o.rho_r, ex.rho_star_r());
+        assert!((o.rho_l / ex.rho_star_l() - 1.0).abs() < 1.5e-2, "{name} : ρ du gaz détendu {} pour {}", o.rho_l, ex.rho_star_l());
+        let x_shock = o.x_shock.expect("choc introuvable");
+        assert!((x_shock - xs).abs() < o.dx, "{name} : choc à {x_shock} m pour {xs} m");
+        assert!(o.mom_err.abs() < 1e-6 && o.mom_err_rho.abs() < 1e-6, "{name} : quantité de mouvement {:e}", o.mom_err);
+        let (m, e) = (o.mass_err, o.energy_err);
+        assert!(m.abs() < 1e-12 && e.abs() < 1e-12, "{name} : masse {m:e}, énergie {e:e}");
+        assert_eq!(o.pw_clip, 0.0, "{name} : travail de pression écrêté");
+        assert!(o.redone.1 == 0 && o.redone.0 <= if name == "Lax" { 0 } else { 1 }, "{name} : pas refaits {:?}", o.redone);
+    }
+    // contact de Lax (rapport de masses volumiques 3.8), à moins d'une maille
+    let o = run_lax(400, 0.5);
+    let xc = o.x0 + o.ex.u_star * o.t;
+    assert!((o.x_contact.unwrap() - xc).abs() < o.dx, "contact à {:?} pour {xc}", o.x_contact);
+}
+
+
+/// Tube de longueur 1 m, `nx` mailles, état uniforme (ρ, u, p) d'air, réglages des écoulements rapides (borne acoustique 0.5,
+/// limite de vitesse et température maximale relevées)
+fn fast_tube(nx: usize, rho: f64, u: f64, p: f64) -> (MultiphaseSim, usize) {
+    let (mut s, air) = air_tube(nx, 4, 1.0 / nx as f64);
+    set_pt(&mut s, air, |_| (p, p / (rho * R_AIR)));
+    for j in 0..s.ny {
+        for i in 1..s.nx {
+            let f = s.uidx(i, j);
+            s.u[f] = u;
+        }
+    }
+    (s.cfl_acoustic, s.speed_limit, s.t_max) = (0.5, 5000.0, 1e4);
+    (s, air)
+}
+
+/// avance jusqu'à `t_end` (pas bornés pour finir à l'heure)
+fn run_to(s: &mut MultiphaseSim, t_end: f64) -> usize {
+    let dt_free = s.dt_max;
+    let mut steps = 0;
+    while s.time < t_end - 1e-15 {
+        s.dt_max = dt_free.min(t_end - s.time);
+        assert!(s.step() > 0.0, "le calcul s'arrête à t = {}", s.time);
+        steps += 1;
+    }
+    steps
+}
+
+/// moyenne d'une grandeur de la rangée du milieu entre x = a et x = b
+fn row_mean(s: &MultiphaseSim, a: f64, b: f64, f: impl Fn(usize) -> f64) -> f64 {
+    let j = s.ny / 2;
+    let v: Vec<f64> = (0..s.nx).filter(|&i| (a..b).contains(&s.center(i, j).0)).map(|i| f(s.idx(i, j))).collect();
+    v.iter().sum::<f64>() / v.len().max(1) as f64
+}
+
+/// Choc fort (FORLATER.md S3, S4) : de l'air à 293.15 K et 1 bar entre par le bord droit à 2830 m/s (Mach 8.3, entrée
+/// supersonique : vitesse, température et pression imposées) et frappe la paroi de gauche ; le choc réfléchi, de Mach 10 dans
+/// l'air qui arrive, laisse derrière lui l'air au repos à 6000 K et 116 bar. Mesuré à 0.5 ms (400 mailles par mètre) contre la
+/// solution exacte (problème de Riemann symétrique) : plateau, position du choc, masse entrée.
+#[test]
+fn a_mach_10_reflected_shock_matches_rankine_hugoniot() {
+    let (t1, p1, u_in) = (293.15, 1e5, 2830.0);
+    let rho1 = p1 / (R_AIR * t1);
+    let (mut s, air) = fast_tube(400, rho1, -u_in, p1);
+    s.bc[1] = super::multiphase::Bc::Wall;
+    s.inlet[1] = Some(super::mp_cells::MpInlet { vx: -u_in, vy: 0.0, phase: air, temp: t1, offset: 0, p: p1, free: false });
+    let m0 = s.total_mass_all();
+    let t_end = 0.5e-3;
+    let steps = run_to(&mut s, t_end);
+    let ex = tube_exact(Prim { rho: rho1, u: u_in, p: p1 }, Prim { rho: rho1, u: -u_in, p: p1 });
+    let sh = ex.right_shock_speed().unwrap() * s.time;
+    let (p_pl, r_pl) = (row_mean(&s, 0.3 * sh, 0.8 * sh, |c| s.p[c]), row_mean(&s, 0.3 * sh, 0.8 * sh, |c| s.rho_mix[c]));
+    let t_pl = row_mean(&s, 0.3 * sh, 0.8 * sh, |c| s.temp[c]);
+    let t_exact = ex.p_star / (ex.rho_star_r() * R_AIR);
+    let j = s.ny / 2;
+    let half = 0.5 * (ex.p_star + p1);
+    let pj = |i: usize| s.p[s.idx(i, j)];
+    let x_shock = (1..s.nx).rev().find(|&i| pj(i - 1) >= half && pj(i) < half).map(|i| i as f64 * s.dx).unwrap();
+    let inflow: f64 = s.boundary_flux.iter().sum();
+    let mass_err = (s.total_mass_all() - m0 - inflow) / s.total_mass_all();
+    eprintln!(
+        "Mach 10 réfléchi : {steps} pas ; plateau p {:.4e} (exact {:.4e}, {:+.2} %), ρ {:.4} ({:.4}, {:+.2} %), T {:.0} K ({:.0}) ; \
+         choc à {x_shock:.4} m (exact {sh:.4}) ; masse {mass_err:+.1e} ; pas refaits {} + {}, écrêtages {}",
+        p_pl, ex.p_star, 100.0 * (p_pl / ex.p_star - 1.0), r_pl, ex.rho_star_r(), 100.0 * (r_pl / ex.rho_star_r() - 1.0), t_pl, t_exact,
+        s.diag.rollback_state, s.diag.rollback_courant, s.diag.pw_clipped
+    );
+    assert!((p_pl / ex.p_star - 1.0).abs() < 1e-2, "plateau de pression {p_pl} pour {}", ex.p_star);
+    assert!((r_pl / ex.rho_star_r() - 1.0).abs() < 2e-2, "ρ derrière le choc {r_pl} pour {}", ex.rho_star_r());
+    assert!((x_shock - sh).abs() < 2.0 * s.dx, "choc à {x_shock} pour {sh}");
+    assert!(mass_err.abs() < 1e-10, "masse {mass_err:e}");
+}
+
+/// Problème « 1-2-3 » (Toro 2009, essai 2) : deux détentes qui s'écartent laissent au milieu un quasi-vide (p* = 189 Pa pour
+/// 0.4 bar). Air à 0.25 kg/m³, 0.4 bar (557 K), ±1265 m/s ; sorties libres aux deux bouts (le gaz y sort à Mach 2.8 : rien ne
+/// revient). Mesuré à 0.237 ms : pression et vitesse le long du tube contre la solution exacte, masse et énergie sorties.
+#[test]
+fn the_123_problem_empties_its_middle_and_its_free_outlets_reflect_nothing() {
+    let (rho0, p0, u0) = (0.25, 0.4e5, 2.0 * (1e5f64 / 0.25).sqrt());
+    let (mut s, air) = fast_tube(400, rho0, 0.0, p0);
+    let _ = air;
+    for j in 0..s.ny {
+        for i in 1..s.nx {
+            let x = i as f64 * s.dx;
+            let f = s.uidx(i, j);
+            s.u[f] = if (x - 0.5).abs() < 0.5 * s.dx { 0.0 } else if x < 0.5 { -u0 } else { u0 };
+        }
+    }
+    for side in [0, 1] {
+        s.bc[side] = super::multiphase::Bc::Wall;
+        let phase = s.ambient_phase;
+        s.inlet[side] = Some(super::mp_cells::MpInlet { vx: 0.0, vy: 0.0, phase, temp: 293.15, offset: 0, p: f64::NAN, free: true });
+    }
+    let m0 = s.total_mass_all();
+    let t_end = 0.15 / (1e5f64 / 0.25).sqrt();
+    let steps = run_to(&mut s, t_end);
+    let ex = tube_exact(Prim { rho: rho0, u: -u0, p: p0 }, Prim { rho: rho0, u: u0, p: p0 });
+    let j = s.ny / 2;
+    let (mut err_p, mut err_u) = (0.0, 0.0);
+    for i in 0..s.nx {
+        let x = s.center(i, j).0;
+        let e = ex.sample((x - 0.5) / s.time);
+        let u = 0.5 * (s.u[s.uidx(i, j)] + s.u[s.uidx(i + 1, j)]);
+        err_p += (s.p[s.idx(i, j)] - e.p).abs() * s.dx / p0;
+        err_u += (u - e.u).abs() * s.dx / (2.0 * u0);
+    }
+    let p_mid = s.p[s.idx(s.nx / 2, j)];
+    let out: f64 = s.boundary_flux.iter().sum();
+    let mass_err = (s.total_mass_all() - m0 - out) / m0;
+    // bords : l'état de départ, à l'écart près que la détente de droite étale en aval (balayage PLIC dans l'ordre des indices :
+    // −3e-3 à 12 mailles du bord droit, −6e-5 à gauche, BUGFIXES.md) ; l'écart décroît jusqu'au bord, rien n'y est réfléchi
+    let dev = |i: usize| (s.p[s.idx(i, j)] / p0 - 1.0).abs();
+    let (first, last) = (0, s.nx - 1);
+    let edge = |x: f64| s.p[s.idx((x * s.nx as f64) as usize, j)] / p0 - 1.0;
+    eprintln!(
+        "1-2-3 : {steps} pas ; p au milieu {p_mid:.1} Pa (exact {:.1}) ; écarts L1 p {err_p:.4}, u {err_u:.4} ; masse {mass_err:+.1e} \
+         (sortie {:.3} de la masse) ; bords {:+.1e} {:+.1e} ; pas refaits {} + {}, écrêtages {}",
+        ex.p_star, -out / m0, edge(0.03), edge(0.97), s.diag.rollback_state, s.diag.rollback_courant, s.diag.pw_clipped
+    );
+    assert!(err_p < 0.02 && err_u < 0.02, "écarts L1 p {err_p}, u {err_u}");
+    assert!(p_mid < 0.05 * p0, "le milieu ne se vide pas : {p_mid} Pa");
+    assert!(dev(first) < 1e-3 && dev(last) < 1e-3, "état des mailles du bord : {:e}, {:e}", dev(first), dev(last));
+    assert!(dev(first) <= dev(first + 8) && dev(last) <= dev(last - 8), "un bord libre réfléchit");
+    assert!(mass_err.abs() < 1e-10, "masse {mass_err:e}");
 }

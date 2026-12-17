@@ -518,7 +518,12 @@ impl MultiphaseSim {
                                 continue;
                             }
                             let rho_d = if d == usize::MAX {
-                                let pr = if r != usize::MAX { this.p[r] } else { 101325.0 };
+                                // (entrée supersonique : la pression imposée du fluide entrant ; sinon celle de la maille du bord)
+                                let pr = match this.inlet_pressure(dir, f % fi, f / fi) {
+                                    Some(p) => p,
+                                    None if r != usize::MAX => this.p[r],
+                                    None => 101325.0,
+                                };
                                 this.reg.phases[k].rho(pr, gtr[f])
                             } else {
                                 // masse volumique de la phase dans la cellule donneuse (m/α), repli EOS si α ≈ 0 ; température de SON groupe

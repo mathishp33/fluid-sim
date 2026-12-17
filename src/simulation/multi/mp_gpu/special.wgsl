@@ -188,3 +188,25 @@ fn k_tp_absorb() {
         }
     }
 }
+
+// Sorties libres (supersoniques) : chaque face du bord, imposée (pfu_on), prend la vitesse sortante de sa voisine intérieure, 0 si
+// elle rentre — rien d'imposé au fluide, la pression à gradient nul (miroir de special_tables_cv, MpInlet::free)
+fn free_side(side: u32) -> bool {
+    let ib = T_INL + side * 8u;
+    var bc = P.bc_l; if (side == 1u) { bc = P.bc_r; } else if (side == 2u) { bc = P.bc_b; } else if (side == 3u) { bc = P.bc_t; }
+    return T[ib] > 0.5 && bc == 0u && T[ib + 6u] > 0.5;
+}
+@compute @workgroup_size(64)
+fn k_free_outlet(@builtin(global_invocation_id) g: vec3<u32>) {
+    let f = g.x;
+    if (f < nfu() && P.nx >= 2u) {
+        let i = f % (P.nx + 1u); let j = f / (P.nx + 1u);
+        if (i == 0u && free_side(0u) && S[O_pfu_on + f] > 0.5) { S[O_pfu + f] = min(S[O_U + uidx(1u, j)], 0.0); }
+        if (i == P.nx && free_side(1u) && S[O_pfu_on + f] > 0.5) { S[O_pfu + f] = max(S[O_U + uidx(P.nx - 1u, j)], 0.0); }
+    }
+    if (f < nfv() && P.ny >= 2u) {
+        let i = f % P.nx; let j = f / P.nx;
+        if (j == 0u && free_side(2u) && S[O_pfv_on + f] > 0.5) { S[O_pfv + f] = min(S[O_V + vidx(i, 1u)], 0.0); }
+        if (j == P.ny && free_side(3u) && S[O_pfv_on + f] > 0.5) { S[O_pfv + f] = max(S[O_V + vidx(i, P.ny - 1u)], 0.0); }
+    }
+}

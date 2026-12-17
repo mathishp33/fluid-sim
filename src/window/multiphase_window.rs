@@ -353,7 +353,7 @@ impl MultiphaseWindow {
                 }
                 BoundaryType::Inlet => {
                     self.sim.bc[k] = Bc::Wall;
-                    self.sim.inlet[k] = Some(MpInlet { vx: b.velocity_x_ms as f64, vy: b.velocity_y_ms as f64, phase, temp: b.temperature as f64, offset: b.offset });
+                    self.sim.inlet[k] = Some(MpInlet { vx: b.velocity_x_ms as f64, vy: b.velocity_y_ms as f64, phase, temp: b.temperature as f64, offset: b.offset, p: f64::NAN, free: false });
                 }
             }
         }
@@ -838,7 +838,9 @@ impl MultiphaseWindow {
                     ui.checkbox(&mut self.sim.conservative_momentum, "Quantité de mouvement conservative").on_hover_text("Sinon semi-lagrangien");
                     ui.checkbox(&mut self.sim.predictor_corrector, "Prédicteur-correcteur")
                         .on_hover_text("Advecte masses et énergie avec la moyenne des vitesses du début et de la fin du pas (≈ 2× plus lent)");
-                    egui::CollapsingHeader::new("Tous les réglages").id_salt("mp_all_settings").show(ui, |ui| self.all_settings_ui(ui));
+                    egui::CollapsingHeader::new("Tous les réglages")
+                        .id_salt("mp_all_settings")
+                        .show(ui, |ui| self.all_settings_ui(ui));
                 });
 
                 section(ui, "Bords", false, |ui| {
@@ -981,16 +983,16 @@ impl MultiphaseWindow {
         }
     }
 
-    /// Éditeur de matériaux de la fenêtre : agit sur une copie, appliquée par « Appliquer et recommencer ».
-    /// Tous les réglages du solveur (table de mp_settings.rs, la même que celle des protocoles : `réglage <nom> = <valeur>`) ; ceux du
-    /// CPU seul sont grisés sur le GPU
+    /// Tous les réglages du solveur (table de mp_settings.rs, la même que celle des protocoles : `réglage <nom> = <valeur>`) ; ceux
+    /// du CPU seul sont grisés sur le GPU
     fn all_settings_ui(&mut self, ui: &mut egui::Ui) {
         use crate::simulation::multi::mp_settings::{table, Kind, Where};
         ui.weak("Les mêmes noms dans un protocole : réglage <nom> = <valeur> (bulles d'aide).");
-        if ui.button("Copier pour un protocole").on_hover_text("Les réglages qui diffèrent des valeurs par défaut, en lignes « réglage … »").clicked() {
+        let copy = ui.button("Copier pour un protocole").on_hover_text("Les réglages qui diffèrent des valeurs par défaut, en lignes « réglage … »");
+        if copy.clicked() {
             let def = MultiphaseSim::new(1, 1, self.sim.dx, self.sim.reg.clone(), self.sim.ambient_phase);
-            let lines: Vec<String> =
-                table().iter().filter(|s| (s.get)(&self.sim).to_bits() != (s.get)(&def).to_bits()).map(|s| s.line(&self.sim)).collect();
+            let differs = |s: &&crate::simulation::multi::mp_settings::Setting| (s.get)(&self.sim).to_bits() != (s.get)(&def).to_bits();
+            let lines: Vec<String> = table().iter().filter(differs).map(|s| s.line(&self.sim)).collect();
             ui.ctx().copy_text(if lines.is_empty() { "# réglages par défaut\n".into() } else { lines.join("\n") + "\n" });
             self.status = format!("{} réglage(s) autres que par défaut copié(s)", lines.len());
         }
@@ -1060,6 +1062,7 @@ impl MultiphaseWindow {
         }
     }
 
+    /// Éditeur de matériaux de la fenêtre : agit sur une copie, appliquée par « Appliquer et recommencer ».
     fn materials_ui(&mut self, ui: &mut egui::Ui) {
         let mut apply = false;
         section(ui, "Matériaux", false, |ui| {

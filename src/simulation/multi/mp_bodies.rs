@@ -1985,9 +1985,9 @@ impl super::multiphase::MultiphaseSim {
                 // mouvement — raccourci au bas de la course d'un pendule par `cfl_bodies` — pèse trop la descente et trop peu la
                 // remontée : un pendule libre dans l'air gagnait 3 % de son énergie par demi-période à pas ≤ 5 ms (SOLID.md § 8).
                 // Départ (`KickStart`) : les deux premiers pas ont avancé le corps sans la demi-poussée ½ h_0 a_0. La vitesse la reçoit
-                // au troisième, et le déplacement ½ h_0 (h_0 + h_1) a_0 qui manque est rattrapé pendant ce pas, borné à `cfl_bodies`
-                // maille à la surface du corps. Sans cela, une chute libre gardait ½ (h_0 − h_n) g de retard de vitesse (2.3 % à
-                // 0.2 s, pas de 10 à 0.8 ms).
+                // au troisième, et le déplacement ½ h_0 (h_0 + h_1) a_0 qui manque est rattrapé pendant ce pas, borné à
+                // `cfl_bodies` maille à la surface du corps. Sans cela, une chute libre gardait ½ (h_0 − h_n) g de retard de
+                // vitesse (2.3 % à 0.2 s, pas de 10 à 0.8 ms).
                 let h1 = t1 - t0;
                 let mut catch_up = [0.0; 3];
                 if let Some(h0) = self.bodies[k].kick_dt {

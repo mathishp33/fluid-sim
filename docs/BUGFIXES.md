@@ -94,6 +94,14 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Son amorti** : pour une onde sonore, le schéma est exactement un Euler implicite (mesuré à 4 chiffres,
   `acoustic_standing_wave_probe`) : 9 % d'amplitude perdue par période à c dt/dx = 1 sur 200 mailles par longueur d'onde, 61 % à
   c dt/dx = 10. Le son perdu devient de la chaleur (énergie totale à 1e-15). Schéma sans perte proposé : FORLATER.md A1.
+- **Compression d'une maille en un pas bornée à γ/(γ − 1)** (2026-12-17, FORLATER.md S2) : le travail de pression du pas,
+  −p^(n+1) ΔV, chauffe un gaz comprimé linéairement en p ; son volume ne descend pas sous (R/c_p) V₀, V₀ le volume, à la
+  pression de la maille, de ce que le transport y a mis. À une discontinuité forte du départ (membrane d'un tube à choc à 60 bar
+  contre 1), le gaz qui entre dans la première maille d'en face y occupe 7 fois sa place : aucune pression ne ferme le volume,
+  Newton s'emballe (90 bar, 1660 m/s), le pas est refusé et refait au quart. Le calcul reste juste. Avec la borne acoustique, le
+  refus ne tient plus à la limite de vitesse : l'écrêtage du travail de pression qui l'accompagne rend le pas invalide (S3). Sans
+  elle, l'écrêtage agit en silence, compté dans `pw_clipped`.
+- **Problème « 1-2-3 »** (deux détentes, quasi-vide au milieu) : 167 Pa au milieu pour 190 (−12 %, schéma du premier ordre).
 - **Boîte emplie par une réserve à 3 bar : +0.2 % d'énergie** (`a_reserve_gives_a_closed_box_its_total_enthalpy`) : +531 J/kg
   en maille de 1 cm, +594 en 0.5 cm, sur le GPU +929 et +589. Indépendant de la maille et de l'énergie cinétique du schéma (§ 2) :
   à 1.5 bar, l'écart tombe à +59 J/kg en 0.5 cm. Avant le 2026-12-11, l'erreur de l'énergie cinétique, de signe opposé, le
@@ -105,7 +113,8 @@ N8 : méthodes comparées, mesures, essais) est dans AUDIT.md § 12.
 - **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
   s'emplit 10 % moins vite, sans changer l'état final.
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
-  l'air. Une maille qui se vide peut garder une énergie hors des températures en jeu (limiteur essayé et écarté, § 2,
+  l'air. Dans un écoulement rapide vers +x, une détente s'étale en aval bien plus que vers −x (problème « 1-2-3 » : −3e-3 à
+  12 mailles de la sortie de droite contre −6e-5 à gauche). Une maille qui se vide peut garder une énergie hors des températures en jeu (limiteur essayé et écarté, § 2,
   « Leidenfrost »).
 - **Bord ouvert** : la face normale du bord ne reçoit pas de force visqueuse (décalage de pression d'une demi-maille, en O(dx/L),
   dans un Poiseuille qui sort).

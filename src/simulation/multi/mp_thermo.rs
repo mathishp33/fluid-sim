@@ -1147,14 +1147,16 @@ impl MultiphaseSim {
         let tp = SyncPtr(self.temp.as_mut_ptr());
         let egp: Vec<SyncPtr<f64>> = self.eg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
         let tgp: Vec<SyncPtr<f64>> = self.tg.iter_mut().map(|v| SyncPtr(v.as_mut_ptr())).collect();
-        // bornes actives par ligne : (mailles, énergie créée J/m³) — NumDiag::pw_clip*, AUDIT.md D5
-        let mut rows = vec![(0u64, 0.0f64); ny];
+        // bornes actives par ligne : (mailles, énergie créée J/m³, mailles qui ne sont pas presque vides) — NumDiag::pw_clip*,
+        // AUDIT.md D5 ; borne acoustique active : une maille écrêtée dont la capacité dépasse `cap_trace` rend le pas invalide
+        let mut rows = vec![(0u64, 0.0f64, 0u64); ny];
+        let cap_trace = if self.cfl_acoustic > 0.0 { self.trace_capacity() } else { f64::INFINITY };
         let rp = SyncPtr(rows.as_mut_ptr());
         let this = &*self;
         super::mp_par::for_rows(ny, nx, MIN_HEAVY, |j| {
             let mut egn = [0.0f64; MAX_PHASES];
             let mut tgn = [0.0f64; MAX_PHASES];
-            let (mut n_clip, mut e_clip) = (0u64, 0.0f64);
+            let (mut n_clip, mut e_clip, mut n_real) = (0u64, 0.0f64, 0u64);
             for i in 0..nx {
                 let c = this.idx(i, j);
                 // (maille entièrement couverte par les corps : sa trace de fluide n'est pas résolue. Là où deux corps se recouvrent, la
@@ -1252,12 +1254,14 @@ impl MultiphaseSim {
                 // (énergie appliquée, comparée au travail exact — sans les bornes — là où une borne a agi)
                 let mut applied = 0.0;
                 let mut clipped = (dt * raw).abs() > 0.5;
+                let mut cap_cell = 0.0;
                 for g in 0..ng {
                     if this.group_mass(g, c) <= 0.0 {
                         continue;
                     }
                     let t = tgs[g].max(1.0);
                     let cap = this.group_cap_at(g, c, t);
+                    cap_cell += cap;
                     let de_min = (-0.5 * cap * t).max(cap * (T_PW_MIN - t)).min(0.0);
                     let de = de_g[g].clamp(de_min, cap * t);
                     clipped |= de != de_g[g];
@@ -1271,6 +1275,9 @@ impl MultiphaseSim {
                     };
                     n_clip += 1;
                     e_clip += applied - exact;
+                    if cap_cell >= cap_trace {
+                        n_real += 1;
+                    }
                 }
                 let e: f64 = egn[..ng].iter().fold(0.0, |a, &b| a + b);
                 let (ec, tc) = this.sync_finish(c, &mut egn, &mut tgn, e);
@@ -1286,13 +1293,22 @@ impl MultiphaseSim {
             }
             // SAFETY : la case j n'est écrite que par sa ligne
             unsafe {
-                *rp.at(j) = (n_clip, e_clip);
+                *rp.at(j) = (n_clip, e_clip, n_real);
             }
         });
-        for (n_clip, e_clip) in rows {
+        for (n_clip, e_clip, n_real) in rows {
             self.diag.pw_clipped += n_clip;
             self.diag.pw_clip_energy += e_clip * dx2;
+            self.diag.pw_unresolved += n_real;
         }
+    }
+
+    /// Capacité calorifique (J/(m³ K)) sous laquelle une maille est « presque vide » pour le travail de pression : 1e-3 de celle de
+    /// l'ambiant à 1 atm et à la température ambiante (air : 0.9 J/(m³ K), un gaz raréfié à 100 Pa). Ses écrêtages restent permis
+    /// avec la borne acoustique (traces, cavités), ceux des autres mailles refont le pas.
+    pub(crate) fn trace_capacity(&self) -> f64 {
+        let ph = &self.reg.phases[self.ambient_phase.min(self.reg.phases.len() - 1)];
+        1e-3 * ph.rho(101325.0, self.t_ambient) * ph.c_e()
     }
 
     /// Cavités sans liquide volatil : une cellule dont la pression est bloquée au plancher alors que son contenu n'occupe plus tout

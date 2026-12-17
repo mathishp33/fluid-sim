@@ -256,6 +256,14 @@ Voir EXPERIENCES.md.
   Nom inconnu, valeur hors bornes refusés à la lecture ; `réglages.exp`, dans les résultats, donne tous les réglages du premier
   `simuler` et se relit. Les Courant des corps libres et des grains et les pas par période d'un ressort, jusque-là des constantes,
   sont devenus des réglages ; l'énergie cinétique du schéma (`chaleur_cinétique`) est gardée dans les états enregistrés.
+- Borne acoustique du pas, en option (`réglage cfl_acoustique = C`, 2026-12-17, FORLATER.md S2) : (u_max + c_max) dt/dx ≤ C,
+  CPU et GPU, la vitesse du son du schéma tirée de κ_eff de la projection. Les tubes à choc de Sod, Lax et Mach 3 suivent leur
+  solution exacte (plateaux à 0.04 % près, chocs à moins d'une maille, MESURES.md).
+- Chocs forts et bords supersoniques (2026-12-17, FORLATER.md S3 et S4), CPU et GPU : bornes de température réglables
+  (`température_min`, `température_max`) ; avec la borne acoustique, un écrêtage du travail de pression hors d'une maille presque
+  vide refait le pas (une compression qu'un pas ne résout pas) ; entrée supersonique (`bord … entrée (vx, vy) à T à p` : tout
+  l'état entrant imposé) et sortie libre (`bord … sortie libre` : rien d'imposé). Choc réfléchi de Mach 10 à 0.3 % de
+  Rankine–Hugoniot (6000 K derrière le choc), problème « 1-2-3 » à 1.4 % (L1).
 
 ## Interface, matériaux, état
 

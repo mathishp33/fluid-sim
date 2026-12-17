@@ -55,7 +55,7 @@ const D_FR_UNCONV: usize = 65;
 const SLOT_A: usize = 2048;
 const SLOT_A_SP: usize = 512;
 const SLOT_BYTES: u64 = 256;
-const PARAMS_WORDS: usize = 88;
+const PARAMS_WORDS: usize = 92;
 /// groupes de travail des copies d'instantané du prédicteur-correcteur (boucle à pas SNAP_STRIDE = 1024 × 64 dans k_pc_save / k_pc_restore)
 const PC_GROUPS: u32 = 1024;
 
@@ -311,6 +311,8 @@ pub struct MultiphaseGpu {
     has_extras: bool,
     /// clapets anti-retour (`k_check_valves`)
     has_cv: bool,
+    /// sorties libres (`k_free_outlet`)
+    has_free: bool,
     /// accélérateurs ou couches éponges (`k_accel`)
     has_accel: bool,
     has_thermal: bool,
@@ -590,7 +592,7 @@ impl MultiphaseGpu {
         tl.add("GORD", ng.max(1));
         tl.add("GDISP", ng.max(1)); // groupe dispersé (uniquement des phases granulaires)
         tl.add("AMB", np);
-        tl.add("INL", 24);
+        tl.add("INL", 32);
         tl.add("LEV", levels.len() * LEV_STRIDE);
         tl.add("RX", nre.max(1) * RX_STRIDE);
         tl.add("KC", nrev.max(1) * KC_N);
@@ -794,6 +796,7 @@ impl MultiphaseGpu {
             adapter_name,
             has_extras: false,
             has_cv: false,
+            has_free: false,
             has_accel: false,
             has_thermal: false,
             ntp: 0,
@@ -981,8 +984,9 @@ impl MultiphaseGpu {
             t[self.tl.o("AMB") + k] = amb[k] as f32;
         }
         for side in 0..4 {
-            // par côté : active, phase, T, ambiante ?, vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut), rampe
-            let b = self.tl.o("INL") + 6 * side;
+            // par côté : active, phase, T, ambiante ?, vitesse tangentielle (vy à gauche et à droite, vx en bas et en haut), rampe,
+            // sortie libre, pression absolue du fluide entrant (0 : celle de la maille du bord)
+            let b = self.tl.o("INL") + 8 * side;
             if let (Some(inl), Bc::Wall) = (sim.inlet[side], sim.bc[side]) {
                 let k = inl.phase.min(np - 1);
                 t[b] = 1.0;
@@ -991,6 +995,8 @@ impl MultiphaseGpu {
                 t[b + 3] = if k == sim.ambient_phase { 1.0 } else { 0.0 };
                 t[b + 4] = if side < 2 { inl.vy } else { inl.vx } as f32;
                 t[b + 5] = inl.offset as f32;
+                t[b + 6] = if inl.free { 1.0 } else { 0.0 };
+                t[b + 7] = if inl.p.is_finite() && !inl.free { inl.p as f32 } else { 0.0 };
             }
         }
         for (l, &(a, bb)) in self.levels.iter().enumerate() {
@@ -1279,6 +1285,7 @@ impl MultiphaseGpu {
             }
         }
         self.has_cv = cv.is_some();
+        self.has_free = (0..4).any(|s| sim.bc[s] == Bc::Wall && sim.inlet[s].is_some_and(|i| i.free));
         if let Some((cu, cvv)) = &cv {
             let (o_cvu, o_cvv) = (o("cvu"), o("cvv"));
             for (f, d) in cu.iter().enumerate() {
@@ -1368,6 +1375,12 @@ impl MultiphaseGpu {
             }
         }
         self.queue.write_buffer(&self.s_buf, 0, bytemuck::cast_slice(&s));
+        // κ_eff de la vitesse du son (partie de travail de l'état, que la projection récrit) : borne acoustique du premier pas
+        // (`sound_kappa_at`)
+        if sim.cfl_acoustic > 0.0 {
+            let kap: Vec<f32> = (0..n).map(|c| sim.sound_kappa_at(c) as f32).collect();
+            self.queue.write_buffer(&self.s_buf, (self.sl.o("kappa") * 4) as u64, bytemuck::cast_slice(&kap));
+        }
         // scalaires dynamiques
         let mut d = vec![0f32; D_LEN];
         // pas précédent (croissance du pas bornée, voir choose_dt)
@@ -1715,6 +1728,11 @@ impl MultiphaseGpu {
         // corps en mouvement : vitesse maximale de leur surface (pas de temps, miroir de choose_dt)
         w[84] = f(if sim.has_moving_bodies() { sim.body_surface_speed() } else { 0.0 });
         w[85] = f(sim.cfl_grains);
+        w[86] = f(sim.cfl_acoustic);
+        // bornes de la température d'un état valide ; borne acoustique : capacité des mailles presque vides (`trace_capacity`)
+        w[88] = f(sim.t_min);
+        w[89] = f(sim.t_max);
+        w[90] = f(if sim.cfl_acoustic > 0.0 { sim.trace_capacity() } else { 3e38 });
         w
     }
 
@@ -1811,6 +1829,10 @@ impl MultiphaseGpu {
                     v.push(cell("k_grav_psi"));
                 }
                 v.push(face("k_check_valves"));
+            }
+            // sorties libres : vitesse sortante de la face intérieure voisine (miroir de special_tables_cv)
+            if self.has_free {
+                v.push(face("k_free_outlet"));
             }
             v.push(face("k_apply_pf"));
             if kh {

@@ -2584,23 +2584,32 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
                     }
                     BoundarySpec::Outlet { v }
                 }
+                // sortie libre (supersonique) : rien d'imposé
+                "sortie" if p.eat_w("libre") || p.eat_w("supersonique") => BoundarySpec::FreeOutlet,
                 "ouvert" | "sortie" => BoundarySpec::Open(if p.done() { P_ATM } else { p.quantity(Dim::Pressure, "la pression du bord")? }),
                 "entree" => {
+                    // entrée (vx, vy) [à T] [à p] ["fluide"] : avec sa pression, l'état entrant est tout imposé (supersonique)
                     let v = p.vector(Dim::Speed, "la vitesse d'entrée")?;
-                    let (mut temp, mut fluid) = (None, None);
+                    let (mut temp, mut fluid, mut pin) = (None, None, None);
                     while !p.done() {
                         if matches!(p.peek(), Some(Tok::S(_))) {
                             fluid = Some(p.string("le fluide")?);
                         } else {
-                            temp = p.opt_temp()?;
-                            if temp.is_none() {
-                                return p.err(format!("après « entrée (vx, vy) » : à <T> et \"fluide\"{}", p.here()));
+                            let (t, q) = p.opt_temp_pressure()?;
+                            if t.is_none() && q.is_none() {
+                                return p.err(format!("après « entrée (vx, vy) » : à <T>, à <p> et \"fluide\"{}", p.here()));
                             }
+                            temp = t.or(temp);
+                            pin = q.or(pin);
                         }
                     }
-                    BoundarySpec::Inlet { v, temp, fluid }
+                    BoundarySpec::Inlet { v, temp, fluid, p: pin }
                 }
-                o => return p.err(format!("bord « {o} » : mur, ouvert [pression], entrée (vx, vy) [à T] [\"fluide\"] ou sortie (vx, vy)")),
+                o => {
+                    return p.err(format!(
+                        "bord « {o} » : mur, ouvert [pression], entrée (vx, vy) [à T] [à p] [\"fluide\"], sortie (vx, vy) ou sortie libre"
+                    ))
+                }
             };
             p.end()?;
             push(proto, Action::Boundary { side, spec }, ln);
@@ -2732,8 +2741,8 @@ fn parse_line(p: &mut P, proto: &mut Protocol) -> R<()> {
     Ok(())
 }
 
-/// `réglage <nom> = <valeur>` (après le mot « réglage ») : la place du réglage dans la table (`mp_settings::table`) et sa valeur, vérifiée
-/// (bornes, entier, oui / non) ; le nom est fait des mots avant « = » (« tension de surface » = « tension_de_surface »)
+/// `réglage <nom> = <valeur>` (après le mot « réglage ») : la place du réglage dans la table (`mp_settings::table`) et sa valeur,
+/// vérifiée (bornes, entier, oui / non) ; le nom est fait des mots avant « = » (« tension de surface » = « tension_de_surface »)
 fn setting(p: &mut P) -> R<(usize, f64)> {
     use super::mp_settings::{find, near, table, Kind, Unit};
     let mut words = vec![];
@@ -2751,7 +2760,8 @@ fn setting(p: &mut P) -> R<(usize, f64)> {
         return p.err(if close.is_empty() {
             format!("réglage « {} » inconnu ; réglages : {}", words.join(" "), all.join(", "))
         } else {
-            format!("réglage « {} » inconnu : {} ? (tous les réglages : docs/EXPERIENCES.md, « Réglages »)", words.join(" "), close.join(", "))
+            let (w, c) = (words.join(" "), close.join(", "));
+            format!("réglage « {w} » inconnu : {c} ? (tous les réglages : docs/EXPERIENCES.md, « Réglages »)")
         });
     };
     if !p.eat(&Tok::Eq) {
@@ -2773,6 +2783,7 @@ fn setting(p: &mut P) -> R<(usize, f64)> {
                 Unit::Seconds => p.opt_unit(Dim::Time, v)?.0,
                 Unit::Speed => p.opt_unit(Dim::Speed, v)?.0,
                 Unit::Power => p.opt_unit(Dim::Power, v)?.0,
+                Unit::Kelvin => p.opt_unit(Dim::Temp, v)?.0,
                 Unit::KelvinGap => {
                     // un écart : K seulement (« °C » ajouterait 273.15)
                     if p.peek_w().is_some_and(|w| w != "k" && unit_of(w).is_some()) {

@@ -18,6 +18,8 @@ pub enum Unit {
     Speed,
     /// ÉCART de température (K seulement : « 4 °C » serait une température, pas un écart)
     KelvinGap,
+    /// température (K ; °C écrits)
+    Kelvin,
     /// puissance volumique (W/m³)
     Power,
     /// nombre par m³ (sans unité écrite)
@@ -33,7 +35,7 @@ impl Unit {
             Unit::None => "",
             Unit::Seconds => "s",
             Unit::Speed => "m/s",
-            Unit::KelvinGap => "K",
+            Unit::KelvinGap | Unit::Kelvin => "K",
             Unit::Power => "W/m³",
             Unit::PerM3 => "/m³",
             Unit::Cells => "mailles",
@@ -111,7 +113,11 @@ macro_rules! flag {
 }
 
 macro_rules! setting {
-    ($name:literal, [$($alias:literal),*], $group:expr, $label:literal, $unit:expr, $kind:expr, $on:expr, $acc:expr, $help:literal) => {
+    (
+        $name:literal, [$($alias:literal),*], $group:expr, $label:literal,
+        $unit:expr, $kind:expr, $on:expr, $acc:expr,
+        $help:literal $(,)?
+    ) => {
         Setting {
             name: $name,
             aliases: &[$($alias),*],
@@ -128,6 +134,7 @@ macro_rules! setting {
 }
 
 const STEP: &str = "Pas de temps";
+const GUARDS: &str = "Garde-fous";
 const PRESSURE: &str = "Pression et fermeture";
 const TRANSPORT: &str = "Transport";
 const LAWS: &str = "Lois";
@@ -135,93 +142,230 @@ const FLAMES: &str = "Flammes";
 const BOILING: &str = "Ébullition";
 const HEATING: &str = "Chauffage";
 
-static TABLE: [Setting; 39] = [
+static TABLE: [Setting; 42] = [
     // ---- pas de temps
-    setting!("cfl", ["courant"], STEP, "Nombre de Courant de l'écoulement", Unit::None, real(0.01, 1.0), Where::Both, num!(cfl),
-        "dt ≤ cfl · dx / u_max (vitesse du fluide et de la surface des corps qui bougent)"),
-    setting!("cfl_flamme", [], STEP, "Nombre de Courant des flammes", Unit::None, real(0.01, 1.0), Where::Both, num!(cfl_flame),
-        "flamme présente : dt ≤ cfl_flamme · dx / vitesse_flamme"),
-    setting!("vitesse_flamme", [], STEP, "Vitesse d'expansion d'une flamme (borne du pas)", Unit::Speed, real_log(0.01, 100.0), Where::Both,
-        num!(flame_speed_floor), "vitesse de la borne de pas des flammes, ≈ (σ − 1) S_L d'une flamme d'hydrocarbure ou d'hydrogène"),
-    setting!("cfl_corps", [], STEP, "Nombre de Courant des corps libres", Unit::None, real(0.01, 1.0), Where::Cpu, num!(cfl_bodies),
-        "la surface d'un corps libre ne parcourt pas plus de cfl_corps maille par pas (rotation comprise)"),
-    setting!("pas_par_période_ressort", ["pas_ressort"], STEP, "Pas par période d'un ressort", Unit::None, real(4.0, 1000.0), Where::Cpu,
-        num!(spring_steps), "au moins ce nombre de pas par période propre d'un ressort (raideur explicite)"),
-    setting!("cfl_grains", [], STEP, "Nombre de Courant des grains et de la percolation", Unit::None, real(0.05, 1.0), Where::Both,
-        num!(cfl_grains), "dt ≤ cfl_grains · dx / (dérive des grains ou vitesse de Darcy)"),
-    setting!("cfl_capillaire", ["sécurité_capillaire"], STEP, "Facteur de la borne capillaire", Unit::None, real(0.01, 1.0), Where::Both,
-        num!(cap_safety), "facteur de la borne de Brackbill, dt ≤ f · √((ρ₁ + ρ₂) dx³ / (4π σ))"),
-    setting!("cfl_refus", [], STEP, "Nombre de Courant de refus d'un pas", Unit::None, real(1.0, 100.0), Where::Both, num!(cfl_reject),
-        "un pas dont les vitesses dépassent ce nombre de Courant est refait (dt / 4)"),
-    setting!("pas_max", [], STEP, "Pas de temps maximal", Unit::Seconds, real_log(1e-9, 1.0), Where::Both, num!(dt_max),
-        "aussi « pas max <durée> »"),
-    setting!("limite_vitesse", [], STEP, "Vitesse aberrante", Unit::Speed, real_log(1.0, 1e5), Where::Both, num!(speed_limit),
-        "un pas qui produit une vitesse plus grande est jugé aberrant et refait en sous-pas"),
+    setting!(
+        "cfl", ["courant"], STEP, "Nombre de Courant de l'écoulement",
+        Unit::None, real(0.01, 1.0), Where::Both, num!(cfl),
+        "dt ≤ cfl · dx / u_max (vitesse du fluide et de la surface des corps qui bougent)",
+    ),
+    setting!(
+        "cfl_flamme", [], STEP, "Nombre de Courant des flammes",
+        Unit::None, real(0.01, 1.0), Where::Both, num!(cfl_flame),
+        "flamme présente : dt ≤ cfl_flamme · dx / vitesse_flamme",
+    ),
+    setting!(
+        "vitesse_flamme", [], STEP, "Vitesse d'expansion d'une flamme (borne du pas)",
+        Unit::Speed, real_log(0.01, 100.0), Where::Both, num!(flame_speed_floor),
+        "vitesse de la borne de pas des flammes, ≈ (σ − 1) S_L d'une flamme d'hydrocarbure ou d'hydrogène",
+    ),
+    setting!(
+        "cfl_corps", [], STEP, "Nombre de Courant des corps libres",
+        Unit::None, real(0.01, 1.0), Where::Cpu, num!(cfl_bodies),
+        "la surface d'un corps libre ne parcourt pas plus de cfl_corps maille par pas (rotation comprise)",
+    ),
+    setting!(
+        "pas_par_période_ressort", ["pas_ressort"], STEP, "Pas par période d'un ressort",
+        Unit::None, real(4.0, 1000.0), Where::Cpu, num!(spring_steps),
+        "au moins ce nombre de pas par période propre d'un ressort (raideur explicite)",
+    ),
+    setting!(
+        "cfl_grains", [], STEP, "Nombre de Courant des grains et de la percolation",
+        Unit::None, real(0.05, 1.0), Where::Both, num!(cfl_grains),
+        "dt ≤ cfl_grains · dx / (dérive des grains ou vitesse de Darcy)",
+    ),
+    setting!(
+        "cfl_capillaire", ["sécurité_capillaire"], STEP, "Facteur de la borne capillaire",
+        Unit::None, real(0.01, 1.0), Where::Both, num!(cap_safety),
+        "facteur de la borne de Brackbill, dt ≤ f · √((ρ₁ + ρ₂) dx³ / (4π σ))",
+    ),
+    setting!(
+        "cfl_acoustique", [], STEP, "Nombre de Courant acoustique (0 : sans)",
+        Unit::None, real(0.0, 10.0), Where::Both, num!(cfl_acoustic),
+        "en option : (u_max + c_max) dt/dx ≤ cfl_acoustique, le son résolu en temps (chocs, ondes) ; 0 : sans borne, le son étant \
+         implicite",
+    ),
+    setting!(
+        "cfl_refus", [], STEP, "Nombre de Courant de refus d'un pas",
+        Unit::None, real(1.0, 100.0), Where::Both, num!(cfl_reject),
+        "un pas dont les vitesses dépassent ce nombre de Courant est refait (dt / 4)",
+    ),
+    setting!(
+        "pas_max", [], STEP, "Pas de temps maximal",
+        Unit::Seconds, real_log(1e-9, 1.0), Where::Both, num!(dt_max),
+        "aussi « pas max <durée> »",
+    ),
+    setting!(
+        "limite_vitesse", [], STEP, "Vitesse aberrante",
+        Unit::Speed, real_log(1.0, 1e5), Where::Both, num!(speed_limit),
+        "un pas qui produit une vitesse plus grande est jugé aberrant et refait en sous-pas",
+    ),
+    // ---- garde-fous
+    setting!(
+        "température_min", [], GUARDS, "Température minimale d'un état valide",
+        Unit::Kelvin, real(1.0, 300.0), Where::Both, num!(t_min),
+        "un pas qui laisse une maille fluide plus froide est refait en sous-pas",
+    ),
+    setting!(
+        "température_max", [], GUARDS, "Température maximale d'un état valide",
+        Unit::Kelvin, real_log(1000.0, 1e5), Where::Both, num!(t_max),
+        "un pas qui laisse une maille fluide plus chaude est refait en sous-pas (un choc de Mach 10 dans l'air à 293 K le porte à \
+         6000 K)",
+    ),
     // ---- pression et fermeture
-    setting!("tolérance_pression", [], PRESSURE, "Tolérance de la pression", Unit::None, real_log(1e-14, 1e-3), Where::Both,
-        num!(pressure_tol), "résidu relatif du gradient conjugué de la pression (au moins 1e-6 sur le GPU, en f32)"),
-    setting!("itérations_pression", [], PRESSURE, "Itérations maximales de la pression", Unit::None, int(10.0, 100000.0), Where::Both,
-        count!(pressure_max_iter), "plafond d'itérations du gradient conjugué de la pression"),
-    setting!("multigrille", [], PRESSURE, "Pression : multigrille", Unit::None, Kind::Bool, Where::Cpu, flag!(multigrid),
-        "préconditionneur multigrille (sinon Cholesky incomplet, ~10 fois plus d'itérations) ; le GPU est toujours en multigrille"),
-    setting!("relaxation_fermeture", [], PRESSURE, "Correction d'une grosse erreur de fermeture", Unit::None, real(0.01, 1.0), Where::Both,
-        num!(closure_relax), "part d'une grosse erreur de fermeture volumique (> 0.1) corrigée par pas dans un liquide (1 : tout en un pas)"),
-    setting!("itérations_frottement", [], PRESSURE, "Itérations maximales du frottement des grains", Unit::None, int(10.0, 100000.0),
-        Where::Both, count!(friction_max_iter), "plafond d'itérations du gradient conjugué du frottement des grains"),
+    setting!(
+        "tolérance_pression", [], PRESSURE, "Tolérance de la pression",
+        Unit::None, real_log(1e-14, 1e-3), Where::Both, num!(pressure_tol),
+        "résidu relatif du gradient conjugué de la pression (au moins 1e-6 sur le GPU, en f32)",
+    ),
+    setting!(
+        "itérations_pression", [], PRESSURE, "Itérations maximales de la pression",
+        Unit::None, int(10.0, 100000.0), Where::Both, count!(pressure_max_iter),
+        "plafond d'itérations du gradient conjugué de la pression",
+    ),
+    setting!(
+        "multigrille", [], PRESSURE, "Pression : multigrille",
+        Unit::None, Kind::Bool, Where::Cpu, flag!(multigrid),
+        "préconditionneur multigrille (sinon Cholesky incomplet, ~10 fois plus d'itérations) ; le GPU est toujours en multigrille",
+    ),
+    setting!(
+        "relaxation_fermeture", [], PRESSURE, "Correction d'une grosse erreur de fermeture",
+        Unit::None, real(0.01, 1.0), Where::Both, num!(closure_relax),
+        "part d'une grosse erreur de fermeture volumique (> 0.1) corrigée par pas dans un liquide (1 : tout en un pas)",
+    ),
+    setting!(
+        "itérations_frottement", [], PRESSURE, "Itérations maximales du frottement des grains",
+        Unit::None, int(10.0, 100000.0), Where::Both, count!(friction_max_iter),
+        "plafond d'itérations du gradient conjugué du frottement des grains",
+    ),
     // ---- transport
-    setting!("transport_conservatif", ["quantité_de_mouvement_conservative"], TRANSPORT, "Quantité de mouvement conservative", Unit::None,
-        Kind::Bool, Where::Both, flag!(conservative_momentum), "transport de la quantité de mouvement par les flux de masse (sinon semi-lagrangien)"),
-    setting!("maccormack", [], TRANSPORT, "MacCormack (semi-lagrangien)", Unit::None, Kind::Bool, Where::Both, flag!(maccormack),
-        "semi-lagrangien moins diffusif, qui crée de l'énergie cinétique entre l'eau et l'air (sans transport conservatif seulement)"),
-    setting!("prédicteur_correcteur", [], TRANSPORT, "Prédicteur-correcteur", Unit::None, Kind::Bool, Where::Both,
-        flag!(predictor_corrector), "masses et énergie transportées par la moyenne des vitesses du début et de la fin du pas (≈ 2 fois plus lent)"),
-    setting!("chaleur_cinétique", ["énergie_cinétique_du_schéma"], TRANSPORT, "Énergie cinétique du schéma rendue en chaleur", Unit::None,
-        Kind::Bool, Where::Both, flag!(kinetic_heat), "l'énergie cinétique que le transport et la projection perdent ou créent va à l'énergie interne"),
-    setting!("viscosité_implicite", [], TRANSPORT, "Viscosité implicite", Unit::None, Kind::Bool, Where::Both, flag!(implicit_viscosity),
-        "la part de la viscosité au-delà de la borne explicite est résolue implicitement (un fluide très visqueux ne réduit plus le pas)"),
+    setting!(
+        "transport_conservatif", ["quantité_de_mouvement_conservative"], TRANSPORT, "Quantité de mouvement conservative",
+        Unit::None, Kind::Bool, Where::Both, flag!(conservative_momentum),
+        "transport de la quantité de mouvement par les flux de masse (sinon semi-lagrangien)",
+    ),
+    setting!(
+        "maccormack", [], TRANSPORT, "MacCormack (semi-lagrangien)",
+        Unit::None, Kind::Bool, Where::Both, flag!(maccormack),
+        "semi-lagrangien moins diffusif, qui crée de l'énergie cinétique entre l'eau et l'air (sans transport conservatif \
+         seulement)",
+    ),
+    setting!(
+        "prédicteur_correcteur", [], TRANSPORT, "Prédicteur-correcteur",
+        Unit::None, Kind::Bool, Where::Both, flag!(predictor_corrector),
+        "masses et énergie transportées par la moyenne des vitesses du début et de la fin du pas (≈ 2 fois plus lent)",
+    ),
+    setting!(
+        "chaleur_cinétique", ["énergie_cinétique_du_schéma"], TRANSPORT, "Énergie cinétique du schéma rendue en chaleur",
+        Unit::None, Kind::Bool, Where::Both, flag!(kinetic_heat),
+        "l'énergie cinétique que le transport et la projection perdent ou créent va à l'énergie interne",
+    ),
+    setting!(
+        "viscosité_implicite", [], TRANSPORT, "Viscosité implicite",
+        Unit::None, Kind::Bool, Where::Both, flag!(implicit_viscosity),
+        "la part de la viscosité au-delà de la borne explicite est résolue implicitement (un fluide très visqueux ne réduit plus \
+         le pas)",
+    ),
     // ---- lois
-    setting!("tension_de_surface", ["capillarité"], LAWS, "Tension de surface", Unit::None, Kind::Bool, Where::Both,
-        flag!(surface_tension), "tension de surface des liquides"),
-    setting!("viscosité", [], LAWS, "Viscosité", Unit::None, Kind::Bool, Where::Both, flag!(viscous), "viscosité des fluides"),
-    setting!("conduction", [], LAWS, "Conduction thermique", Unit::None, Kind::Bool, Where::Both, flag!(conduction),
-        "conduction de la chaleur dans les fluides et les solides"),
-    setting!("changements_d_état", ["changement_de_phase", "changements_de_phase"], LAWS, "Changements d'état", Unit::None, Kind::Bool,
-        Where::Both, flag!(phase_change), "ébullition, condensation, cavitation, évaporation, gel et fusion"),
-    setting!("chimie", ["réactions"], LAWS, "Réactions chimiques", Unit::None, Kind::Bool, Where::Both, flag!(chemistry),
-        "cinétique chimique (flammes, explosions, poudres)"),
-    setting!("rayonnement", [], LAWS, "Rayonnement des gaz chauds", Unit::None, Kind::Bool, Where::Both, flag!(radiation),
-        "rayonnement de H2O et CO2, optiquement mince (actif par défaut quand il y a des réactions)"),
-    setting!("percolation", [], LAWS, "Percolation", Unit::None, Kind::Bool, Where::Both, flag!(percolation),
-        "le fluide traverse les lits de grains tassés et les grilles"),
-    setting!("échange_entre_phases", [], LAWS, "Échange de chaleur entre phases (×)", Unit::None,
-        Kind::Real { min: 0.0, max: 1e6, log: true, infinite: true }, Where::Both, num!(phase_heat_exchange),
-        "facteur de l'échange entre les groupes d'une maille mixte (1 : conduction à travers la demi-épaisseur de chaque phase ; 0 : aucun ; \
-         infini : une seule température par maille)"),
+    setting!(
+        "tension_de_surface", ["capillarité"], LAWS, "Tension de surface",
+        Unit::None, Kind::Bool, Where::Both, flag!(surface_tension),
+        "tension de surface des liquides",
+    ),
+    setting!(
+        "viscosité", [], LAWS, "Viscosité",
+        Unit::None, Kind::Bool, Where::Both, flag!(viscous),
+        "viscosité des fluides",
+    ),
+    setting!(
+        "conduction", [], LAWS, "Conduction thermique",
+        Unit::None, Kind::Bool, Where::Both, flag!(conduction),
+        "conduction de la chaleur dans les fluides et les solides",
+    ),
+    setting!(
+        "changements_d_état", ["changement_de_phase", "changements_de_phase"], LAWS, "Changements d'état",
+        Unit::None, Kind::Bool, Where::Both, flag!(phase_change),
+        "ébullition, condensation, cavitation, évaporation, gel et fusion",
+    ),
+    setting!(
+        "chimie", ["réactions"], LAWS, "Réactions chimiques",
+        Unit::None, Kind::Bool, Where::Both, flag!(chemistry),
+        "cinétique chimique (flammes, explosions, poudres)",
+    ),
+    setting!(
+        "rayonnement", [], LAWS, "Rayonnement des gaz chauds",
+        Unit::None, Kind::Bool, Where::Both, flag!(radiation),
+        "rayonnement de H2O et CO2, optiquement mince (actif par défaut quand il y a des réactions)",
+    ),
+    setting!(
+        "percolation", [], LAWS, "Percolation",
+        Unit::None, Kind::Bool, Where::Both, flag!(percolation),
+        "le fluide traverse les lits de grains tassés et les grilles",
+    ),
+    setting!(
+        "échange_entre_phases", [], LAWS, "Échange de chaleur entre phases (×)",
+        Unit::None, Kind::Real { min: 0.0, max: 1e6, log: true, infinite: true }, Where::Both, num!(phase_heat_exchange),
+        "facteur de l'échange entre les groupes d'une maille mixte (1 : conduction à travers la demi-épaisseur de chaque phase ; \
+         0 : aucun ; infini : une seule température par maille)",
+    ),
     // ---- flammes
-    setting!("sous_pas_flamme", [], FLAMES, "Sous-pas du bloc thermique des flammes", Unit::None, int(1.0, 64.0), Where::Both,
-        count!(flame_thermo_substeps), "conduction, diffusion des espèces et chimie des flammes épaissies en autant de sous-pas"),
-    setting!("épaisseur_flamme", [], FLAMES, "Épaisseur des flammes", Unit::Cells, real(2.0, 30.0), Where::Both, num!(flame_resolution),
-        "épaisseur visée d'une flamme épaissie, en mailles"),
-    setting!("limite_volume_chimie", [], FLAMES, "Dilatation de la chimie par pas", Unit::None, real(0.01, 1.0), Where::Both,
-        num!(chem_volume_limit), "variation relative de volume que la chimie peut produire en un pas (au-delà, le pas diminue)"),
+    setting!(
+        "sous_pas_flamme", [], FLAMES, "Sous-pas du bloc thermique des flammes",
+        Unit::None, int(1.0, 64.0), Where::Both, count!(flame_thermo_substeps),
+        "conduction, diffusion des espèces et chimie des flammes épaissies en autant de sous-pas",
+    ),
+    setting!(
+        "épaisseur_flamme", [], FLAMES, "Épaisseur des flammes",
+        Unit::Cells, real(2.0, 30.0), Where::Both, num!(flame_resolution),
+        "épaisseur visée d'une flamme épaissie, en mailles",
+    ),
+    setting!(
+        "limite_volume_chimie", [], FLAMES, "Dilatation de la chimie par pas",
+        Unit::None, real(0.01, 1.0), Where::Both, num!(chem_volume_limit),
+        "variation relative de volume que la chimie peut produire en un pas (au-delà, le pas diminue)",
+    ),
     // ---- ébullition
-    setting!("limite_volume_ébullition", [], BOILING, "Vapeur créée par pas", Unit::None, real(0.01, 1.0), Where::Both,
-        num!(phase_volume_limit), "fraction du volume d'une maille que l'ébullition peut changer en vapeur en un pas"),
-    setting!("relaxation_ébullition", [], BOILING, "Temps de relaxation de l'ébullition", Unit::Seconds, real_log(1e-7, 1.0), Where::Both,
-        num!(phase_relaxation_time), "temps qui ramène la température vers la saturation (modèle de Lee)"),
-    setting!("surchauffe_nucléation", [], BOILING, "Surchauffe de nucléation", Unit::KelvinGap, real(0.0, 200.0), Where::Both,
-        num!(nucleation_superheat), "surchauffe d'un liquide sans vapeur au-delà de laquelle naissent des germes"),
-    setting!("fraction_germes", [], BOILING, "Vapeur des germes", Unit::None, real_log(1e-9, 0.1), Where::Both, num!(nucleation_alpha),
-        "fraction de vapeur créée à la nucléation"),
-    setting!("densité_germes", [], BOILING, "Densité des germes", Unit::PerM3, real_log(1.0, 1e20), Where::Both, num!(nuclei_density),
-        "nombre de bulles par m³ de liquide (Schnerr–Sauer)"),
-    setting!("surchauffe_ébullition", [], BOILING, "Surchauffe d'ébullition en volume", Unit::KelvinGap, real(0.0, 500.0), Where::Both,
-        num!(boil_superheat_max), "surchauffe au-delà de laquelle un liquide chauffé bout en volume (en dessous : métastable)"),
+    setting!(
+        "limite_volume_ébullition", [], BOILING, "Vapeur créée par pas",
+        Unit::None, real(0.01, 1.0), Where::Both, num!(phase_volume_limit),
+        "fraction du volume d'une maille que l'ébullition peut changer en vapeur en un pas",
+    ),
+    setting!(
+        "relaxation_ébullition", [], BOILING, "Temps de relaxation de l'ébullition",
+        Unit::Seconds, real_log(1e-7, 1.0), Where::Both, num!(phase_relaxation_time),
+        "temps qui ramène la température vers la saturation (modèle de Lee)",
+    ),
+    setting!(
+        "surchauffe_nucléation", [], BOILING, "Surchauffe de nucléation",
+        Unit::KelvinGap, real(0.0, 200.0), Where::Both, num!(nucleation_superheat),
+        "surchauffe d'un liquide sans vapeur au-delà de laquelle naissent des germes",
+    ),
+    setting!(
+        "fraction_germes", [], BOILING, "Vapeur des germes",
+        Unit::None, real_log(1e-9, 0.1), Where::Both, num!(nucleation_alpha),
+        "fraction de vapeur créée à la nucléation",
+    ),
+    setting!(
+        "densité_germes", [], BOILING, "Densité des germes",
+        Unit::PerM3, real_log(1.0, 1e20), Where::Both, num!(nuclei_density),
+        "nombre de bulles par m³ de liquide (Schnerr–Sauer)",
+    ),
+    setting!(
+        "surchauffe_ébullition", [], BOILING, "Surchauffe d'ébullition en volume",
+        Unit::KelvinGap, real(0.0, 500.0), Where::Both, num!(boil_superheat_max),
+        "surchauffe au-delà de laquelle un liquide chauffé bout en volume (en dessous : métastable)",
+    ),
     // ---- chauffage (« chauffer … à T »)
-    setting!("chauffage_temps", [], HEATING, "Temps de chauffe d'une cible", Unit::Seconds, real_log(1e-5, 100.0), Where::Both,
-        num!(heat_tau), "constante de temps d'un chauffage vers une température (« chauffer … à T »)"),
-    setting!("chauffage_puissance_max", [], HEATING, "Puissance maximale d'un chauffage", Unit::Power, real_log(1.0, 1e12), Where::Both,
-        num!(heat_power_max), "puissance volumique maximale d'un chauffage vers une température"),
+    setting!(
+        "chauffage_temps", [], HEATING, "Temps de chauffe d'une cible",
+        Unit::Seconds, real_log(1e-5, 100.0), Where::Both, num!(heat_tau),
+        "constante de temps d'un chauffage vers une température (« chauffer … à T »)",
+    ),
+    setting!(
+        "chauffage_puissance_max", [], HEATING, "Puissance maximale d'un chauffage",
+        Unit::Power, real_log(1.0, 1e12), Where::Both, num!(heat_power_max),
+        "puissance volumique maximale d'un chauffage vers une température",
+    ),
 ];
 
 /// Tous les réglages, dans l'ordre de la documentation.
@@ -258,7 +402,9 @@ pub fn near(name: &str) -> Vec<&'static str> {
 impl Setting {
     /// Valeur acceptée ? Sinon le message (bornes).
     pub fn check(&self, v: f64) -> Result<(), String> {
-        let bad = |min: f64, max: f64| format!("réglage « {} » = {} : il faut une valeur entre {} et {}", self.name, fmt(v), fmt(min), fmt(max));
+        let bad = |min: f64, max: f64| {
+            format!("réglage « {} » = {} : il faut une valeur entre {} et {}", self.name, fmt(v), fmt(min), fmt(max))
+        };
         match self.kind {
             Kind::Bool => Ok(()),
             Kind::Real { min, max, infinite, .. } => {
@@ -284,7 +430,9 @@ impl Setting {
             Kind::Bool => (if v != 0.0 { "oui" } else { "non" }).into(),
             _ if v == f64::INFINITY => "infini".into(),
             _ => match self.unit {
-                Unit::Seconds | Unit::Speed | Unit::KelvinGap | Unit::Power => format!("{} {}", fmt(v), self.unit.symbol().replace('³', "3")),
+                Unit::Seconds | Unit::Speed | Unit::KelvinGap | Unit::Kelvin | Unit::Power => {
+                    format!("{} {}", fmt(v), self.unit.symbol().replace('³', "3"))
+                }
                 _ => fmt(v),
             },
         }
@@ -337,8 +485,8 @@ pub fn protocol_text(sim: &MultiphaseSim, default: &MultiphaseSim) -> String {
     out
 }
 
-/// Tableau Markdown des réglages (EXPERIENCES.md, « Réglages du solveur ») : nom et autres noms, défaut, bornes, où, effet ; réécrit
-/// par `cargo test --release print_settings_table -- --ignored --nocapture`.
+/// Tableau Markdown des réglages (EXPERIENCES.md, « Réglages du solveur ») : nom et autres noms, défaut, bornes, où, effet ;
+/// réécrit par `cargo test --release print_settings_table -- --ignored --nocapture`.
 pub fn markdown_table(default: &MultiphaseSim) -> String {
     let mut out = String::from("| Réglage | Défaut | Valeurs | Effet |\n|---|---|---|---|\n");
     let mut group = "";
@@ -357,7 +505,9 @@ pub fn markdown_table(default: &MultiphaseSim) -> String {
         };
         let range = match s.kind {
             Kind::Bool => "oui, non".to_string(),
-            Kind::Real { min, max, infinite, .. } => format!("{} à {}{}", fmt(min), unit(max), if infinite { ", infini" } else { "" }),
+            Kind::Real { min, max, infinite, .. } => {
+                format!("{} à {}{}", fmt(min), unit(max), if infinite { ", infini" } else { "" })
+            }
             Kind::Int { min, max } => format!("entier, {} à {}", fmt(min), fmt(max)),
         };
         let d = (s.get)(default);

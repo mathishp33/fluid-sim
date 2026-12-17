@@ -103,16 +103,48 @@ Riemann est déjà dans les essais).
     f32 ont été revus (somme des pas d'une série, conduction entre deux couches à 1e-4 K d'écart).
   - Validation : Sod en essai, plateau et ρ derrière le choc à 1e-4, choc à une maille, quantité de mouvement, masse et énergie à
     1e-12.
-- **S2 — Borne acoustique du pas**, en option : dt ≤ C_ac dx/(|u| + c), c tiré de κ_eff dans chaque maille (relevé à la
-  projection).
-- **S3 — Chocs forts.**
-  - Revoir les bornes : `speed_limit` réglable (ou relative à c) ; bornes de T prises des tables des matériaux ; écrêtages du
-    travail de pression réservés aux mailles presque vides ; Newton (4 itérations) dans les fortes compressions.
-  - Essais : tubes à choc de Mach 3 et Mach 10, problème « 1-2-3 » (deux détentes, quasi-vide : `P_FLOOR`, `T_PW_MIN`).
-- **S4 — Bords supersoniques**, choisis d'après le Mach normal local :
-  - entrée : ρ, u et T imposés (réserve et faces à vitesse imposée existent) ;
-  - sortie : rien d'imposé (δp à gradient nul, masse et énergie sortent par le transport amont) ;
-  - le bord ouvert subsonique reste tel quel.
+- **S2 — Borne acoustique du pas. Faite le 2026-12-17**, en option (`réglage cfl_acoustique = C`, 0 par défaut), CPU et GPU :
+  (u_max + c_max) dt/dx ≤ C, c² = place/(ρ κ_eff), κ_eff de la dernière projection (avant elle : celui de la fermeture à l'état
+  présent, chaque groupe adiabatique, envoyé au GPU avec l'état).
+  - Tubes à choc à C = 0.5, 400 mailles par mètre (`mp_acoustic_tests.rs`) :
+
+    | tube | plateau p | plateau u | ρ derrière le choc | ρ du gaz détendu | choc | contact | pas refaits |
+    |------|-----------|-----------|--------------------|------------------|------|---------|-------------|
+    | Sod | +0.002 % | −0.02 % | −0.01 % | −0.53 % | 0.2 maille | 0.4 maille | 0 |
+    | Lax | −0.01 % | −0.002 % | −0.002 % | −0.04 % | 0.2 maille | 0.4 maille | 0 |
+    | Mach 3 (60 bar à 1172 K contre 1 bar) | +0.04 % | +0.01 % | +0.01 % | −0.95 % | 0.5 maille | — | 1 (départ) |
+
+    Masse et énergie à l'arrondi (1e-13), quantité de mouvement égale à l'impulsion des parois (3e-9 pour Lax). GPU : Sod de
+    200 mailles en 142 pas (CPU 141), plateau à −0.02 %.
+  - **Une limite trouvée** (pour S3) : le travail de pression du pas, −p^(n+1) ΔV, chauffe un gaz comprimé linéairement en p, et
+    borne la compression d'une maille en un pas à γ/(γ − 1) ≈ 3.5 (le volume d'un gaz parfait tend vers (R/c_p) V₀ quand p
+    croît). À la membrane du tube de Mach 3 (60 bar contre 1), le gaz moteur qui entre dans la première maille d'air y occupe,
+    à sa pression, 7 fois sa place : aucune pression ne ferme le volume, Newton s'emballe (90 bar, 1660 m/s), le pas est refusé
+    (vitesse aberrante) et refait au quart. Le résultat final reste juste.
+- **S3 — Chocs forts. Fait le 2026-12-17**, CPU et GPU.
+  - Bornes réglables : `limite_vitesse` (1000 m/s par défaut), `température_min` et `température_max` (50 et 5000 K).
+  - Borne acoustique active, un écrêtage du travail de pression (dt ∇·u au-delà de ±50 %, T de −50 % / +100 % en un pas) hors
+    d'une maille presque vide (capacité sous 1e-3 de celle de l'ambiant) rend le pas invalide : il est refait au quart au lieu
+    de perdre de l'énergie. C'est la compression d'une maille en un pas, bornée à γ/(γ − 1) (S2), qui ne se résout pas ; les
+    mailles presque vides (traces, cavités) gardent leurs bornes. Sans borne acoustique, rien ne change.
+  - Newton reste à 4 itérations : à pas acoustique, il converge (aucun plafond atteint dans les essais).
+  - Essais (400 mailles par mètre, C = 0.5) :
+    - choc réfléchi de Mach 10 : air à 2830 m/s (Mach 8.3) qui entre par une entrée supersonique et frappe une paroi ; derrière le
+      choc, 116 bar et 5958 K (exact 5960) : plateau de pression −0.34 %, masse volumique −0.26 %, choc à 0.2 maille, masse entrée
+      comptée à 1e-14, aucun pas refait ;
+    - problème « 1-2-3 » (Toro, essai 2, à 0.25 kg/m³ et 0.4 bar : deux détentes à ±1265 m/s, p* = 190 Pa au milieu) : écarts L1
+      de 1.4 % (p) et 0.8 % (u), milieu à 167 Pa (schéma du premier ordre), masse sortie comptée à 1e-15.
+  - GPU : mêmes essais à 200 mailles, plateaux et quasi-vide comme sur le CPU (Mach 10 : 1.1620e7 Pa contre 1.1630e7, 5985 K).
+- **S4 — Bords supersoniques. Fait le 2026-12-17**, CPU et GPU :
+  - entrée : `bord … entrée (vx, vy) à T à p` — la pression fixe la masse volumique ρ(p, T) du fluide entrant, tout l'état est
+    imposé ;
+  - sortie : `bord … sortie libre` — chaque face du bord prend la vitesse sortante de sa voisine intérieure au début du pas, rien
+    d'imposé (δp à gradient nul, masse et énergie sortent par le transport) ;
+  - le bord ouvert (subsonique) reste tel quel ; le choix entre les deux est laissé au protocole (un choix maille par maille d'après
+    le Mach normal demanderait des conditions mêlées Dirichlet / Neumann sur un même côté, jusque dans le multigrille) ;
+  - essais : canal à Mach 2 parti de 0.9 bar qui prend et garde l'état de l'entrée (1e-7), sorties libres du « 1-2-3 » (l'écart
+    décroît jusqu'au bord, rien n'est réfléchi ; la détente de droite s'étale en aval par le balayage PLIC dans l'ordre des
+    indices, −3e-3 à 12 mailles du bord contre −6e-5 à gauche).
 - **S5 — Validations 2D** :
   - choc oblique sur un dièdre (relation θ–β–M) ;
   - marche à Mach 3 (Woodward & Colella 1984, demande S4) ;
@@ -176,9 +208,9 @@ Riemann est déjà dans les essais).
 ### 5. Ordre proposé
 
 1. S1 (une masse de face), avec Sod en essai : fait le 2026-12-16.
-2. S2 / A2 (borne acoustique), puis les tubes de Lax et de Mach 3 en essais.
+2. S2 / A2 (borne acoustique), puis les tubes de Lax et de Mach 3 en essais : fait le 2026-12-17.
 3. A1, A3, A4 (schéma θ, bord à impédance, spectre et WAV), et A5.
-4. S3, S4 (chocs forts, bords supersoniques), puis S5 (dièdre, marche, tuyère, jet).
+4. S3, S4 (chocs forts, bords supersoniques) : faits le 2026-12-17 ; puis S5 (dièdre, marche, tuyère, jet).
 5. Le miroir GPU à chaque étape.
 6. Plus tard : axisymétrie, NASG, Ffowcs Williams–Hawkings.
 

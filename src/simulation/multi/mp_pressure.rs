@@ -1159,6 +1159,8 @@ let corr = closure_correction(f, gas_ids.iter().map(|&k| self.alpha[k][c]).sum()
         }
         self.last_newton_iters = newton;
         self.pressure_clamped = clamped;
+        // (vitesse du son du schéma, pour la borne acoustique du pas suivant : `max_sound_speed`)
+        self.sound_kappa = kappa;
         // vitesses de face finales, avec la vitesse des corps du début de la projection (voir plus haut)
         let (uf, vf) = self.face_velocities(us, vs, &total(&pk, &sig), dt);
         // corps : vitesse des corps libres pour le pas suivant, force du fluide sur chacun
