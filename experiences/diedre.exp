@@ -14,6 +14,6 @@ paramètre DUREE = 4 ms
 départ scénario "cuve vide" grille $NX x $NY maille $MAILLE gravité 0
 inclure "composants/soufflerie_supersonique.exp" avec MACH = $MACH, T = 293.15, P = 1 bar
 corps polygone ($X0, 0) ($(NX * MAILLE), 0) ($(NX * MAILLE), $((NX * MAILLE - X0) * tan(ANGLE * pi / 180))) "acier"
-mesurer toutes les 0.25 ms : p en ($(X0 + 0.3), $(0.15 * tan(ANGLE * pi / 180) + 0.02)) comme "p sur la rampe", p en ($(X0 / 2), 0.25) comme "p amont"
+mesurer toutes les 0.25 ms : p en ($(X0 + 0.3), $(0.3 * tan(ANGLE * pi / 180) + 0.02)) comme "p sur la rampe", p en ($(X0 / 2), 0.25) comme "p amont"
 simuler $DUREE
 sauver image "pression" pression
