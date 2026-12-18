@@ -558,6 +558,7 @@ allées au bout. `--sortie` change la racine des résultats ; `--fils` fixe le n
   Deux corps de groupes de contact différents se traversent, mais restent dans le même plan pour le fluide : l'air pris entre eux
   se comprime ou s'échappe, un liquide ne passe que par les côtés — un bloc qui tombe à plat dans l'eau sur un bloc d'un autre
   groupe reste porté par la lame qu'il emprisonne, deux bras qui se croisent dans l'eau en chassent l'eau et sont très freinés.
-  Chaque corps a une température, qui échange avec le fluide qui le borde (SOLID.md § 6.4) ; la convection naturelle autour d'un
-  corps reste sous-résolue à 10 mailles par diamètre (échange 3 à 6 fois trop faible). La traînée d'un corps n'est
+  Chaque corps a une température, qui échange avec le fluide qui le borde (SOLID.md § 6.4) ; quand la couche limite est plus fine
+  que la maille, l'échange prend une loi de paroi (corrélations du cylindre) : à 10 mailles par diamètre, 20 à 30 % sous la
+  corrélation (4 à 6 fois avant le 2026-12-18). La traînée d'un corps n'est
   qu'approchée à 10 mailles par diamètre (disque à Re = 20 : −3 % fixe, −4 % tiré, SOLID.md § 8).

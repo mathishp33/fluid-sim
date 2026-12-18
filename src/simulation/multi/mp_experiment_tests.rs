@@ -5334,3 +5334,69 @@ grille chaude rect (0.02, 0) (0.025, 0.02) à 900 K fils 0.3 mm écart 1 mm
         assert!(e[0].msg.contains(what), "{bad} : {e:?}");
     }
 }
+
+/// Diagnostic du jet d'une réserve d'air (1.5 bar, 20 °C, 1 maille de 1 cm) dans une boîte d'air à 1 atm : bilan pas à pas de la
+/// face de sortie droite (vitesse, pressions de la réserve et des mailles en aval, vitesse de Bernoulli). `cargo test --release
+/// reserve_jet_diag -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn reserve_jet_diag() {
+    // (maille `MP_RJ_DX` cm, 1 par défaut ; la réserve garde 1 cm de côté)
+    let dx: f64 = std::env::var("MP_RJ_DX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let n = (40.0 / dx).round() as usize;
+    let text = format!(
+        "départ scénario \"cuve vide\" grille {n} x {n} maille {dx} cm gravité 0
+bord haut mur
+émetteur rect (0.195, 0.195) (0.205, 0.205) \"air\" à 20 °C à 1.5 bar
+simuler 1 s
+"
+    );
+    let mut r = Runner::new(proto(&text), Path::new("."), None, Some(false)).unwrap();
+    r.advance(Duration::from_secs(0));
+    let s = &mut r.sim;
+    // vitesse la plus grande, et pression la plus basse, au fil du remplissage (2 ms)
+    let (mut umax, mut pmin, mut tmax) = (0.0f64, f64::MAX, 0.0);
+    while s.time < 2e-3 && !s.diverged {
+        s.step();
+        let u = (0..s.u.len()).map(|k| s.u[k].abs()).chain((0..s.v.len()).map(|k| s.v[k].abs())).fold(0.0f64, f64::max);
+        if u > umax {
+            umax = u;
+            tmax = s.time;
+            pmin = (0..s.nx * s.ny).map(|c| s.p[c]).fold(f64::MAX, f64::min);
+        }
+    }
+    eprintln!("maille {dx} cm : vitesse la plus grande {umax:.1} m/s à {:.2} ms (pression la plus basse alors {pmin:.0} Pa) ; {} pas", 1e3 * tmax, s.step_count);
+}
+
+/// Diagnostic : tube de 60 cm (maille 1 cm, 4 de haut, murs en haut et en bas) alimenté à gauche par une réserve d'air à 1.5 bar
+/// sur toute sa hauteur, ouvert à droite sur 1 atm : vitesse établie le long du tube (isentropique : 250 m/s ; Bernoulli à ρ de la
+/// réserve : 237). `cargo test --release reserve_tube_diag -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn reserve_tube_diag() {
+    let text = "départ scénario \"cuve vide\" grille 60 x 4 maille 1 cm gravité 0
+bord haut mur
+bord bas mur
+bord gauche mur
+bord droite ouvert
+émetteur rect (0, 0) (0.01, 0.04) \"air\" à 20 °C à 1.5 bar
+simuler 1 s
+";
+    let mut r = Runner::new(proto(text), Path::new("."), None, Some(false)).unwrap();
+    r.advance(Duration::from_secs(0));
+    let s = &mut r.sim;
+    let j = 1usize;
+    let t_end: f64 = std::env::var("MP_RT_T").ok().and_then(|v| v.parse().ok()).unwrap_or(20e-3);
+    while s.time < t_end && !s.diverged {
+        s.step();
+        if s.step_count % 200 == 0 {
+            let uf = |i: usize| s.u[s.uidx(i, j)];
+            let pc = |i: usize| s.p[s.idx(i, j)];
+            let tc = |i: usize| s.temp[s.idx(i, j)];
+            eprintln!(
+                "t {:.2} ms : u faces 1 {:.1} 2 {:.1} 5 {:.1} 30 {:.1} 59 {:.1} | p 0 {:.0} 1 {:.0} 5 {:.0} 30 {:.0} 59 {:.0} | T 30 {:.1} K",
+                1e3 * s.time, uf(1), uf(2), uf(5), uf(30), uf(59), pc(0), pc(1), pc(5), pc(30), pc(59), tc(30)
+            );
+        }
+    }
+}

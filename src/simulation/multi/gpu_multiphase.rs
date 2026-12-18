@@ -2457,7 +2457,7 @@ impl MultiphaseGpu {
             if bh.len() > cap || emax > self.bh_emax {
                 trace(&format!("corps en mouvement : table de chaleur tronquée ({} > {cap} ou {emax} > {})", bh.len(), self.bh_emax));
                 for k in 0..sim.bodies.len().min(self.nb_cap) {
-                    let fit = cap.saturating_sub(bh[4 * k] as usize) / 2;
+                    let fit = cap.saturating_sub(bh[4 * k] as usize) / BH_STRIDE;
                     bh[4 * k + 1] = (bh[4 * k + 1] as usize).min(fit).min(self.bh_emax) as f32;
                 }
             }
@@ -3255,23 +3255,26 @@ fn body_room_f32(frac: f64) -> f32 {
 }
 
 /// Tables de l'échange de chaleur des corps (T_BH, k_body_heat), pour `cap` corps au moins : par corps [début des entrées depuis T_BH,
-/// nombre, conductivité, capacité M c_p], puis les entrées (maille, longueur du bord dans la maille, `body_outline_cells`) ; et le plus
-/// grand nombre d'entrées d'un corps.
+/// nombre, conductivité, capacité M c_p], puis les entrées (maille, longueur du bord dans la maille, `body_outline_cells` ; maille
+/// lointaine ou −1, vitesse du corps au centre de la maille : `body_wall_nodes`), `BH_STRIDE` nombres chacune ; et le plus grand
+/// nombre d'entrées d'un corps.
+/// nombres par entrée des tables de chaleur des corps (`body_heat_tables`)
+const BH_STRIDE: usize = 5;
+
 fn body_heat_tables(sim: &MultiphaseSim, cap: usize) -> (Vec<f32>, usize) {
     let nb = sim.bodies.len();
     let head = 4 * cap.max(nb);
     let mut t = vec![0f32; head];
     let mut emax = 0;
     for k in 0..nb {
-        let cells = sim.body_outline_cells(k);
+        let cells = sim.body_wall_nodes(k, &sim.body_outline_cells(k));
         t[4 * k] = t.len() as f32;
         t[4 * k + 1] = cells.len() as f32;
         t[4 * k + 2] = sim.reg.solids[sim.bodies[k].material].conductivity as f32;
         t[4 * k + 3] = sim.body_heat_capacity(k) as f32;
         emax = emax.max(cells.len());
-        for (c, l) in cells {
-            t.push(c as f32);
-            t.push(l as f32);
+        for (c, l, far, vb) in cells {
+            t.extend_from_slice(&[c as f32, l as f32, far.map_or(-1.0, |f| f as f32), vb[0] as f32, vb[1] as f32]);
         }
     }
     (t, emax)

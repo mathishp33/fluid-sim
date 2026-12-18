@@ -364,6 +364,11 @@ Fait à l'étape 4 (`mp_contacts.rs`, § 8).
   sous-pas, et l'énergie que cède le corps est exactement celle que reçoit le fluide. Les corps échangent l'un après l'autre : une
   maille que bordent plusieurs corps (pièces d'un mécanisme qui se chevauchent) part, pour chacun, de la température que lui ont
   laissée les précédents.
+- Loi de paroi (2026-12-18, `body_wall_h`) : quand la couche limite thermique est plus fine qu'une demi-maille (Nu > 2 D/dx), la
+  conductance prend Nu k/D des corrélations du cylindre (Churchill–Chu en convection naturelle, Churchill–Bernstein en forcée,
+  mixte), D = périmètre/π, en série avec la demi-maille du corps, rapportée au fluide à deux mailles du bord (facteur
+  (T_b − T_∞)/(T_b − T_bord), au plus 10) ; GPU : k_body_heat (tables : maille lointaine et vitesse du corps de chaque nœud).
+  Disque d'acier dans l'eau, 10 mailles par diamètre : h ≈ 1000 W/(m²·K) au lieu de 250 (corrélation : 1230 à 1400).
 - Plus tard : un champ de température attaché au corps (une grille dans son repère) et la conduction interne.
 
 ### 6.5 Avec le reste

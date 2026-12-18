@@ -2060,7 +2060,8 @@ fn gpu_holds_and_fluidizes_a_blown_bed_like_the_cpu() {
     let Some((cpu, gs, _)) = compare("lit fluidisé", &mk, 0.3) else { return };
     let (dc, dg) = (sand_height(&cpu, 1) - y0, sand_height(&gs, 1) - y0);
     eprintln!(" lit fluidisé : sable monté CPU {:.1} GPU {:.1} mm", 1e3 * dc, 1e3 * dg);
-    assert!(dc > 0.005 && dg > 0.005, "lit non fluidisé : CPU {dc} GPU {dg}");
+    // (expansion homogène d'Ergun : quelques millimètres en 0.3 s ; mesuré CPU 5.5, GPU 4.8 mm)
+    assert!(dc > 0.003 && dg > 0.003 && rel(dc, dg) < 0.3, "lit non fluidisé : CPU {dc} GPU {dg}");
 }
 
 /// diagnostic : crée, avance et détruit MP_GPU_REPEAT solveurs GPU de suite (défaut 60, barrage 160 × 120) : la mémoire du processeur
@@ -2534,6 +2535,28 @@ fn gpu_cools_hot_fixed_bodies_like_the_cpu() {
     let p = ((gs.ny - 1 - 9) * gs.nx + 27) * 4;
     eprintln!(" pixel du centre du disque : CPU {:?} GPU {:?}", &a[p..p + 3], &b[p..p + 3]);
     assert!((0..3).all(|q| (a[p + q] as i32 - b[p + q] as i32).abs() <= 3), "disque : CPU {:?} GPU {:?}", &a[p..p + 3], &b[p..p + 3]);
+}
+
+/// Disque d'acier à 80 °C dans l'eau à 20 °C, sous la pesanteur (10 mailles par diamètre) : la couche limite de la convection
+/// naturelle est plus fine qu'une demi-maille, l'échange prend la loi de paroi (`body_wall_h`, k_body_heat) ; le GPU refroidit le
+/// disque comme le CPU.
+#[test]
+fn gpu_cools_a_hot_disc_by_natural_convection_like_the_cpu() {
+    let mk = || {
+        body_scene(
+            "départ scénario \"cuve vide\" grille 30 x 40 maille 2 mm
+             remplir rect (0, 0) (0.06, 0.07) avec \"eau\" à 20 °C
+             corps disque (0.03, 0.025) rayon 1 cm \"acier\" à 80 °C
+",
+        )
+    };
+    let s0 = mk();
+    let (hw, fw) = s0.body_wall_h(0, &s0.body_wall_nodes(0, &s0.body_outline_cells(0)));
+    let Some((cpu, gs, _)) = compare("disque chaud dans l'eau", &mk, 1.0) else { return };
+    let (t0, tc, tg) = (s0.bodies[0].temp, cpu.bodies[0].temp, gs.bodies[0].temp);
+    eprintln!(" loi de paroi au départ : Nu/D {hw:.0} 1/m, facteur {fw:.2} ; disque {t0:.2} K → CPU {tc:.3} K, GPU {tg:.3} K");
+    assert!(hw > 0.0, "loi de paroi inactive");
+    assert!((tc - tg).abs() < 0.02 * (t0 - tc), "disque : CPU {tc} K, GPU {tg} K");
 }
 
 /// Disque fixe immergé dans de l'eau au repos : la force du fluide relue sur le GPU (évaluée à la relecture) est sa poussée

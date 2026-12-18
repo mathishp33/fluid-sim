@@ -34,6 +34,8 @@ impl MultiphaseSim {
             }
             // longueur du bord dans chaque maille fluide
             let len = self.body_outline_cells(k);
+            // coefficient de paroi sous-maille (W/(m²·K)), voir `body_wall_h`
+            let (hw, fw) = self.body_wall_h(k, &self.body_wall_nodes(k, &len));
             // nœuds (maille, groupe) : conductance G vers le corps, capacité C, température
             let mut nodes: Vec<(usize, usize, f64, f64, f64)> = vec![];
             for (c, l) in len {
@@ -46,7 +48,12 @@ impl MultiphaseSim {
                         continue;
                     }
                     let t = t_now.get(&(c, g)).copied().unwrap_or(self.tg[g][c]);
-                    let gc = l * (self.group_alpha(g, c) / open) * harm(kb, self.group_k(g, c)) / dx;
+                    // conductance : deux demi-mailles (corps, fluide), ou la loi de paroi en série avec la demi-maille du corps si la
+                    // couche limite est plus fine qu'une demi-maille (`body_wall_h`)
+                    let kg = self.group_k(g, c);
+                    let grid = harm(kb, kg) / dx;
+                    let wall = if hw > 0.0 && kb > 0.0 { fw / (1.0 / (hw * kg) + 0.5 * dx / kb) } else { 0.0 };
+                    let gc = l * (self.group_alpha(g, c) / open) * grid.max(wall);
                     let cc = self.group_cap_at(g, c, t) * dx2;
                     if gc > 0.0 && cc > 0.0 {
                         nodes.push((c, g, gc, cc, t));
@@ -73,6 +80,106 @@ impl MultiphaseSim {
             self.bodies[k].temp = tb1;
         }
         self.sync_cells(|c| touched[c]);
+    }
+
+    /// Loi de paroi de l'échange d'un corps avec le fluide : Nu/D (1/m), à multiplier par la conductivité du fluide de chaque nœud —
+    /// 0 sans pesanteur ni écoulement. `len` : longueur du bord dans chaque maille (`body_outline_cells`).
+    ///
+    /// Autour d'un corps, la couche limite thermique a l'épaisseur δ ≈ D/Nu. Quand elle est plus fine qu'une demi-maille
+    /// (Nu > 2 D/dx), la conduction de la grille (k/(dx/2) au plus) ne peut pas porter le flux ; la maille voisine, trop chaude, n'est
+    /// pas non plus emportée assez vite par un panache qu'elle ne résout pas. Disque d'acier à 80 °C dans l'eau à 20 °C, 10 mailles
+    /// par diamètre : h ≈ 250 W/(m²·K) au lieu de ≈ 1400. L'échange prend alors le coefficient des corrélations du cylindre :
+    /// * convection naturelle (Churchill & Chu 1975), Ra = g β ΔT D³/(ν a) :
+    ///   Nu_n = (0.6 + 0.387 Ra^(1/6) / (1 + (0.559/Pr)^(9/16))^(8/27))² ;
+    /// * convection forcée (Churchill & Bernstein 1977), Re = |u − V| D/ν :
+    ///   Nu_f = 0.3 + 0.62 Re^½ Pr^⅓ / (1 + (0.4/Pr)^⅔)^¼ (1 + (Re/282000)^(5/8))^(4/5) ;
+    /// * mixte : Nu = (Nu_n³ + Nu_f³)^⅓ (Churchill 1977, écoulements qui s'ajoutent).
+    /// D = périmètre/π (diamètre du cylindre de même périmètre). Propriétés du fluide, écart de température et vitesse relative :
+    /// moyennes des mailles du bord pondérées par sa longueur et leur part libre. La température de référence est celle de ces mailles, non celle du
+    /// fluide lointain : un peu moins de flux que la corrélation, jamais plus que ce qui les mène à celle du corps (échange
+    /// implicite) : la conductance est multipliée par (T_b − T_∞)/(T_b − T_bord) (au plus 10), T_∞ la température des mailles à deux
+    /// de plus de celles du côté du fluide (`body_wall_nodes`). Une maille fine (Nu < 2 D/dx : la grille résout la couche limite)
+    /// garde la conduction de la grille seule — un piston qui comprime de l'air sans pesanteur reste adiabatique ; le facteur est
+    /// pris en entier à Nu ≥ 4 D/dx, raccordé entre les deux.
+    pub(crate) fn body_wall_h(&self, k: usize, nodes: &[(usize, f64, Option<usize>, [f64; 2])]) -> (f64, f64) {
+        let nx = self.nx;
+        let gn = self.gravity[0].hypot(self.gravity[1]);
+        let b = &self.bodies[k];
+        let (mut wl, mut t, mut rho, mut mu, mut kf, mut cap, mut beta, mut ur) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let (mut wa, mut ta, mut ww) = (0.0, 0.0, 0.0);
+        for &(c, l, far, vb) in nodes {
+            let m: f64 = (0..self.reg.phases.len()).map(|p| self.mass[p][c].max(0.0)).sum();
+            let cp_v: f64 = (0..self.groups.len()).map(|g| self.group_cap_at(g, c, self.tg[g][c]).max(0.0)).sum();
+            // (masses et énergies rapportées à la maille entière, ramenées à sa part libre 1 − α_corps : `add_body`)
+            let open = 1.0 - self.body_frac[c];
+            if !(m > 0.0) || !(cp_v > 0.0) || !(open > 0.0) || !(self.k_cell[c] > 0.0) || !(self.mu_cell[c] > 0.0) {
+                continue;
+            }
+            // (poids : longueur × part libre de la maille — une maille couverte n'en garde qu'une trace, dont m/(1 − α_corps) n'a
+            // pas de sens)
+            let w = l * open;
+            if let Some(c3) = far {
+                wa += w;
+                ta += w * self.temp[c3];
+            }
+            let be: f64 = (0..self.reg.phases.len()).map(|p| self.mass[p][c].max(0.0) * self.reg.phases[p].beta(self.p[c], self.temp[c])).sum::<f64>() / m;
+            let (i, j) = (c % nx, c / nx);
+            let u = 0.5 * (self.u[self.uidx(i, j)] + self.u[self.uidx(i + 1, j)]);
+            let v = 0.5 * (self.v[self.vidx(i, j)] + self.v[self.vidx(i, j + 1)]);
+            wl += l;
+            ww += w;
+            t += l * self.temp[c];
+            rho += l * m;
+            mu += w * self.mu_cell[c];
+            kf += w * self.k_cell[c];
+            cap += l * cp_v;
+            beta += l * m * be;
+            ur += w * (u - vb[0]).hypot(v - vb[1]);
+        }
+        if !(ww > 0.0) || !(rho > 0.0) {
+            return (0.0, 1.0);
+        }
+        // (ρ et ρ c_p du fluide : masses et capacités rapportées à la maille entière, sur la somme des parts libres)
+        let (t, mu, kf, ur, beta, rho, cap) = (t / wl, mu / ww, kf / ww, ur / ww, beta / rho, rho / ww, cap / ww);
+        let d = wl / std::f64::consts::PI;
+        let (nu_k, a_th) = (mu / rho, kf / cap);
+        let pr = nu_k / a_th;
+        let t_far = if wa > 0.0 { ta / wa } else { t };
+        let ra = gn * beta.abs() * (b.temp - t_far).abs() * d.powi(3) / (nu_k * a_th);
+        let nu_n = (0.6 + 0.387 * ra.powf(1.0 / 6.0) / (1.0 + (0.559 / pr).powf(9.0 / 16.0)).powf(8.0 / 27.0)).powi(2);
+        let re = ur * d / nu_k;
+        let nu_f = 0.3 + 0.62 * re.sqrt() * pr.cbrt() / (1.0 + (0.4 / pr).powf(2.0 / 3.0)).powf(0.25) * (1.0 + (re / 282000.0).powf(0.625)).powf(0.8);
+        let nu = (nu_n.powi(3) + nu_f.powi(3)).cbrt();
+        // couche limite résolue (δ = D/Nu au-delà d'une demi-maille) : la grille seule
+        let r = nu * self.dx / (2.0 * d);
+        if !(r > 1.0) {
+            return (0.0, 1.0);
+        }
+        // flux de la corrélation, h (T_b − T_∞), porté par l'écart au fluide des mailles du bord : facteur (T_b − T_∞)/(T_b − T_bord),
+        // pris en entier quand la couche limite est plus fine qu'un quart de maille (r ≥ 2), raccordé à 1 entre les deux
+        let f = if (b.temp - t).abs() > 1e-9 { ((b.temp - t_far) / (b.temp - t)).clamp(1.0, 10.0) } else { 1.0 };
+        let f = 1.0 + (f - 1.0) * (r - 1.0).min(1.0);
+        (nu / d, f)
+    }
+
+    /// Nœuds de la loi de paroi du corps k (`body_wall_h`, et son miroir GPU k_body_heat) : pour chaque maille du bord (`len`), sa
+    /// longueur, sa maille « lointaine » — à deux de plus de celle du côté du fluide (`push_target`), dans la même direction, si elle
+    /// est fluide et libre de tout corps — et la vitesse du corps en son centre.
+    pub(crate) fn body_wall_nodes(&self, k: usize, len: &[(usize, f64)]) -> Vec<(usize, f64, Option<usize>, [f64; 2])> {
+        let (nx, ny, dx) = (self.nx, self.ny, self.dx);
+        let b = &self.bodies[k];
+        len.iter()
+            .map(|&(c, l)| {
+                let far = self.push_target(c).and_then(|m1| {
+                    let (di, dj) = ((m1 % nx) as isize - (c % nx) as isize, (m1 / nx) as isize - (c / nx) as isize);
+                    let (i3, j3) = ((m1 % nx) as isize + 2 * di, (m1 / nx) as isize + 2 * dj);
+                    (i3 >= 0 && j3 >= 0 && (i3 as usize) < nx && (j3 as usize) < ny)
+                        .then(|| j3 as usize * nx + i3 as usize)
+                        .filter(|&c3| !self.is_solid(c3) && self.body_frac[c3] <= 0.0)
+                });
+                (c, l, far, b.velocity_at([((c % nx) as f64 + 0.5) * dx, ((c / nx) as f64 + 0.5) * dx]))
+            })
+            .collect()
     }
 
     /// énergie thermique du corps k par mètre de profondeur, M c_p T (J/m) : bilans
@@ -238,6 +345,8 @@ mod tests {
         // l'eau chauffée monte : panache lent, la couche limite thermique (≈ 0.5 mm) est plus fine que la maille (2 mm)
         assert!(y_heat > 0.025 + 0.002, "pas de panache : chaleur centrée à y = {y_heat}");
         assert!((de / dh).abs() < 1e-3, "énergie : {de} J/m pour {dh} cédés");
+        // loi de paroi (`body_wall_h`) : h ≈ 1000 W/(m²·K), la corrélation donnant 1230 à 1400 aux écarts du moment ; 250 sans elle
+        assert!(h > 700.0, "échange trop faible : h = {h} W/(m²·K)");
     }
 }
 

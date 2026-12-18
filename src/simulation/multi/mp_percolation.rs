@@ -952,12 +952,18 @@ pub(crate) mod fluidization_tests {
         eprintln!("U_mf {umf:.3} m/s : à 0.92 m/s le sable monte de {:.2} mm, contact {ps_lo:.0} Pa ; à 1.2 m/s de {:.1} mm, contact {ps_hi:.0} Pa",
             1e3 * dy_lo, 1e3 * dy_hi);
         assert!(dy_lo.abs() < 2e-3 && ps_lo > 50.0, "lit soulevé sous U_mf : {dy_lo} m, contact {ps_lo} Pa");
-        assert!(dy_hi > 0.01, "lit immobile au-dessus de U_mf : {dy_hi} m");
+        // (expansion homogène d'Ergun à 1.11 U_mf : ε de 0.40 à 0.42, le lit de 20 cm gagne 4 %, son centre de masse monte de ~4 mm ;
+        // mesuré 5.3 mm. Avant que l'exposant de Rowe ne soit juste et que la dérive ne quitte les lits qui percolent, le lit montait
+        // par paquets — plus de 1 cm)
+        assert!(dy_hi > 3e-3, "lit immobile au-dessus de U_mf : {dy_hi} m");
     }
 
     #[test]
     fn a_wide_bed_blown_above_minimum_fluidization_bubbles_and_keeps_its_sand() {
-        // cuve de 40 cm, lit de 15 cm, 1.4 m/s (1.3 U_mf) : le lit fluidisé gonfle et bouillonne ; le sable reste dans la cuve
+        // cuve de 40 cm, lit de 15 cm, 1.4 m/s (1.3 U_mf) : le lit fluidisé gonfle de 12 % d'après Ergun (ε de 0.40 à 0.46), soit deux
+        // rangées — mesuré : deux rangées, α des grains 0.52 à 0.56 ; le sable reste dans la cuve. Avant que l'exposant de Rowe ne soit
+        // juste et que la dérive ne quitte les lits qui percolent, il gonflait de la rangée 17 à 45 en paquets poussés comme des
+        // pistons, perte de charge de 0.3 à 7 fois son poids
         let (mut s, c) = blown_sand_bed(40, 60, 15, 1.4);
         let m0 = s.total_mass(c);
         let top = |s: &MultiphaseSim| (0..s.ny).rev().find(|&j| (0..s.nx).map(|i| s.alpha[c][s.idx(i, j)]).sum::<f64>() / s.nx as f64 > 0.05).unwrap_or(0);
@@ -968,7 +974,7 @@ pub(crate) mod fluidization_tests {
         assert!(!s.diverged && s.state_is_sane());
         let h1 = top(&s);
         eprintln!("lit fluidisé : haut du lit rangée {h0} → {h1} ; sable {:.2} % ; {} pas", 100.0 * s.total_mass(c) / m0, s.step_count);
-        assert!(h1 >= h0 + 5, "le lit ne gonfle pas : {h0} → {h1}");
+        assert!(h1 >= h0 + 1 && h1 <= h0 + 4, "expansion du lit : rangée {h0} → {h1} (Ergun : +2)");
         assert!(s.total_mass(c) > 0.999 * m0, "sable sorti de la cuve");
     }
 

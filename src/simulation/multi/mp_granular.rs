@@ -6,7 +6,7 @@
 //! * vitesse terminale d'un grain isolé, de Stokes à Newton en une formule (Ferguson & Church 2004, grains naturels C1 = 18,
 //!   C2 = 0.4) : w_t = R g d² / (18 ν + √(0.75 C2 R g d³)), R = (ρ_s − ρ_f)/ρ_f — négative si le grain est plus léger que le fluide
 //!   (il remonte) ;
-//! * entravement de Richardson–Zaki : w = w_t (1 − α_grains)^n, n de Rowe (1987) : n = (4.7 + 0.1175 Re^0.75)/(1 + 0.0175 Re^0.75),
+//! * entravement de Richardson–Zaki : w = w_t (1 − α_grains)^n, n de Rowe (1987) : n = (4.7 + 0.41 Re^0.75)/(1 + 0.175 Re^0.75),
 //!   Re = |w_t| d / ν (≈ 4.7 en régime de Stokes, ≈ 2.4 en régime de Newton) ;
 //! * l'opérateur est conservatif : à travers une face, un volume de grains descend et LE MÊME VOLUME de fluide de la cellule du
 //!   dessous remonte (sa composition et son énergie) ; masses, énergie et fermeture Σ m/ρ = 1 sont conservées. Il s'arrête quand la
@@ -114,7 +114,8 @@ impl MultiphaseSim {
         let nu = mu_f / rho_f;
         let wt = r * g * d * d / (18.0 * nu + (0.75 * 0.4 * r.abs() * g * d * d * d).sqrt());
         let re = (wt.abs() * d / nu).powf(0.75);
-        let n = (4.7 + 0.1175 * re) / (1.0 + 0.0175 * re);
+        // (Rowe 1987 : 0.41 et 0.175 — le code avait 0.1175 et 0.0175, n → 6.7 en régime de Newton au lieu de 2.35)
+        let n = (4.7 + 0.41 * re) / (1.0 + 0.175 * re);
         wt * (1.0 - self.grain_fraction(c)).clamp(0.0, 1.0).powf(n)
     }
 
@@ -170,6 +171,12 @@ impl MultiphaseSim {
                         let wa = self.settling_velocity(s, a);
                         let wb = self.settling_velocity(s, b);
                         let (d, r, w) = if wa > 0.0 { (a, b, wa) } else if wb < 0.0 { (b, a, -wb) } else { continue };
+                        // (grains d'un lit tassé qui percole, à deux pressions : le fluide les traverse déjà par la percolation, avec la
+                        // traînée d'Ergun ; la dérive y ouvrait un second chemin au même écoulement — avec l'exposant de Rowe juste, le
+                        // lit ne se soulevait plus au-delà de U_mf)
+                        if self.skel.get(d).copied().unwrap_or(false) {
+                            continue;
+                        }
                         let ad = self.alpha[s][d];
                         if ad <= 1e-12 {
                             continue;

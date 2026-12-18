@@ -1177,14 +1177,16 @@ impl MultiphaseSim {
 
 /// Seuils de la fraction minoritaire α_d = 1 − α_c (α_c : la phase la plus présente de la maille) entre lesquels la viscosité de
 /// mélange passe de la loi des émulsions de Taylor (traces dispersées) à la moyenne arithmétique (interfaces)
-pub const VISC_TRACE: [f64; 2] = [1e-3, 1e-2];
+pub const VISC_TRACE: [f64; 2] = [1e-2, 1e-1];
 
 /// Viscosité d'une maille mixte (Pa·s) et part de chaque phase (`w`, Σ w = la viscosité ; c'est aussi le partage de sa chaleur
-/// visqueuse, `add_viscous_heat`). Aux interfaces (α_d ≥ 1 %) : Σ α_k μ_k, chaque phase sa part. Pour des traces (α_d ≤ 0.1 %) :
+/// visqueuse, `add_viscous_heat`). Aux interfaces (α_d ≥ 10 %) : Σ α_k μ_k, chaque phase sa part. Pour des traces (α_d ≤ 1 %) :
 /// la loi de Taylor (1932) des émulsions diluées, μ = μ_c [1 + Σ_{k≠c} α_k (μ_c + 2.5 μ_k)/(μ_c + μ_k)] — Einstein, 1 + 2.5 α, pour
 /// des inclusions bien plus visqueuses, 1 + α pour des bulles —, toute la chaleur à la phase continue, où le cisaillement se
 /// dissipe. Entre les deux, un raccord continu (smoothstep). Avec la seule moyenne, une trace de lave (α = 2e-6, μ ≈ 7000 Pa·s)
-/// rendait une maille d'air 750 fois plus visqueuse et prenait presque toute sa chaleur visqueuse : traces à 3900 K.
+/// rendait une maille d'air 750 fois plus visqueuse et prenait presque toute sa chaleur visqueuse : traces à 3900 K. Seuils à 1 et
+/// 10 % (et non 0.1 et 1 %) : une maille d'air où reste un pour mille de lave, encore 3000 fois plus visqueuse que l'air, liait sa
+/// face légère à la lave par la viscosité implicite, et la projection suivante la lançait à 20 – 30 m/s quand la lave partait.
 pub fn mix_viscosity(alpha: &[f64], mu: &[f64], w: &mut [f64]) -> f64 {
     let n = alpha.len();
     let mut kc = 0;

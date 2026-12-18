@@ -38,7 +38,9 @@ Opérateur séparé après l'advection (comme la diffusion des espèces), explic
   au-dessus de l'eau, où il retomberait aussitôt) ; il reste dans la dernière cellule d'eau. Un grain qui tombe de l'air dans l'eau
   y entre et y flotte. Avant, ce va-et-vient à chaque pas brassait la surface (air chargé de cristaux qui s'étalait à 0.4 m/s) et
   bornait le pas à 1.5 ms ;
-- entravement (Richardson–Zaki) : w = w_t (1 − α_s)^n, n ≈ 4.65 (bas Reynolds) → 2.4 (haut) ; flux borné par la place restante
+- entravement (Richardson–Zaki) : w = w_t (1 − α_s)^n, n de Rowe (1987), 4.7 (bas Reynolds) → 2.35 (haut ; le code avait des
+  coefficients faux jusqu'au 2026-12-18, n → 6.7) ; pas de dérive dans le squelette d'un lit qui percole (la percolation y porte
+  l'écoulement, avec la traînée d'Ergun) ; flux borné par la place restante
   dans la cellule receveuse (α_max − α_s) : la poudre s'arrête en couche tassée ;
 - pas de temps : w·dt ≤ 0.5·dx (ajouté à `choose_dt`).
 
@@ -140,11 +142,12 @@ sur m/M). Validé : vitesse = loi à 1e-5 près ; diamètre ÷ 2 → ×2.01 à 1
 - **fluidisation** : avec les deux pressions, le fluide qui traverse un lit posé sur un appui en porte une part du poids (gradient
   de p) et σ' en est déchargé ; à la vitesse minimale de fluidisation d'Ergun, σ' = 0 : les contacts ne portent plus rien, le lit se
   soulève (avant : force de décharge rendue au mélange et lit retenu par son appui, `fluidization_force`, `hold_faces`, retirés).
-  Validé (sable de 2 mm dans l'air, U_mf = 1.08 m/s) : à 0.85 U_mf le sable ne bouge pas (0.03 mm), à 1.11 U_mf il monte de 5 cm en
-  0.5 s ; cuve large à 1.3 U_mf : le lit bouillonne, tout le sable reste dans la cuve ; sable de 0.3 mm : voir ci-dessus. Scénario
-  « Lit fluidisé (sable grossier soufflé par une grille) ». Limites : fluidisé, le lit gonfle trop (haut du lit de la rangée 17 à 45
-  dans la cuve large) et s'agite trop — une seule vitesse par cellule, les paquets denses décollés sont poussés comme des pistons
-  (il faudrait deux vitesses, gaz et grains) ; dans une colonne étroite, le lit monte en bouchons.
+  Validé (sable de 2 mm dans l'air, U_mf = 1.08 m/s) : à 0.85 U_mf le sable ne bouge pas (0.00 mm), à 1.11 U_mf son centre de
+  masse monte de 5.3 mm en 0.5 s (Ergun : ~4 mm) ; cuve large à 1.3 U_mf : le lit gonfle de deux rangées (Ergun : +12 %, ε de 0.40
+  à 0.46 ; α des grains 0.52 à 0.56), sa perte de charge vaut son poids (2330 à 2460 Pa pour 2340), |u| ≤ 3.6 m/s, tout le sable
+  reste dans la cuve ; sable de 0.3 mm : voir ci-dessus. Scénario « Lit fluidisé (sable grossier soufflé par une grille) ».
+  Jusqu'au 2026-12-18 (exposant de Rowe faux, dérive dans les lits qui percolent), le lit gonflait de la rangée 17 à 45 en paquets
+  poussés comme des pistons (BUGFIXES.md § 2). Limite : une seule vitesse par cellule, pas de bulles de gaz dans le lit.
 - **grille** (cellule spéciale `MpEffect::Grille`, « Grille » dans les cellules) : arrête les grains (le tas y repose, comme sur un
   solide : non-glissement, faces fermées au mélange), laisse passer le fluide par percolation (trous, fraction ouverte).
 - scénario « Feu de charbon sur grille (braséro) » : charbon en morceaux de 1.2 cm sur une grille entre deux parois, lit de 0.25 ly
@@ -317,7 +320,7 @@ part plutôt que la mécanique liquide ↔ vapeur : ni pression partielle, ni vo
    (miel).
 4. (2026-11-23) **Réactions hétérogènes** : réactions de surface, charbon (CO, CO2, Boudouard), flamme de CO, percolation
    et grilles, braséro, pyrolyse du bois et feu de bois, houille, rayonnement dans le tas, poudre noire, fluidisation des lits de
-   1 mm et plus (§ 6). Restent : lit fluidisé trop agité, lits fins étanches (voir § 6).
+   1 mm et plus (§ 6). Reste : lits fins étanches (voir § 6) ; lit fluidisé corrigé le 2026-12-18.
 5. (2026-11-23) **Solidification** (eau ↔ glace, § 7) : méthode enthalpique, Stefan, glace pilée qui fond, CPU et GPU ;
    puis surfusion et front de dendrites (eau surfondue), cire de paraffine, lave basaltique.
 

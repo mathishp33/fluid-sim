@@ -11,8 +11,13 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
 ### Fluide et changements d'état
 - **Ébullition en film** (Leidenfrost) : dans une maille seulement. Pas entre mailles voisines (conduction harmonique,
   ≈ 460 W/(m²·K) à 2 mm, du même ordre que h_FB), ni contre un corps rigide ou une paroi chaude.
-- Scénario « coulée de lave dans la mer » : toujours écarté. Les traces de lave ne sont plus surchauffées (§ 2), mais des sauts de
-  vitesse de 10 à 30 m/s restent là où la lave quitte une maille d'air en un pas sous son film de vapeur (`hot_drop_into_water_diag`).
+- Scénario « coulée de lave dans la mer » : toujours écarté. Les traces de lave ne sont plus surchauffées (§ 2), mais deux sauts
+  de vitesse de 17 m/s restent dans le sillage d'une goutte de lave tombée dans l'eau, 13 pas refaits (`hot_drop_into_water_diag` ;
+  3 sauts jusqu'à 31 m/s et 16 pas refaits avant le 2026-12-18). Cause trouvée : la vitesse prédite saute dans la viscosité
+  implicite sur des faces d'air légères (ρ ≈ 0.35, de −0.2 à 770 m/s). Celle-ci part de u* − dt ∇p_n/ρ_f (prédiction de pression)
+  et la projection remet le nouveau gradient ; quand la lave quitte la maille, la pression change de ~1 kPa en un pas, et l'écart
+  dt Δ∇p/ρ_f d'une face d'air est énorme. Atténué en élargissant la loi des traces (§ 2) ; le remède serait de résoudre viscosité
+  et pression ensemble (Stokes couplé) sur ces faces.
 - **Couplage du pas χ heuristique** : une petite phase non négligeable (eau à α ~ 1e-4 dans du gaz) fait traiter toute la cellule à
   une température (fermeture, travail de pression, chaleur latente).
 - **Vapeur « verrouillée » sur son liquide** au-delà de 50 % de la masse de son groupe : seuil arbitraire.
@@ -32,29 +37,37 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
   (référence 2226 K) : +28 K et +12 K (et non 50–90 K). Radicaux en option : matériaux `combustion_radicaux` ; **pas de suie**
   (flammes de diffusion sans couleur ni rayonnement).
 - **Flamme épaissie au dt par défaut** : ~7 % d'écart en temps (découpage de Lie diffusion ↔ réaction, couplage avec l'écoulement).
-- **Poches de combustible et d'air qui s'enflamment d'un coup** dans une maille (braséro, feu de bois : pointes de 3000–3600 K).
 - **Charge FROIDE posée sur des braises** : dans le braséro sans cheminée, le tirage est trop faible, elle étouffe les braises ; les
   scénarios partent d'un feu établi.
-- **Jet de méthane** : le pied de la flamme s'étale sur le fond à ~4 cm de la buse au lieu de s'accrocher à son bord.
+- **Jet de méthane** : le pied de la flamme s'étale sur le fond à ~4 cm de la buse au lieu de s'accrocher à son bord
+  (`methane_jet_anchor_diag`, mailles de 4 mm). Au bord de la buse, il n'y a pas d'oxygène (CH4 0.22–0.26, O2 0.00, 870–1060 K) :
+  l'air qui arrive le long du fond brûle au pied de la flamme avant d'atteindre la buse. Une buse en tube surélevé de 4 mailles
+  (essai du 2026-12-18, retiré) laisse monter l'air jusqu'à un bord, mais le mélange riche qui y est (CH4 0.2, O2 0.06) reste à
+  560–700 K sans s'allumer et la flamme penche d'un côté : le pied d'une flamme accrochée se tient à 1–2 mm de la lèvre (distance
+  de coincement) et la chauffe par conduction, à une échelle que des mailles de 4 à 6 mm ne résolvent pas.
 - **Poudre noire** : allumage immédiat au contact du gaz chaud (au lieu de ~1 à quelques dizaines de ms) ; le souffle d'un tas
   emporte ses grains avec les gaz (une seule vitesse par maille), la moitié du tas sort du domaine avant d'avoir brûlé.
 
 ### Grains
-- **Lit fluidisé trop agité** au-delà de U_mf : il gonfle ×2 au lieu de ~×1.2, s'agite à 4–6 m/s, sa perte de charge dépasse son
-  poids de 2 à 3× ; dans une colonne étroite il monte en bouchons. Une seule vitesse par maille.
 - **Lits perméables** : seuil K/μ ≥ 5e-7 m²/(Pa·s) (sable de 0.1 mm et plus dans l'air, de 0.6 mm et plus dans l'eau) ; en dessous,
   le lit est étanche.
 
 ### Corps rigides
-- **Convection naturelle sous-résolue autour d'un corps** à 10 mailles par diamètre : échange thermique 3 à 6 fois trop faible
-  (h ≈ 250 W/(m²·K) pour ≈ 1400).
+- **Échange d'un corps chaud par convection naturelle** : h ≈ 1000 W/(m²·K) pour 1230 à 1400 (disque d'acier dans l'eau, 10 mailles
+  par diamètre, loi de paroi depuis le 2026-12-18, § 2) : la température de référence est celle des mailles du bord, corrigée par
+  celle des mailles à deux de plus — pas le fluide lointain de la corrélation.
 - **Traînée d'un corps à 10 mailles par diamètre** : un disque fixe traîne 3 % trop peu à Re 20 (1.99 pour 2.05), un disque tiré
   4 % (1.96, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 3.7 % trop vite (traînée 1.91 d'après sa vitesse,
   ≈ 2.02 attendu à Re 20.7).
-- **Masse ajoutée du premier pas** : 0.91 pour 1 (disque lâché dans l'eau, 10 mailles par diamètre ; 0.96 à 20), puis 0.95 à
+- **Masse ajoutée du premier pas** : 0.91 pour 1 (disque lâché dans l'eau, 10 mailles par diamètre ; 0.96 à 20), puis 0.97 à
   1.02 : chaque morceau du bord prend la pression de la maille voisine du côté du fluide, une demi-maille au-delà du bord, où celle
   d'un cylindre accéléré ne vaut plus que R/(R + dx/2) de la sienne (SOLID.md § 8). 1.42 au premier pas d'un mouvement imposé qui
   part du repos : le débit du fluide prend d'un coup le demi-pas d'avance qu'il garde ensuite.
+  Essayé et écarté (2026-12-18) : prolonger linéairement la pression jusqu'au bord depuis cette maille et la suivante (part
+  dynamique seulement, l'hydrostatique restant exacte). Premier pas 1.02, traînée du disque fixe à Re 20 2.024 (−1.3 %) et du
+  disque tiré 2.007 ; mais la masse ajoutée des pas suivants monte à 1.09–1.13, quand la force de Basset n'y ajoute que 1 à 4 %
+  (couche de Stokes de 0.06 mm au 40e pas pour un rayon de 1 cm) : le prolongement corrige deux fois l'écart que le glissement
+  des faces coupées (`cut_face_slip`) compense déjà après le premier pas.
 - **Écart de température entre les rangées du gaz qu'un piston comprime à grands pas** : vilebrequin en 49 pas, 537 et 569 K près
   du piston (551 et 553 K à pas de 0.1 ms).
 - **Pressions des mailles couvertes à plus de 99.99 %** : quelques dizaines de Pa, hors résolution, sans force sur les corps.
@@ -124,8 +137,23 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
   boîte d'air à 0.9 bar alterne ±100 m/s d'un pas à l'autre : 79 % de la masse de ses mailles sort en un pas, puis l'air de la
   boîte y rentre, et ressort avec une autre enthalpie. Écart à h₀ Δm, sans l'énergie cinétique du schéma : +3.9, +0.16 et
   +11 kJ/kg (boîte à 0.3, 0.6 et 0.9 bar) ; avec : −2.5, +8.7 et +10.8 kJ/kg.
-- **Jet d'une réserve un peu lent** : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234) ; la boîte
-  s'emplit 10 % moins vite, sans changer l'état final.
+- **Jet d'une réserve trop lent** : 217 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (isentropique : 250 ; Bernoulli
+  à la masse volumique de la réserve : 237) ; la boîte s'emplit 10 % moins vite, sans changer l'état final. Plus net dans un tube
+  alimenté par une réserve sur toute sa largeur (`reserve_tube_diag`) : 181 m/s établis pour 250, T = T0 − u²/(2 c_p) juste
+  (enthalpie d'arrêt conservée) mais pression totale tombée de 150 à 123 kPa. Raffiner n'y change rien (217, 223, 195 m/s de 1 à
+  0.25 cm, `reserve_jet_diag`). Cause (bilan pas à pas, 2026-12-18) : la réserve impose dans sa maille la pression statique
+  p0 − ½ ρ w² d'une entrée à pression totale, où le fluide entre avec la vitesse w de la face ; mais le volume de contrôle de la
+  face de sortie déborde d'une demi-maille dans la réserve, où le flux de masse est la moyenne de la face et de la face intérieure
+  (nulle) et la vitesse transportée celle de l'intérieur (nulle) : la face reçoit moins de quantité de mouvement que n'en demande
+  la pression qu'on lui impose (perte de Borda). Essayé et écarté :
+  - entrée à la vitesse de la face (flux et vitesse de la face, demi-maille de la réserve tenue pleine, son énergie cinétique prise
+    à l'énergie interne, CPU et GPU) : 209 m/s établis dans le tube (pression totale 133 kPa ; la face de sortie, poussée de trop
+    par la forme incompressible p0 − ½ ρ w², monte à 271 m/s avant de se recomprimer), 226 m/s dans la boîte ; mais l'écart à
+    l'enthalpie d'arrêt de la boîte passe de −284 à −1337 J/kg (1.5 bar) et de −117 à −1965 J/kg (3 bar), au-delà des tolérances —
+    écarté, la conservation passant d'abord ; les flux de coin de la demi-maille tenue retirés en plus : +7.4 kJ/kg ;
+  - pression statique isentropique p0 [1 − (γ−1)/γ · ρ w²/(2 p0)]^(γ/(γ−1)), même bornée à la vitesse critique : instable (1000 m/s
+    en 11 ms).
+  Il faudrait refaire ensemble l'entrée de la quantité de mouvement et le travail d'écoulement de la réserve (`flow_work`).
 - **Advection PLIC** : flux appliqués face par face dans l'ordre des indices ; la forme « flux pure » diverge sur un jet d'eau dans
   l'air. Dans un écoulement rapide vers +x, une détente s'étale en aval bien plus que vers −x (problème « 1-2-3 » : −5e-5 à
   12 mailles de la sortie de droite contre −1e-13 à gauche ; −3e-3 et −6e-5 sans la pression aux faces). Une maille qui se vide peut garder une énergie hors des températures en jeu (limiteur essayé et écarté, § 2,
@@ -144,15 +172,54 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
 
 ## 2. Défauts corrigés
 
+### Poches de combustible qui s'enflammaient d'un coup : plus reproduit (2026-12-18)
+- Pointes de 3000–3600 K notées dans le braséro et le feu de bois : plus vues. Feu de bois 24 × 24 (`wood_fire_hottest_cell`,
+  0.15–0.4 s) : 2023 K au plus, flamme médiane 1917 K ; braséro 40 × 40 (`coal_brasero_hot_spot_diag`, 0.3–2 s) : 2125 K au plus.
+  Corrigées en route par les retours sur les traces (énergie de la chimie donnée à une trace, pas court imposé par la chimie).
+
+### Lit fluidisé : exposant de Rowe, dérive hors des lits qui percolent (2026-12-18)
+- **Symptôme** : au-delà de U_mf, un lit de sable de 2 mm soufflé à 1.3 U_mf gonflait de la rangée 17 à 45 (×2 au lieu de ~×1.12),
+  s'agitait à 4–6 m/s (18.5 m/s au plus), et sa perte de charge allait de −0.3 à 7 fois son poids (`fluidized_bed_diag`) : des
+  paquets denses étaient poussés comme des pistons.
+- **Causes** (mathématique, puis de modèle) :
+  - l'exposant de Rowe (1987) de l'entravement de Richardson–Zaki était faux, n = (4.7 + 0.1175 Re^0.75)/(1 + 0.0175 Re^0.75) au lieu
+    de (4.7 + 0.41 Re^0.75)/(1 + 0.175 Re^0.75) : n → 6.7 en régime de Newton au lieu de 2.35 ;
+  - corrigé seul, le lit ne se soulevait plus : dans un lit tassé qui percole (à deux pressions), le fluide le traverse par la
+    percolation avec la traînée d'Ergun, et la dérive y ouvrait un second chemin au même écoulement. Une traînée d'Ergun dans la
+    dérive des lits denses (vitesse de glissement d'équilibre d'Ergun, raccordée à Richardson–Zaki entre ε 0.7 et 0.8) n'y changeait
+    rien : le lit était tenu par les contacts.
+- **Corrigé** (`settling_velocity`, `settle_grains`, CPU et GPU) : exposant de Rowe juste ; pas de dérive depuis une maille du
+  squelette d'un lit qui percole. À 1.3 U_mf, le lit gonfle de deux rangées (Ergun : 12 %, ε de 0.40 à 0.46), α des grains 0.52 à
+  0.56, perte de charge 2330 à 2460 Pa pour un poids de 2340 Pa, |u| au plus 3.6 m/s ; à 1.11 U_mf, centre de masse monté de
+  5.3 mm en 0.5 s (Ergun : ~4 mm ; 5 cm avant) ; sous U_mf, rien ne change (0.00 mm à 0.85 U_mf). GPU : 4.8 mm pour 5.5 sur le CPU.
+
+### Échange des corps : loi de paroi sous-maille (2026-12-18)
+- **Symptôme** : un disque d'acier à 80 °C dans l'eau à 20 °C, 10 mailles par diamètre, cédait sa chaleur avec h ≈ 250 W/(m²·K)
+  au lieu de ≈ 1400 (Churchill–Chu) : la couche limite thermique (≈ 0.5 mm) est plus fine que la demi-maille de conduction de la
+  grille (k/(dx/2) au plus), et la maille voisine, trop chaude (48 °C), n'est pas emportée assez vite par un panache qu'elle ne
+  résout pas.
+- **Corrigé** (`body_wall_h`, `body_wall_nodes`, `exchange_body_heat`, k_body_heat) : quand la couche limite est plus fine qu'une
+  demi-maille (Nu > 2 D/dx), la conductance prend la loi de paroi Nu k/D du cylindre — Churchill & Chu (1975) en convection
+  naturelle, Churchill & Bernstein (1977) en convection forcée, mixte (Nu_n³ + Nu_f³)^⅓ ; D = périmètre/π ; propriétés du fluide
+  pondérées par la longueur du bord et la part libre des mailles —, en série avec la demi-maille du corps, et multipliée par
+  (T_b − T_∞)/(T_b − T_bord) (au plus 10, raccordé jusqu'à Nu = 4 D/dx), T_∞ celle des mailles à deux de plus. Toujours implicite :
+  une maille ne dépasse jamais la température du corps. h ≈ 1000 W/(m²·K) (la corrélation donne 1230 à 1400 aux écarts du moment),
+  énergie à 1.2e-4 ; GPU identique au CPU (350.188 K après 1 s). Un piston qui comprime de l'air sans pesanteur garde γ = 1.402
+  (couche limite résolue : grille seule).
+- En route : les masses d'une maille bordée par un corps sont rapportées à la maille entière (ramenées à 1 − α_corps) ; une
+  première version prenait ρ et ρ c_p par maille et donnait Pr = 3.2 pour l'eau à 20 °C ; et les mailles couvertes, qui n'en
+  gardent qu'une trace, faisaient monter Re à 1.7e9 autour du piston, avant la pondération par la part libre.
+
 ### Traces très visqueuses chauffées par la viscosité (2026-12-17)
 - **Symptôme** : une trace de lave (α = 2e-6, μ ≈ 7000 Pa·s) rendait une maille d'air 750 fois plus visqueuse (μ = Σ α_k μ_k) et
   prenait presque toute sa chaleur visqueuse (partage au prorata de α_k μ_k) : traces à 4400 K dans le sillage d'une goutte de
   lave tombée dans l'eau, jets jusqu'à 34 m/s, 32 pas refaits (`hot_drop_into_water_diag`).
-- **Corrigé** (`mix_viscosity`, CPU et GPU) : pour une trace (fraction minoritaire sous 0.1 %), la loi des émulsions diluées de
+- **Corrigé** (`mix_viscosity`, CPU et GPU) : pour une trace (fraction minoritaire sous 1 % depuis le 2026-12-18, 0.1 % avant), la loi des émulsions diluées de
   Taylor, μ = μ_c [1 + Σ α_k (μ_c + 2.5 μ_k)/(μ_c + μ_k)] (Einstein, 1 + 2.5 α, pour des inclusions bien plus visqueuses), et toute
-  la chaleur visqueuse à la phase continue, où le cisaillement se dissipe ; aux interfaces (1 % et plus), la moyenne arithmétique
-  de toujours ; un raccord continu entre les deux. Goutte de lave : plus aucune trace surchauffée, 16 pas refaits. Restent des
-  sauts de vitesse (11 à 31 m/s) d'un autre mécanisme, le film de vapeur (§ 1).
+  la chaleur visqueuse à la phase continue, où le cisaillement se dissipe ; aux interfaces (10 % et plus ; 1 % avant le
+  2026-12-18), la moyenne arithmétique de toujours ; un raccord continu entre les deux. Goutte de lave : plus aucune trace
+  surchauffée, 16 pas refaits. Restaient des sauts de vitesse (11 à 31 m/s) : une trace de lave de 1 ‰ figeait encore une face
+  d'air par la viscosité implicite ; seuils élargis le 2026-12-18 (1 % et 10 %) : 2 sauts de 17 m/s, 13 pas refaits (§ 1).
 
 ### Choc de deux corps libres (2026-12-17)
 - **Restitution 0.777 pour 0.8** (`contact_forces`) : l'amortisseur d'un contact est implicite sur la vitesse du corps, la vitesse

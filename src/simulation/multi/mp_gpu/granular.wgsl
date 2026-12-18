@@ -59,7 +59,7 @@ fn settling_w(s: u32, c: u32) -> f32 {
     let wt = r * gn * d * d / max(18.0 * nu + sqrt(0.75 * 0.4 * abs(r) * gn * d * d * d), 1e-30);
     let x = abs(wt) * d / nu;
     let re = select(0.0, pow(max(x, 1e-30), 0.75), x > 0.0);
-    let nn = (4.7 + 0.1175 * re) / (1.0 + 0.0175 * re);
+    let nn = (4.7 + 0.41 * re) / (1.0 + 0.175 * re);
     let b = clamp(1.0 - grain_fraction(c), 0.0, 1.0);
     let h = select(0.0, pow(max(b, 1e-30), nn), b > 0.0);
     return select(0.0, wt * h, ok);
@@ -104,7 +104,8 @@ fn settle_vol(s: u32, c0: u32, c1: u32, ga: f32, share: f32, dt: f32) -> f32 {
     let rf = carrier_rho(r);
     let rho_g = rho_k(s, S[O_prel + d], ptemp(s, d));
     let keeps = heavy || (rf > 0.0 && rho_g < rf);
-    let ok = movable && (heavy || light) && ad > 1e-12 && vol > 1e-14 && keeps;
+    // (pas de dérive depuis un lit tassé qui percole, à deux pressions : miroir de settle_grains)
+    let ok = movable && (heavy || light) && ad > 1e-12 && vol > 1e-14 && keeps && S[O_skel + d] < 0.5;
     return select(0.0, select(-vol, vol, d == c0), ok);
 }
 

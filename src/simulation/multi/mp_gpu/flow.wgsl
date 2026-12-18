@@ -918,8 +918,8 @@ fn vheat_weight(g: u32, c: u32) -> f32 {
     return s;
 }
 // Part de la phase k dans la viscosité de la maille c (miroir de mix_viscosity, multiphase.rs) : moyenne arithmétique aux interfaces,
-// loi des émulsions de Taylor pour des traces (fraction minoritaire sous 0.1 %, toute la part à la phase continue), raccord continu
-// jusqu'à 1 %
+// loi des émulsions de Taylor pour des traces (fraction minoritaire sous 1 %, toute la part à la phase continue), raccord continu
+// jusqu'à 10 %
 fn visc_cont(c: u32) -> u32 {
     var best = 0u; var am = -1.0;
     for (var k = 0u; k < P.np; k++) { let a = alpha(k, c); if (a > am) { am = a; best = k; } }
@@ -929,7 +929,7 @@ fn visc_w(k: u32, c: u32) -> f32 {
     let a = alpha(k, c);
     let kc = visc_cont(c);
     let ad = max(1.0 - alpha(kc, c), 0.0);
-    let s = clamp((ad - 1e-3) / 9e-3, 0.0, 1.0);
+    let s = clamp((ad - 1e-2) / 9e-2, 0.0, 1.0);
     let blend = s * s * (3.0 - 2.0 * s);
     var w = select(0.0, blend * a * mu_k(k, ptemp(k, c)), a > 0.0);
     if (k == kc && blend < 1.0) {

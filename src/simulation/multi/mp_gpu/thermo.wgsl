@@ -744,16 +744,68 @@ fn bh_open(c: u32) -> f32 {
     return open;
 }
 // (w, C) du nœud (c, g) : w = G dt / (1 + G dt / C) ; (0, 0) sans nœud
-fn bh_w(c: u32, g: u32, l: f32, open: f32, kb: f32, dt: f32, dx2: f32) -> vec2<f32> {
+// (hw, fw : loi de paroi du corps, `bh_wall`)
+fn bh_w(c: u32, g: u32, l: f32, open: f32, kb: f32, dt: f32, dx2: f32, hw: vec2<f32>) -> vec2<f32> {
     if (!(open > 0.0) || group_mass(g, c) <= 0.0) { return vec2<f32>(0.0, 0.0); }
     let t = S[O_bh_tn + g * ncell() + c];
     let kf = group_kcond(g, c);
     var hk = 0.0;
     if (kb + kf > 0.0) { hk = 2.0 * kb * kf / (kb + kf); }
-    let gc = l * (group_alpha(g, c) / open) * hk / P.dx;
+    var wall = 0.0;
+    if (hw.x > 0.0 && kb > 0.0 && kf > 0.0) { wall = hw.y / (1.0 / (hw.x * kf) + 0.5 * P.dx / kb); }
+    let gc = l * (group_alpha(g, c) / open) * max(hk / P.dx, wall);
     let cc = group_cap_at(g, c, t) * dx2;
     if (!(gc > 0.0 && cc > 0.0)) { return vec2<f32>(0.0, 0.0); }
     return vec2<f32>(dt * gc / (1.0 + gc * dt / cc), cc);
+}
+// loi de paroi du corps k (miroir de body_wall_h) : (Nu/D, facteur (T_b − T_∞)/(T_b − T_bord)) ; entrées de la table : maille,
+// longueur, maille lointaine (−1 sans), vitesse du corps au centre de la maille
+fn bh_wall(k: u32, st: u32, cnt: u32, tb: f32) -> vec2<f32> {
+    var wl = 0.0; var t = 0.0; var rho = 0.0; var mu = 0.0; var kf = 0.0; var cap = 0.0; var beta = 0.0; var ur = 0.0;
+    var wa = 0.0; var ta = 0.0; var ww = 0.0;
+    for (var e = 0u; e < BH_EMAX; e++) {
+        if (e < cnt) {
+            let o = st + 5u * e;
+            let c = u32(T[o]); let l = T[o + 1u]; let far = T[o + 2u];
+            let tc = S[O_temp + c];
+            var m = 0.0; var be = 0.0;
+            for (var q = 0u; q < P.np; q++) { let mq = max(mass(q, c), 0.0); m += mq; be += mq * beta_k(q, tc); }
+            var cpv = 0.0;
+            for (var g = 0u; g < P.ng; g++) { cpv += max(group_cap_at(g, c, tgrp(g, c)), 0.0); }
+            let open = S[O_room + c];
+            let kc = S[O_k_cell + c]; let mc = S[O_mu_cell + c];
+            if (m > 0.0 && cpv > 0.0 && open > 0.0 && kc > 0.0 && mc > 0.0) {
+                // (poids : longueur × part libre)
+                let w = l * open;
+                if (far >= 0.0) { wa += w; ta += w * S[O_temp + u32(far)]; }
+                let i = c % P.nx; let j = c / P.nx;
+                let u = 0.5 * (S[O_U + uidx(i, j)] + S[O_U + uidx(i + 1u, j)]);
+                let v = 0.5 * (S[O_V + vidx(i, j)] + S[O_V + vidx(i, j + 1u)]);
+                wl += l; ww += w; t += l * tc; rho += l * m; mu += w * mc; kf += w * kc; cap += l * cpv; beta += l * be;
+                ur += w * length(vec2<f32>(u - T[o + 3u], v - T[o + 4u]));
+            }
+        }
+    }
+    if (!(ww > 0.0) || !(rho > 0.0)) { return vec2<f32>(0.0, 1.0); }
+    t /= wl; mu /= ww; kf /= ww; ur /= ww; beta /= rho; rho /= ww; cap /= ww;
+    let d = wl / 3.14159265;
+    let nuk = mu / rho; let ath = kf / cap; let pr = nuk / ath;
+    var tfar = t;
+    if (wa > 0.0) { tfar = ta / wa; }
+    let ra = grav_norm() * abs(beta) * abs(tb - tfar) * d * d * d / (nuk * ath);
+    let sn = 0.6 + 0.387 * pow(max(ra, 1e-30), 1.0 / 6.0) / pow(1.0 + pow(0.559 / pr, 9.0 / 16.0), 8.0 / 27.0);
+    let nn = sn * sn;
+    let re = ur * d / nuk;
+    let nf = 0.3 + 0.62 * sqrt(max(re, 0.0)) * pow(pr, 1.0 / 3.0) / pow(1.0 + pow(0.4 / pr, 2.0 / 3.0), 0.25)
+        * pow(1.0 + pow(max(re, 1e-30) / 282000.0, 0.625), 0.8);
+    let nu = pow(nn * nn * nn + nf * nf * nf, 1.0 / 3.0);
+    // couche limite résolue (Nu < 2 D/dx) : la grille seule ; facteur raccordé jusqu'à Nu = 4 D/dx
+    let r = nu * P.dx / (2.0 * d);
+    if (!(r > 1.0 && nu < 1e30)) { return vec2<f32>(0.0, 1.0); }
+    var f = 1.0;
+    if (abs(tb - t) > 1e-6) { f = clamp((tb - tfar) / (tb - t), 1.0, 10.0); }
+    f = 1.0 + (f - 1.0) * min(r - 1.0, 1.0);
+    return vec2<f32>(nu / d, f);
 }
 @compute @workgroup_size(1)
 fn k_body_heat() {
@@ -765,7 +817,7 @@ fn k_body_heat() {
         let st = T_BH + u32(T[T_BH + 4u * k]); let cnt = u32(T[T_BH + 4u * k + 1u]);
         for (var e = 0u; e < BH_EMAX; e++) {
             if (e < cnt) {
-                let c = u32(T[st + 2u * e]);
+                let c = u32(T[st + 5u * e]);
                 S[O_bh_mark + c] = 0.0;
                 for (var g = 0u; g < P.ng; g++) { S[O_bh_tn + g * n + c] = tgrp(g, c); }
             }
@@ -780,13 +832,15 @@ fn k_body_heat() {
         // T_b' − T_b = Σ w (T − T_b) / (C_b + Σ w), petit devant T_b, est calculé à part (T − hi exact) : C_b T_b + Σ w T, puis
         // la division, en perdaient ~10 % à chaque pas
         let hi = S[O_btemp + k]; let lo = S[O_btemp + BH_NB + k];
+        var hw = vec2<f32>(0.0, 1.0);
+        if (on && cnt > 0u) { hw = bh_wall(k, st, cnt, hi + lo); }
         var num = 0.0; var den = capb; var nodes = 0u;
         for (var e = 0u; e < BH_EMAX; e++) {
             if (on && e < cnt) {
-                let c = u32(T[st + 2u * e]); let l = T[st + 2u * e + 1u];
+                let c = u32(T[st + 5u * e]); let l = T[st + 5u * e + 1u];
                 let open = bh_open(c);
                 for (var g = 0u; g < P.ng; g++) {
-                    let w = bh_w(c, g, l, open, kb, dt, dx2);
+                    let w = bh_w(c, g, l, open, kb, dt, dx2, hw);
                     if (w.x > 0.0) { num += w.x * ((S[O_bh_tn + g * n + c] - hi) - lo); den += w.x; nodes += 1u; }
                 }
             }
@@ -797,10 +851,10 @@ fn k_body_heat() {
             let s = hi + x;
             for (var e = 0u; e < BH_EMAX; e++) {
                 if (e < cnt) {
-                    let c = u32(T[st + 2u * e]); let l = T[st + 2u * e + 1u];
+                    let c = u32(T[st + 5u * e]); let l = T[st + 5u * e + 1u];
                     let open = bh_open(c);
                     for (var g = 0u; g < P.ng; g++) {
-                        let w = bh_w(c, g, l, open, kb, dt, dx2);
+                        let w = bh_w(c, g, l, open, kb, dt, dx2, hw);
                         if (w.x > 0.0) {
                             let t = S[O_bh_tn + g * n + c];
                             let d = (hi - t) + x;
@@ -820,7 +874,7 @@ fn k_body_heat() {
         let st = T_BH + u32(T[T_BH + 4u * k]); let cnt = u32(T[T_BH + 4u * k + 1u]);
         for (var e = 0u; e < BH_EMAX; e++) {
             if (e < cnt) {
-                let c = u32(T[st + 2u * e]);
+                let c = u32(T[st + 5u * e]);
                 if (S[O_bh_mark + c] > 0.5) { S[O_bh_mark + c] = 0.0; cell_sync(c); }
             }
         }

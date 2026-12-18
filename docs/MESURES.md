@@ -112,9 +112,9 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 | Sable de 2 mm dans l'eau à 0.84 U_mf (U_mf = 2.4 cm/s)  | contact 417 Pa                         | 411 Pa                                  | +1.5 %          | perte de charge à 0.5 %                                                       |
 | Air à travers une grille d'une maille (trous de 1 mm, 40 % ouverte) sous 20 Pa | 0.11402 m/s ; air en amont à 0.0002 K de l'ambiante | Ergun : 0.11402 m/s | exact | grille et membrane identiques, CPU et GPU (avant le 2026-12-07 : 0.126 m/s, air en amont +9.6 K, voir BUGFIXES.md) |
 | 15 cm d'eau posés sur une membrane, air dessous à 1 atm | eau gardée à 1e-6 près pendant 1 s | membrane étanche au liquide | — | une grille la laisse toute passer en 1 s ; CPU et GPU |
-| Sable de 2 mm dans l'air à 0.5 et 0.9 m/s               | 2073 et 732 Pa                         | 2074 et 768 Pa                          | 0 et −5 %       | U_mf = 1.08 m/s ; à 0.85 U_mf immobile, à 1.11 U_mf il monte de 4 cm en 0.5 s |
+| Sable de 2 mm dans l'air à 0.5 et 0.9 m/s               | 2073 et 732 Pa                         | 2074 et 768 Pa                          | 0 et −5 %       | U_mf = 1.08 m/s ; à 0.85 U_mf immobile, à 1.11 U_mf son centre de masse monte de 5.3 mm en 0.5 s (Ergun : ~4 mm) |
 | Lit au repos                                            | contact 1523 Pa                        | poids au-dessus : 1523 Pa               | exact           |                                                                               |
-| Lit fluidisé au-delà de U_mf                            | gonfle ×2, 4–6 m/s                     | ~×1.2, agitation modérée                | défaut connu    | une seule vitesse par maille (BUGFIXES.md)                                    |
+| Lit fluidisé à 1.3 U_mf (cuve de 40 cm, lit de 15 cm)   | +2 rangées, α 0.52–0.56 ; Δp 2330–2460 Pa | Ergun : +12 % (ε 0.40 → 0.46) ; poids 2340 Pa | ≈ 0 ; +0 à +5 % | depuis le 2026-12-18 (exposant de Rowe, dérive hors des lits qui percolent) ; ×2 avant |
 | Effondrement d'une colonne de sable 4 × 8 cm (φ = 32°)  | flancs à 17°, 3.0 cm de haut           | Lube et al. (2005) : ~17°, 3.5 cm       | 0° ; −14 %      | l'élan réel étale davantage le dépôt                                          |
 | Tas trop raide (50°)                                    | avalanche jusqu'à 28.9°                | sous l'angle de frottement (32°)        | —               | tas à 20° stable (\|u\| < 1e-4 m/s)                                           |
 | Conductivité de rayonnement à travers un tas de braises | 3.18 W/(m·K)                           | k_rad = 3.10 W/(m·K) (Damköhler)        | +2.6 %          | GPU à 0.2–0.3 %                                                               |
@@ -151,7 +151,7 @@ référence ; « sous-résolu » = résultat connu pour dépendre de la maille (
 | Choc frontal de deux disques                                   | restitution 0.799 ; quantité de mouvement × 0.9996         | 0.8 ; 1                                          | −0.1 % ; 0.04 %     |                                                                                                                                                                 |
 | Disque posé au fond, blocs empilés, bloc sur une étagère       | 2.6e-6 m/s ; 1e-5 m/s ; 0.00°                              | immobiles, à plat                                | —                   | aucun pas refait                                                                                                                                                |
 | Corps chaud et même carré en mailles solides d'acier           | refroidissements                                           | identiques                                       | 0.38 %              | 10 s, conduction seule ; énergie à 2.7e-4                                                                                                                       |
-| Échange d'un disque d'acier à 80 °C dans l'eau                 | h ≈ 250 W/(m²·K)                                           | Churchill–Chu (cylindre, régime établi) : ≈ 1400 | sous-résolu         | 10 mailles par diamètre : couche limite thermique (≈ 0.5 mm) plus fine que la maille                                                                            |
+| Échange d'un disque d'acier à 80 °C dans l'eau                 | h ≈ 1000 W/(m²·K)                                          | Churchill–Chu aux écarts du moment : 1230 à 1400 | −20 à −30 %         | 10 mailles par diamètre, loi de paroi (2026-12-18 ; 250 sans) ; GPU identique                                                                                   |
 
 ## 6. GPU (f32) face au CPU (f64)
 
@@ -223,5 +223,3 @@ S1 diffère autant (11.05 et 11.47 kg/m) que le CPU et le GPU (11.47 et 10.71).
 ## À mesurer
 
 - Rebond d'une sphère dans un liquide selon le nombre de Stokes (Gondret et al. 2002).
-- Convection naturelle autour d'un corps chaud à 20 mailles par diamètre (Churchill–Chu).
-- Lit fluidisé : expansion de Richardson–Zaki au-delà de U_mf.
