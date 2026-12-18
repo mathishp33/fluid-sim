@@ -55,7 +55,11 @@ détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : mé
 ### Corps rigides
 - **Échange d'un corps chaud par convection naturelle** : h ≈ 1000 W/(m²·K) pour 1230 à 1400 (disque d'acier dans l'eau, 10 mailles
   par diamètre, loi de paroi depuis le 2026-12-18, § 2) : la température de référence est celle des mailles du bord, corrigée par
-  celle des mailles à deux de plus — pas le fluide lointain de la corrélation.
+  celle des mailles à deux de plus — pas le fluide lointain de la corrélation. **À 20 mailles par diamètre, l'échange retombe à
+  409 W/(m²·K)** (`hot_disc_exchange_diag`) : la couche limite (≈ D/Nu = 0.5 mm) y vaut juste une demi-maille, la loi de paroi
+  s'efface (seuil Nu > 2 D/dx) et la grille seule ne la résout pas encore — il lui faudrait plusieurs mailles dans la couche.
+  Le seuil est trop strict ; l'élargir (couche de moins de 2 à 3 mailles) demande de ne pas l'appliquer aux corps où la
+  corrélation du cylindre n'a pas de sens (piston dans un tube : γ tombait à 1.374).
 - **Traînée d'un corps à 10 mailles par diamètre** : un disque fixe traîne 3 % trop peu à Re 20 (1.99 pour 2.05), un disque tiré
   4 % (1.96, MESURES.md) ; un disque libre qui sédimente dans l'huile va donc 3.7 % trop vite (traînée 1.91 d'après sa vitesse,
   ≈ 2.02 attendu à Re 20.7).

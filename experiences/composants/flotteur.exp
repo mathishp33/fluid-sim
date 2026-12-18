@@ -1,0 +1,17 @@
+# Composant : flotteur, bloc rectangulaire LIBRE de masse volumique RHO, de LARGEUR × HAUTEUR, lâché avec son centre en (X, Y) —
+# expériences « flotteurs_densites.exp », « houle_flotteur.exp ». Dans l'eau, il s'enfonce à l'équilibre de HAUTEUR × RHO / ρ_eau
+# (Archimède), s'il est assez large pour ne pas basculer.
+#   inclure "composants/flotteur.exp" avec NOM = "bouchon", X = 0.1, Y = 0.2, RHO = 240
+#
+# Relevés « corps "NOM" y », « corps "NOM" angle » ; colonne de mesure « NOM » : l'altitude de son centre (m).
+
+paramètre NOM = "flotteur"
+paramètre X = 0.1
+paramètre Y = 0.2
+paramètre LARGEUR = 0.06
+paramètre HAUTEUR = 0.03
+paramètre RHO = 500
+paramètre MATIERE = "acier"           # matériau (conductivité, couleur) ; sa masse volumique est RHO
+
+corps rect ($(X - LARGEUR/2), $(Y - HAUTEUR/2)) ($(X + LARGEUR/2), $(Y + HAUTEUR/2)) $MATIERE libre masse volumique $RHO nom "$NOM"
+mesurer : corps "$NOM" y comme $NOM

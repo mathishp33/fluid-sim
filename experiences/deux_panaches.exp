@@ -1,0 +1,13 @@
+# Deux panaches : deux plaques chauffantes de 4 cm, à 10 cm l'une de l'autre, au fond d'une salle d'air de 40 cm (400 W par mètre
+# de profondeur chacune). Leurs panaches montent, s'attirent (chacun aspire l'air entre eux) et finissent par se rejoindre en un
+# seul au-dessus d'elles.
+# Composant « composants/plaque_chauffante.exp » (deux fois). Colonnes : températures des plaques, de l'air en haut.
+#   phasme experience experiences/deux_panaches.exp
+
+départ scénario "cuve vide" grille 40 x 40 maille 1 cm
+inclure "composants/plaque_chauffante.exp" avec NOM = "gauche", X1 = 0.13, Y1 = 0, X2 = 0.17, Y2 = 0.01, PUISSANCE = 1e6
+inclure "composants/plaque_chauffante.exp" avec NOM = "droite", X1 = 0.23, Y1 = 0, X2 = 0.27, Y2 = 0.01, PUISSANCE = 1e6
+
+mesurer toutes les 0.25 s : max T dans rect (0, 0.3) (0.4, 0.31) comme "air en haut", T en (0.2, 0.2) comme "milieu"
+vidéo "panaches" 0.1 s température
+simuler 12 s

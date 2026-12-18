@@ -1,0 +1,16 @@
+# Composant : plaque d'acier chauffante (PUISSANCE en W/m³ dans tout son volume), posée de (X1, Y1) à (X2, Y2) — expériences
+# « casserole.exp », « deux_panaches.exp ». Sa puissance par mètre de profondeur vaut PUISSANCE × (X2 − X1) × (Y2 − Y1).
+#   inclure "composants/plaque_chauffante.exp" avec NOM = "feu", X1 = 0.05, Y1 = 0, X2 = 0.15, Y2 = 0.01, PUISSANCE = 2e5
+#
+# Colonne de mesure « NOM » : température moyenne de la plaque (K).
+
+paramètre NOM = "plaque"
+paramètre X1 = 0.05
+paramètre Y1 = 0
+paramètre X2 = 0.15
+paramètre Y2 = 0.01
+paramètre PUISSANCE = 2e5             # W/m³
+paramètre MATIERE = "acier"
+
+solide rect ($X1, $Y1) ($X2, $Y2) $MATIERE chauffant $PUISSANCE
+mesurer : moyenne T dans rect ($X1, $Y1) ($X2, $Y2) comme $NOM

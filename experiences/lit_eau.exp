@@ -1,0 +1,18 @@
+# Lit de sable fluidisé par l'eau : sable grossier (grains de 2 mm, lit de 8 cm sur une grille) dans une colonne d'eau, l'eau
+# entre par le fond à 1 cm/s, puis 4 cm/s. Vitesse minimale de fluidisation (Ergun, Wen & Yu) : U_mf ≈ 2.3 cm/s. À 1 cm/s, le lit
+# reste posé, traversé par l'eau ; à 4 cm/s, il se soulève et gonfle sans bulles, comme un lit fluidisé par un liquide (plus
+# régulièrement que par un gaz).
+# Composant « composants/lit_grille.exp ». Colonnes : haut et masse du lit.
+#   phasme experience experiences/lit_eau.exp
+
+matériaux "matériaux/sable_grossier.json"
+départ scénario "cuve vide" grille 16 x 40 maille 1 cm
+bord haut ouvert
+remplir partout avec "eau"
+inclure "composants/lit_grille.exp" avec NOM = "lit", X1 = 0, X2 = 0.16, Y1 = 0.01, HAUTEUR = 0.08, GRAINS = "sable grossier"
+
+mesurer toutes les 50 ms : max vitesse dans partout comme "vitesse"
+bord bas entrée (0, 0.01) "eau"
+simuler 2 s
+bord bas entrée (0, 0.04) "eau"
+simuler 3 s

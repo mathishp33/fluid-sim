@@ -1,0 +1,25 @@
+# Composant : cloison d'acier horizontale percée d'un orifice de largeur ORIFICE centré en XC, de X1 à X2 à la hauteur Y (épaisseur
+# EPAISSEUR) — expériences « sablier.exp », « vases_communicants.exp ». Avec VERTICALE = 1, la cloison est verticale, de Y1 à Y2 à
+# l'abscisse X, l'orifice centré en YC.
+#   inclure "composants/cloison_percee.exp" avec X1 = 0, X2 = 0.2, Y = 0.15, XC = 0.1, ORIFICE = 1 cm
+#
+# Zone nommée « NOM.orifice » (à fermer par « vanne zone "NOM.orifice" fermée »).
+
+paramètre NOM = "cloison"
+paramètre VERTICALE = 0
+paramètre X1 = 0
+paramètre X2 = 0.2
+paramètre Y = 0.15
+paramètre XC = 0.1
+paramètre X = 0.1
+paramètre Y1 = 0
+paramètre Y2 = 0.2
+paramètre YC = 0.05
+paramètre ORIFICE = 1 cm
+paramètre EPAISSEUR = 1 cm
+paramètre MATIERE = "acier"
+
+# (V = 1 : verticale ; les coins de la cloison et de l'orifice choisis par si(V − ½, verticale, horizontale))
+solide rect ($(si(VERTICALE - 0.5, X, X1)), $(si(VERTICALE - 0.5, Y1, Y))) ($(si(VERTICALE - 0.5, X + EPAISSEUR, X2)), $(si(VERTICALE - 0.5, Y2, Y + EPAISSEUR))) $MATIERE
+zone "$NOM.orifice" = rect ($(si(VERTICALE - 0.5, X, XC - ORIFICE/2)), $(si(VERTICALE - 0.5, YC - ORIFICE/2, Y))) ($(si(VERTICALE - 0.5, X + EPAISSEUR, XC + ORIFICE/2)), $(si(VERTICALE - 0.5, YC + ORIFICE/2, Y + EPAISSEUR)))
+effacer zone "$NOM.orifice"

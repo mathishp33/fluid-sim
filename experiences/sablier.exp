@@ -1,0 +1,16 @@
+# Sablier : du sable remplit la chambre du haut, séparée de celle du bas par une cloison percée d'un orifice de 1.5 cm. Le sable
+# s'écoule à débit constant, quelle que soit la hauteur de sable au-dessus (les voûtes du tas portent son poids : loi de Beverloo),
+# contrairement à l'eau d'un réservoir, dont le débit baisse avec la hauteur. Colonne « en bas » : masse de sable tombé (kg/m),
+# qui croît linéairement. Simulé : environ 10 kg/m par seconde (à ±20 % près d'une demi-seconde à l'autre) jusqu'à 2.5 s, puis
+# l'écoulement s'arrête à 27 kg/m tombés sur 32 : le reste demeure en talus sur la cloison, de part et d'autre de l'orifice,
+# à son angle de repos.
+# Composant « composants/cloison_percee.exp ».
+#   phasme experience experiences/sablier.exp
+
+matériaux "matériaux/sable.json"
+départ scénario "cuve vide" grille 30 x 70 maille 5 mm
+inclure "composants/cloison_percee.exp" avec NOM = "col", X1 = 0, X2 = 0.15, Y = 0.15, XC = 0.075, ORIFICE = 1.5 cm
+champ fraction "sable" formule "0.58" dans rect (0, 0.16) (0.15, 0.3)
+
+mesurer toutes les 50 ms : masse "sable" dans rect (0, 0) (0.15, 0.15) comme "en bas"
+simuler 4 s

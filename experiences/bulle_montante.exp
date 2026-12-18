@@ -1,0 +1,12 @@
+# Bulle d'air montante : une bulle de 2 cm (un cylindre, en 2D) lâchée au fond d'une colonne d'eau de 35 cm. Elle accélère, se
+# déforme en calotte et monte à une vitesse de l'ordre de 0.5 √(g D) ≈ 0.2 m/s ; sa traîne laisse des tourbillons.
+# Colonnes : sommet de la bulle (m), plus grande vitesse (m/s).
+#   phasme experience experiences/bulle_montante.exp
+
+départ scénario "cuve vide" grille 80 x 160 maille 2.5 mm
+remplir rect (0, 0) (0.2, 0.35) avec "eau"
+remplir disque (0.1, 0.04) rayon 1 cm avec "air"
+
+mesurer toutes les 10 ms : front "air" vers le haut dans rect (0, 0) (0.2, 0.34) comme "sommet", max vitesse dans partout comme "vitesse"
+vidéo "bulle" 10 ms phases
+simuler jusqu'à ce que front "air" vers le haut dans rect (0, 0) (0.2, 0.34) > 0.32 au plus 2 s

@@ -1,0 +1,16 @@
+# Vases communicants : deux chambres de 10 cm, reliées au fond par un orifice de 2 cm dans la cloison qui les sépare. L'eau, à
+# 20 cm à gauche et 5 cm à droite, passe d'une chambre à l'autre jusqu'à l'égalité des niveaux, 12.5 cm, en oscillant d'abord
+# autour (comme dans un tube en U), puis s'amortit par la perte de charge de l'orifice. Simulé : 12.2 / 14.9 cm à 0.5 s,
+# 12.6 / 13.0 cm à 3 s, 12.5 / 12.7 cm à 4 s.
+# Composant « composants/cloison_percee.exp » (vertical). Colonnes : niveaux à gauche et à droite (m).
+#   phasme experience experiences/vases_communicants.exp
+
+départ scénario "cuve vide" grille 42 x 50 maille 5 mm
+inclure "composants/cloison_percee.exp" avec NOM = "cloison", VERTICALE = 1, X = 0.1, Y1 = 0, Y2 = 0.25, YC = 0.015, ORIFICE = 2 cm
+remplir rect (0, 0) (0.1, 0.2) avec "eau"
+remplir rect (0.11, 0) (0.21, 0.05) avec "eau"
+effacer zone "cloison.orifice"
+remplir zone "cloison.orifice" avec "eau"
+
+mesurer toutes les 20 ms : front "eau" vers le haut dans rect (0, 0) (0.1, 0.25) comme "gauche", front "eau" vers le haut dans rect (0.11, 0) (0.21, 0.25) comme "droite"
+simuler 4 s

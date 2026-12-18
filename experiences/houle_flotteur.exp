@@ -1,0 +1,14 @@
+# Houle et flotteur : un batteur oscille au bout d'un bassin d'eau de 15 cm (période 1 s). La houle (longueur d'onde ≈ 1.1 m en
+# eau peu profonde : ω² = g k tanh(k h)) soulève et abaisse un flotteur de masse volumique 500, posé à 50 cm : il suit la surface
+# avec la période du batteur. Une plage en pente au fond du bassin amortit les vagues.
+# Composant « composants/flotteur.exp ». Colonnes : altitude du flotteur, hauteur d'eau au flotteur.
+#   phasme experience experiences/houle_flotteur.exp
+
+départ scénario "cuve vide" grille 120 x 30 maille 1 cm
+remplir rect (0, 0) (1.2, 0.15) avec "eau"
+solide polygone (0.85, 0) (1.2, 0) (1.2, 0.2) "acier"
+corps rect (0.02, 0) (0.04, 0.25) "acier" oscillation (0.06, 0) m/s période 1 s nom "batteur"
+inclure "composants/flotteur.exp" avec NOM = "flotteur", X = 0.5, Y = 0.158, RHO = 500, LARGEUR = 0.08, HAUTEUR = 0.02
+
+mesurer toutes les 20 ms : front "eau" vers le haut dans rect (0.6, 0) (0.61, 0.3) comme "surface"
+simuler 6 s

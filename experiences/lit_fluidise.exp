@@ -1,0 +1,24 @@
+# Lit fluidisé : sable grossier (grains de 2 mm, lit tassé de 15 cm) posé sur une grille au fond d'une cuve de 40 cm, soufflé par
+# le fond. La vitesse de l'air monte par paliers d'une seconde : 0.5, 0.9, 1.2 puis 1.4 m/s. La vitesse minimale de fluidisation
+# d'Ergun est 1.08 m/s.
+# Sous U_mf, le lit reste posé (haut du lit à 17.7 cm). L'air traverse ses pores et la perte de charge suit Ergun : 644 Pa à
+# 0.5 m/s (Ergun : 643), 1681 à 0.9 (1720).
+# Au-delà, la perte de charge plafonne vers le poids du lit (2340 Pa) : 2100 Pa à 1.2 m/s, 2510 à 1.4. Le lit gonfle : 18.7 cm,
+# puis 19.7 cm à 1.4 m/s, deux rangées, les 12 % d'Ergun (porosité de 0.40 à 0.46). Le sable reste dans la cuve.
+# Colonnes : « haut du lit » (front du sable, m), « sous le lit » et « au-dessus » (pression moyenne, Pa : leur écart est la perte
+# de charge), « vitesse » (la plus grande, m/s).
+# Maille de 1 cm : environ une minute de calcul.
+#   phasme experience experiences/lit_fluidise.exp
+
+départ scénario "Lit fluidisé (sable grossier soufflé par une grille)" grille 40 x 60 maille 1 cm
+
+mesurer toutes les 50 ms : front "sable grossier" vers le haut comme "haut du lit", moyenne p dans rect (0, 0.03) (0.4, 0.04) comme "sous le lit", moyenne p dans rect (0, 0.4) (0.4, 0.41) comme "au-dessus", max vitesse dans partout comme "vitesse"
+
+bord bas entrée (0, 0.5) "air"
+simuler 1 s
+bord bas entrée (0, 0.9) "air"
+simuler 1 s
+bord bas entrée (0, 1.2) "air"
+simuler 1 s
+bord bas entrée (0, 1.4) "air"
+simuler 1 s

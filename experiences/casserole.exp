@@ -1,0 +1,15 @@
+# Casserole : 12 cm d'eau dans un récipient de 20 cm, chauffée par une plaque d'acier au fond (2 kW par mètre de profondeur). L'eau
+# chauffée au contact monte en panaches, redescend le long des parois : la convection naturelle brasse la casserole. Bilan :
+# l'eau (≈ 24 kg/m) gagne 2000 / (24 × 4180) ≈ 0.02 K/s ; la plaque reste quelques kelvins au-dessus de l'eau.
+# Composant « composants/plaque_chauffante.exp ». Colonnes : température de la plaque, température moyenne de l'eau.
+#   phasme experience experiences/casserole.exp
+
+départ scénario "cuve vide" grille 44 x 34 maille 5 mm
+solide rect (0, 0) (0.01, 0.17) "acier"
+solide rect (0.21, 0) (0.22, 0.17) "acier"
+remplir rect (0.01, 0.01) (0.21, 0.13) avec "eau" à 20 °C
+inclure "composants/plaque_chauffante.exp" avec NOM = "plaque", X1 = 0, Y1 = 0, X2 = 0.22, Y2 = 0.01, PUISSANCE = 9.1e5
+
+mesurer toutes les 0.5 s : moyenne T dans rect (0.01, 0.01) (0.21, 0.12) comme "eau"
+vidéo "casserole" 0.25 s température
+simuler 20 s

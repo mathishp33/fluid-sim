@@ -1,0 +1,14 @@
+# Trois flotteurs de 6 × 3 cm, de masses volumiques 250, 500 et 800 kg/m³, lâchés à la surface de l'eau. Archimède : ils
+# s'enfoncent de 0.75, 1.5 et 2.4 cm, leurs centres se posent à 15.75, 15.0 et 14.1 cm du fond (eau à 15 cm). Ils oscillent puis
+# s'amortissent.
+# Composant « composants/flotteur.exp » (trois fois). Colonnes : altitude du centre de chaque flotteur (m).
+#   phasme experience experiences/flotteurs_densites.exp
+
+départ scénario "cuve vide" grille 80 x 50 maille 5 mm
+remplir rect (0, 0) (0.4, 0.15) avec "eau"
+inclure "composants/flotteur.exp" avec NOM = "liège", X = 0.08, Y = 0.165, RHO = 250
+inclure "composants/flotteur.exp" avec NOM = "sapin", X = 0.2, Y = 0.165, RHO = 500
+inclure "composants/flotteur.exp" avec NOM = "chêne", X = 0.32, Y = 0.165, RHO = 800
+
+mesurer toutes les 20 ms : stats
+simuler 3 s

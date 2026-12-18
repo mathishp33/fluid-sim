@@ -1,0 +1,16 @@
+# Conduction dans une barre : une barre d'acier de 5 cm, un bout tenu à 100 °C, l'autre à 0 °C, dans de l'air au repos (sans
+# pesanteur : pas de convection). La chaleur diffuse en L²/a ≈ 200 s (a = 1.2e-5 m²/s pour l'acier) vers le profil linéaire :
+# 75, 50 et 25 °C au quart, à la moitié et aux trois quarts. Simulé : 73.8, 50.0 et 26.2 °C — exactement le profil linéaire
+# entre les centres des mailles tenues à 100 °C et à 0 °C, distants de 5.25 cm. L'air, 1700 fois moins conducteur, n'en prend
+# presque rien.
+# Colonnes : températures au quart, au milieu, aux trois quarts (K).
+#   phasme experience experiences/conduction_barre.exp
+
+départ scénario "cuve vide" grille 32 x 12 maille 2.5 mm gravité 0
+solide rect (0.01, 0.0125) (0.0125, 0.0175) "acier" isotherme à 100 °C
+solide rect (0.0625, 0.0125) (0.065, 0.0175) "acier" isotherme à 0 °C
+solide rect (0.0125, 0.0125) (0.0625, 0.0175) "acier" à 20 °C
+pas max 0.5 s
+
+mesurer toutes les 10 s : T en (0.025, 0.015) comme "quart", T en (0.0375, 0.015) comme "milieu", T en (0.05, 0.015) comme "trois quarts"
+simuler 600 s

@@ -1,0 +1,24 @@
+# Composant : lit de grains tassé posé sur une grille (cellules spéciales qui arrêtent les grains et laissent passer le fluide) —
+# expériences « filtre_a_sable.exp », « lit_eau.exp ». Le lit occupe (X1, Y1 + EPAISSEUR) (X2, Y1 + EPAISSEUR + HAUTEUR), la grille
+# la rangée (X1, Y1) (X2, Y1 + EPAISSEUR). Les grains sont posés à la fraction COMPACITE, le reste de chaque maille garde son fluide.
+#   inclure "composants/lit_grille.exp" avec NOM = "lit", X1 = 0, X2 = 0.2, Y1 = 0.02, HAUTEUR = 0.1, GRAINS = "sable grossier"
+#
+# Zone nommée « NOM.grains » (le lit au départ). Colonnes de mesure : « NOM.haut » (front des grains vers le haut, m),
+# « NOM.masse » (masse des grains au-dessus de la grille, kg/m).
+
+paramètre NOM = "lit"
+paramètre X1 = 0
+paramètre X2 = 0.2
+paramètre Y1 = 0.02                  # bas de la grille (m)
+paramètre EPAISSEUR = 1 cm            # épaisseur de la grille
+paramètre HAUTEUR = 0.1               # hauteur du lit (m)
+paramètre GRAINS = "sable grossier"
+paramètre COMPACITE = 0.58            # fraction des grains dans le lit tassé
+paramètre TROUS = 2 mm
+paramètre OUVERTE = 0.4
+
+grille rect ($X1, $Y1) ($X2, $(Y1 + EPAISSEUR)) trous $TROUS ouverte $OUVERTE
+zone "$NOM.grains" = rect ($X1, $(Y1 + EPAISSEUR)) ($X2, $(Y1 + EPAISSEUR + HAUTEUR))
+champ fraction $GRAINS formule "$COMPACITE" dans zone "$NOM.grains"
+
+mesurer : front $GRAINS vers le haut dans rect ($X1, $Y1) ($X2, 100) comme "$NOM.haut", masse $GRAINS dans rect ($X1, $(Y1 + EPAISSEUR)) ($X2, 100) comme "$NOM.masse"

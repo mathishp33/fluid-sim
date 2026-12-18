@@ -1,0 +1,17 @@
+# Instabilité de Kelvin–Helmholtz : deux couches d'air qui glissent l'une sur l'autre à ±1 m/s (couche de cisaillement de 5 mm),
+# une ondulation de 10 cm pour l'amorcer. La couche s'enroule en tourbillons (les « chats » de Kelvin), qui grandissent et se
+# fusionnent deux à deux. Air chaud au-dessus (40 °C) pour voir le mélange sur la température.
+# Colonnes : plus grande vitesse verticale (m/s).
+#   phasme experience experiences/kelvin_helmholtz.exp
+
+départ scénario "cuve vide" grille 160 x 80 maille 2.5 mm gravité 0
+bord haut mur
+bord gauche ouvert
+bord droite ouvert
+champ T formule "293.15 + 10*(1 + tanh((y - 0.1)/0.005))" dans partout
+champ vx formule "tanh((y - 0.1)/0.005)" dans partout
+champ vy formule "0.02*sin(2*pi*x/0.1)*exp(-((y - 0.1)/0.01)^2)" dans partout
+
+mesurer toutes les 20 ms : max vy dans partout comme "vy max"
+vidéo "kelvin_helmholtz" 20 ms vorticité
+simuler 1 s

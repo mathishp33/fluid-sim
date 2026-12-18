@@ -291,6 +291,38 @@ mod tests {
         assert!((de / e0).abs() < 1e-12, "énergie : {de} J/m sur {e0}");
     }
 
+    /// Diagnostic : disque d'acier à 80 °C dans l'eau à 20 °C (même cuve que l'essai ci-dessous), MP_BH_CELLS mailles par diamètre
+    /// (10 par défaut) : coefficient d'échange de 4 à 8 s, et si la loi de paroi agit. `cargo test --release hot_disc_exchange_diag --
+    /// --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn hot_disc_exchange_diag() {
+        let n: usize = std::env::var("MP_BH_CELLS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+        let dx = 0.02 / n as f64;
+        let mut s = scene(&format!(
+            "départ scénario \"cuve vide\" grille {} x {} maille {dx} m
+             remplir rect (0, 0) (0.06, 0.07) avec \"eau\" à 20 °C
+             corps disque (0.03, 0.025) rayon 1 cm \"acier\" à 80 °C
+",
+            3 * n,
+            4 * n
+        ));
+        let mut at4 = None;
+        let mut wall = (0.0f64, 1.0f64);
+        while s.time < 8.0 && !s.diverged {
+            s.step();
+            if at4.is_none() && s.time >= 4.0 {
+                at4 = Some((s.time, s.bodies[0].temp));
+                wall = s.body_wall_h(0, &s.body_wall_nodes(0, &s.body_outline_cells(0)));
+            }
+        }
+        let (t4, tb4) = at4.unwrap();
+        let tb = s.bodies[0].temp;
+        let cap = s.body_heat_capacity(0);
+        let h = cap * (tb4 - tb) / (s.time - t4) / (std::f64::consts::PI * 0.02 * (0.5 * (tb4 + tb) - 293.15));
+        eprintln!("{n} mailles par diamètre : h = {h:.0} W/(m²·K) de 4 à 8 s ; loi de paroi à 4 s : Nu/D {:.0} 1/m (0 : grille seule), facteur {:.2} ; {} pas", wall.0, wall.1, s.step_count);
+    }
+
     #[test]
     fn a_hot_steel_disc_warms_the_water_which_rises_above_it() {
         // Disque d'acier fixe à 80 °C dans l'eau à 20 °C, sous la pesanteur : il cède sa chaleur, l'eau chauffée monte en panache

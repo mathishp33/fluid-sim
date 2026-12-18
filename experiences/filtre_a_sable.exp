@@ -1,0 +1,15 @@
+# Filtre à sable : 15 cm d'eau versés sur un lit de sable grossier (grains de 2 mm, 10 cm) posé sur une grille, fond ouvert sur
+# l'air. L'eau traverse le lit par percolation et s'écoule par le fond. Darcy seul (Kozeny : K ≈ 5e-9 m²) donnerait 12 cm/s au
+# départ, sous une charge de 25 cm sur 10 cm de lit ; à ce débit, le nombre de Reynolds des grains dépasse 100 et la traînée
+# inertielle d'Ergun freine nettement l'écoulement. Le lit, lui, reste en place : la grille arrête les grains.
+# Composant « composants/lit_grille.exp ». Colonnes : eau au-dessus du lit (kg/m), haut et masse du lit.
+#   phasme experience experiences/filtre_a_sable.exp
+
+matériaux "matériaux/sable_grossier.json"
+départ scénario "cuve vide" grille 20 x 30 maille 1 cm
+bord bas ouvert
+remplir rect (0, 0.03) (0.2, 0.28) avec "eau"
+inclure "composants/lit_grille.exp" avec NOM = "lit", X1 = 0, X2 = 0.2, Y1 = 0.02, HAUTEUR = 0.1, GRAINS = "sable grossier"
+
+mesurer toutes les 50 ms : masse "eau" dans rect (0, 0.13) (0.2, 0.3) comme "eau au-dessus"
+simuler jusqu'à ce que masse "eau" dans rect (0, 0.13) (0.2, 0.3) < 0.5 au plus 6 s

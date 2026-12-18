@@ -1,0 +1,16 @@
+# Instabilité de Rayleigh–Taylor : de l'eau posée sur de l'huile, plus légère. L'interface, légèrement ondulée (une longueur
+# d'onde de 20 cm), se creuse : l'eau descend en doigts, l'huile remonte en champignons. Croissance linéaire en e^(σ t),
+# σ = √(A g k) avec le nombre d'Atwood A = (ρ_eau − ρ_huile)/(ρ_eau + ρ_huile) : quelques par seconde, freinée par la viscosité de
+# l'huile et la tension de l'interface aux petites longueurs d'onde.
+# Colonnes : fronts de l'eau vers le bas et de l'huile vers le haut (m).
+#   phasme experience experiences/rayleigh_taylor.exp
+
+départ scénario "cuve vide" grille 40 x 80 maille 5 mm
+bord haut mur
+remplir rect (0, 0) (0.2, 0.2) avec "huile"
+remplir rect (0, 0.2) (0.2, 0.4) avec "eau"
+champ fraction "eau" formule "clamp((y - 0.2 - 0.005*cos(2*pi*x/0.2))/0.005 + 0.5, 0, 1)" dans rect (0, 0.19) (0.2, 0.21)
+
+mesurer toutes les 50 ms : front "eau" vers le bas comme "eau", front "huile" vers le haut comme "huile"
+vidéo "rayleigh_taylor" 50 ms phases
+simuler 4 s

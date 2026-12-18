@@ -1,0 +1,17 @@
+# Vidange de Torricelli : un réservoir de 28 cm de large, rempli de 19 cm d'eau, se vide par une fente de 1 cm au milieu de son
+# fond, ouverte à 0.2 s. La vitesse de sortie suit √(2 g h) et le niveau baisse comme h(t) = (√h₀ − C (a/A) √(g/2) t)² :
+# sans contraction (C = 1), le réservoir serait vide en 5.5 s ; avec la contraction du jet d'une fente à arête vive (C ≈ 0.61),
+# en 9 s. La racine de la masse d'eau (colonne « cuve », kg/m) décroît linéairement. Le fond du domaine est ouvert : l'eau
+# qui sort tombe dehors. Simulé : vide en 5.9 s, √m décroît de 1.1 (kg/m)^½ par seconde après la mise en vitesse — presque sans
+# contraction : une fente de deux mailles ne forme pas la veine contractée d'une vraie arête vive.
+# Composant « composants/reservoir.exp ».
+#   phasme experience experiences/vidange_torricelli.exp
+
+départ scénario "cuve vide" grille 80 x 90 maille 5 mm
+bord bas ouvert
+inclure "composants/reservoir.exp" avec NOM = "cuve", X1 = 0.05, Y1 = 0.15, X2 = 0.35, Y2 = 0.43, SORTIE = 1 cm
+remplir rect (0.06, 0.16) (0.34, 0.35) avec "eau"
+
+mesurer toutes les 0.1 s : stats
+à 0.2 s : vanne zone "cuve.sortie" ouverte
+simuler jusqu'à ce que masse "eau" dans zone "cuve.intérieur" < 1 au plus 12 s

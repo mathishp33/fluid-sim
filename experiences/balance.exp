@@ -1,0 +1,17 @@
+# Balance en équilibre instable : un fléau de 40 cm sur un pivot central porte deux blocs, l'un de 7800 kg/m³ à 6 cm du pivot,
+# l'autre deux fois plus léger (3900 kg/m³) à 12 cm de l'autre côté. Les moments s'équilibrent (m₁ d₁ = m₂ d₂), mais les blocs
+# posés dessus mettent le centre de masse au-dessus du pivot : l'équilibre est instable, comme un crayon sur sa pointe. Le moindre
+# écart grandit — d'abord imperceptible (0.6° à 0.3 s), puis le fléau bascule et vient sur sa butée de 15° vers 1.2 s. Une vraie
+# balance a son couteau au-dessus du centre de masse du fléau et de ses plateaux suspendus : elle revient à plat.
+# Colonnes : angle du fléau (°).
+#   phasme experience experiences/balance.exp
+
+départ scénario "cuve vide" grille 100 x 60 maille 5 mm
+solide rect (0.24, 0) (0.26, 0.15) "acier"
+corps rect (0.05, 0.16) (0.45, 0.17) "acier" libre masse volumique 1000 pivot (0.25, 0.165) nom "fléau"
+liaison articulation entre décor et "fléau" en (0.25, 0.165) butées -15 15
+corps rect (0.18, 0.1705) (0.2, 0.1905) "acier" libre masse volumique 7800 frottement 0.8 nom "lourd"
+corps rect (0.36, 0.1705) (0.38, 0.1905) "acier" libre masse volumique 3900 frottement 0.8 nom "léger"
+
+mesurer toutes les 10 ms : corps "fléau" angle comme "angle"
+simuler 1.5 s

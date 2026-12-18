@@ -1,0 +1,14 @@
+# Jet parabolique : une buse lance de l'eau à (1, 0.5) m/s depuis 20 cm de haut. Chaque goutte suit une parabole : elle touche
+# le sol après t = (0.5 + √(0.25 + 2 g 0.2))/g = 0.26 s, à 26 cm de la buse — la portée de x = v_x t. Le filet s'amincit en
+# accélérant et se brise en gouttes (instabilité de Plateau–Rayleigh).
+# Colonne « front au sol » : front de l'eau vers la droite le long du sol (m) — l'eau tombée s'étale ensuite : il dépasse le point
+# de chute (visible dans la vidéo) et atteint le bord du domaine en 0.4 s.
+#   phasme experience experiences/jet_parabolique.exp
+
+départ scénario "cuve vide" grille 100 x 60 maille 5 mm
+bord droite ouvert
+émetteur rect (0.01, 0.195) (0.015, 0.205) "eau" (1, 0.5)
+
+mesurer toutes les 20 ms : front "eau" vers la droite dans rect (0, 0) (0.5, 0.02) comme "front au sol"
+vidéo "jet" 20 ms phases
+simuler 1 s

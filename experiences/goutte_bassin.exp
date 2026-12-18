@@ -1,0 +1,13 @@
+# Goutte dans un bassin : une goutte d'eau de 2 cm lâchée à 15 cm au-dessus d'un bassin de 8 cm. Elle frappe la surface à
+# √(2 g h) ≈ 1.7 m/s, creuse un cratère, soulève une couronne, puis le cratère se referme en lançant un jet vers le haut
+# (jet de Worthington).
+# Colonnes : la plus haute eau (m), la plus grande vitesse (m/s).
+#   phasme experience experiences/goutte_bassin.exp
+
+départ scénario "cuve vide" grille 120 x 120 maille 2.5 mm
+remplir rect (0, 0) (0.3, 0.08) avec "eau"
+remplir disque (0.15, 0.24) rayon 1 cm avec "eau"
+
+mesurer toutes les 5 ms : front "eau" vers le haut dans rect (0.12, 0.09) (0.18, 0.3) comme "haut", max vitesse dans partout comme "vitesse"
+vidéo "goutte" 5 ms phases
+simuler 0.5 s

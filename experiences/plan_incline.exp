@@ -1,0 +1,13 @@
+# Roue sur un plan incliné à 30° : un disque d'acier de 2 cm de rayon roule sans glisser (frottement 0.8). Sans glissement, il
+# accélère à (2/3) g sin 30° = 3.27 m/s² le long de la pente (un tiers de l'énergie part dans la rotation), au lieu de g sin 30°
+# = 4.9 m/s² pour un bloc qui glisserait sans frottement : après 0.3 s, 0.98 m/s le long de la pente, vx = 0.85 m/s.
+# Simulé : vx = 0.845 m/s, rotation 2799 °/s (roulement sans glissement : v/r = 2795 °/s).
+# Colonnes : position, vitesse horizontale et rotation du disque.
+#   phasme experience experiences/plan_incline.exp
+
+départ scénario "cuve vide" grille 120 x 60 maille 5 mm
+corps polygone (0, 0) (0.433, 0) (0, 0.25) "acier" nom "rampe"
+corps disque (0.09, 0.2215) rayon 2 cm "acier" libre frottement 0.8 nom "roue"
+
+mesurer toutes les 10 ms : corps "roue" x, corps "roue" vx, corps "roue" rotation
+simuler 0.35 s

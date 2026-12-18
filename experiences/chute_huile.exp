@@ -1,0 +1,15 @@
+# Chute dans l'huile : deux disques de 1 cm de diamètre, l'un d'acier (7800 kg/m³), l'autre de verre (2500 kg/m³), lâchés dans une
+# colonne d'huile de 29 cm. La traînée freine chacun vers sa vitesse limite, où elle équilibre son poids déjaugé : l'acier, bien
+# plus lourd une fois déjaugé, tombe bien plus vite. Simulé : quand l'acier touche le fond (0.34 s), il va à 0.98 m/s, le verre à
+# 0.40 m/s ; l'huile est assez peu visqueuse pour que la traînée soit surtout inertielle (Reynolds de quelques centaines), et
+# l'acier, qui accélère encore, n'a pas tout à fait atteint sa vitesse limite.
+# Colonnes : altitudes et vitesses des deux disques.
+#   phasme experience experiences/chute_huile.exp
+
+départ scénario "cuve vide" grille 80 x 240 maille 1.25 mm
+remplir rect (0, 0) (0.1, 0.29) avec "huile"
+corps disque (0.03, 0.26) rayon 5 mm "acier" libre nom "acier"
+corps disque (0.07, 0.26) rayon 5 mm "verre" libre nom "verre"
+
+mesurer toutes les 10 ms : corps "acier" y, corps "acier" vy, corps "verre" y, corps "verre" vy
+simuler jusqu'à ce que corps "acier" y < 0.02 au plus 3 s

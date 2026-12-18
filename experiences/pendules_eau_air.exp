@@ -1,0 +1,14 @@
+# Deux pendules identiques (bras d'acier de 12 cm, lâchés à 30°) : l'un bat dans l'air, l'autre dans l'eau. Dans l'air, la période
+# est celle du pendule pesant, 2π √(2L/(3g)) = 0.57 s. Dans l'eau, la poussée d'Archimède allège le bras (g × (1 − 1000/7800)), la
+# masse ajoutée l'alourdit et le frottement l'amortit : il bat plus lentement et s'arrête en quelques battements.
+# Composant « composants/pendule.exp » (deux fois). Colonnes : angles des deux bras (°).
+#   phasme experience experiences/pendules_eau_air.exp
+
+départ scénario "cuve vide" grille 80 x 70 maille 5 mm
+remplir rect (0.2, 0) (0.4, 0.15) avec "eau"
+solide rect (0.195, 0) (0.205, 0.17) "acier"
+inclure "composants/pendule.exp" avec PX = 0.1, PY = 0.33, ANGLE = 30, NOM = "air"
+inclure "composants/pendule.exp" avec PX = 0.3, PY = 0.135, ANGLE = 30, NOM = "eau"
+
+mesurer toutes les 10 ms : corps "air" angle comme "air", corps "eau" angle comme "eau"
+simuler 3 s
