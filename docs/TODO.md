@@ -1,7 +1,7 @@
-# TODO — Simulation de fluide en Rust
+# TODO — Phasme
 
 Tous les points portent sur le solveur multiphasique : le monophasique n'est plus suivi depuis le 2026-11-26, il reste tel quel.
-Mis à jour le 2026-12-11. Ce qui est fait : FEATURES.md.
+Mis à jour le 2026-12-18. Ce qui est fait : FEATURES.md.
 À lire avec : PHYSICS.md (les lois de la simulation et l'architecture du solveur), MESURES.md (la simulation face aux références),
 BUGFIXES.md (défauts connus et corrigés), et les documents de conception SOLID.md (solides mobiles), GRANULAIRE.md (grains),
 MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
@@ -14,7 +14,8 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
 - Bords périodiques : les bords sont écrits en dur dans une quinzaine de modules du CPU et dans les noyaux du GPU, sans couche
   fantôme ; il faut une fonction de voisinage partagée par tous (étendue relevée dans BUGFIXES.md). La sortie convective a été
   essayée et écartée (mesures, BUGFIXES.md). Existent : mur glissant, adhérent ou mobile, bord ouvert à pression imposée
-  (hydrostatique de l'ambiant), entrées et sorties à vitesse imposée ; une couche éponge (cellules spéciales) absorbe les ondes.
+  (hydrostatique de l'ambiant) ou non réfléchissant, entrées et sorties à vitesse imposée, entrée et sortie libre supersoniques ;
+  une couche éponge (cellules spéciales) absorbe les ondes.
 
 ### Solides mobiles (voir SOLID.md ; étapes 0 à 4 et chaleur faites)
 - Une physique des corps meilleure, suites du bilan de volume des mailles balayées (2026-12-03) et du glissement des faces
@@ -26,10 +27,14 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
   sédimentation à +2.0 %), mais découvre la croissance apparente du corps aux pas suivants (C_a 1.08 à 1.15 au lieu de 0.95 à
   0.99) : les deux sont à reprendre ensemble, avec les faces surtout couvertes ; à grands pas, écart de température entre les
   rangées du gaz qu'un piston comprime (537 et 569 K).
-- GPU : les scènes avec des corps se calculent sur le CPU. Porter fractions et ouvertures des faces, couplage monolithique
-  pression–corps, fluide balayé, contacts et chaleur des corps (fin de l'étape 5) ; accord CPU / GPU.
-- Convection naturelle autour d'un corps sous-résolue à 10 mailles par diamètre (h ≈ 250 W/(m²·K) pour ≈ 1400 selon
-  Churchill–Chu) : mesurer à 20 mailles, revoir les ouvertures prudentes des faces pour le fluide chauffé au contact.
+- GPU : les corps fixes et à mouvement imposé y sont (2026-12-16, découpage hybride, SOLID.md § 8), avec la bande de mailles
+  relue autour des corps (2026-12-16) ; une scène qui a un corps libre se calcule sur le CPU. Reste : les corps libres (couplage
+  monolithique sur le GPU) ; les deux attentes de chaque pas d'un corps en mouvement, dt au milieu et la fin du pas (en 60 × 50,
+  le GPU reste 1.7 fois plus lent que le CPU) : piste, lancer la première moitié du pas suivant sans attendre la relecture de la
+  fin du précédent.
+- Échange d'un corps chaud : loi de paroi faite le 2026-12-18 (h ≈ 1000 W/(m²·K) pour 1230–1400 à 10 mailles par diamètre) ; à
+  20 mailles, 409 : le seuil d'entrée de la loi (couche limite sous une demi-maille) est trop strict. L'élargir à une couche de
+  2–3 mailles, sans l'appliquer aux corps qui ne sont pas des cylindres dans un écoulement (pistons).
 - Rebond dans un liquide selon le nombre de Stokes (Gondret et al. 2002) : à mesurer ; le film entre deux surfaces n'est pas
   résolu (pas de lubrification).
 - Grains : leur sédimentation ignore les corps (la fermeture les pousse hors du corps, mais ils n'y voient pas une paroi).
@@ -37,33 +42,30 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
   entre deux corps qui se traversent à plat — un bloc qui tombe dans l'eau sur un bloc d'un autre groupe s'arrête dessus, le
   liquide ne s'échappe que par les côtés (dans l'air, il le traverse) ; l'engrenage composé (deux roues sur un même axe, dont le
   fluide voit maintenant l'union) est à essayer.
-- Pendules articulés (double, triple pendule) : il manque les mécanismes à plusieurs degrés de liberté. Aujourd'hui un
-  mécanisme a un seul angle θ (pendule simple : période à 2e-5 près, SOLID.md § 8) et un corps libre ne tourne qu'autour d'un point
-  fixe (`pivot (x, y)`). À faire : des angles θ1 … θn ; une articulation entre deux pièces (le bras i tourne autour d'un point du
-  bras i − 1 : `pièce rect … articulée sur "P.bras1" en (x, y)`) ; les équations de Lagrange M(θ) θ̈ + termes de Coriolis = Q, de
-  matrice de masse n × n (aujourd'hui l'inertie ramenée à l'arbre, un nombre) ; pas de contact entre deux bras à leur charnière
-  (groupes de contact, faits). À comprendre d'abord : un pendule libre sur un pivot dans l'air ne garde pas son amplitude (bras
-  d'acier de 12 × 1 cm, maille de 1 cm, lâché à 40°) — il remonte à 40.7° puis 41.8° au bout de deux périodes à pas de 2.5 ms,
-  mais redescend à 39.5° puis 38.2° à pas de 1 ms ; bilan d'énergie du couplage d'un corps libre sur un pivot. Couplage au
-  fluide explicite comme aujourd'hui (forces de la dernière projection) : un bras léger dans
-  l'eau demandera peut-être le couplage monolithique des corps libres (masse ajoutée). Validation : petites oscillations d'un
-  double pendule aux deux fréquences propres (ω² = (2 ± √2) g/l pour deux masses égales au bout de bras égaux), énergie presque
-  gardée dans l'air ; triple pendule chaotique (deux départs écartés de 1e-6 rad qui divergent) ; amorti dans l'eau. Exemple
-  `experiences/triple_pendule.exp`.
-- Plus tard : bloc de glace qui fond, bûche qui brûle, autres liaisons (glissière entre deux corps, câble), butées, ressorts,
-  température non uniforme dans un corps (nombre de Biot élevé).
+- Mécanismes (faits le 2026-12-16, SOLID.md § 8) : liaisons entre corps libres ou au décor — articulation, glissière, pivot
+  glissant, soudure, tige, engrenage —, ressorts, cordes, amortisseurs, ressorts de torsion ; double pendule à ses deux modes
+  propres (−0.01 %), triple pendule dans l'eau, quadrilatère articulé, suspension ; commandes le 2026-12-17 (moteur, couple,
+  frottement sec, butées, rupture, `défaire liaison` ; `trebuchet.exp`). Suites : poulies et câbles qui s'enroulent, engrenages
+  à dents (par les contacts), ressorts implicites (un ressort raide borne aujourd'hui le pas), frottement de Coulomb proportionnel
+  à la charge de l'articulation (μ N r), corps libres et liaisons sur le GPU.
+- Plus tard : bloc de glace qui fond, bûche qui brûle, température non uniforme dans un corps (nombre de Biot élevé).
+
+### Acoustique et écoulements supersoniques (plan : FORLATER.md ; fait : FEATURES.md)
+- Miroir GPU du schéma θ, du bord absorbant, du micro et des solides lisses (S6) : ces scènes se calculent sur le CPU.
+- Parois inclinées dans un écoulement rapide : erreur de paroi du premier ordre (dièdre : β +2.3° à 6.25 mm ; col de tuyère −7 %).
+  Parois lisses GLISSANTES à ouvertures de faces (mailles coupées) ; la paroi lisse adhérente rétrécit un col.
+- θ = ½ neutre (aucun mode de la maille amorti) : 0.51 conseillé ; poids du schéma θ à pas variable (aujourd'hui constants).
+- Validations restantes (A5) : eau bulleuse, surface eau–air ; tube de Rijke : la grille chaude sous-maille est faite, mais le tube
+  reste muet en 2D (ses bouts rayonnent trop) — en axisymétrique.
+- Plus tard : 2D axisymétrique (tuyères, fusées), loi d'état NASG (chocs dans les liquides), gaz réel au-delà de 3000 K, son
+  lointain (Ffowcs Williams–Hawkings).
 
 ### Poudres, grains et feux (voir GRANULAIRE.md)
-- Lit fluidisé trop agité : au-delà de la vitesse minimale de fluidisation (juste, voir MESURES.md), le lit gonfle trop (×2 au lieu
-  de ~×1.2), s'agite trop (4–6 m/s, même à 1.11 U_mf) et sa perte de charge dépasse son poids de 2 à 3× ; dans une colonne étroite
-  il monte en bouchons qui sortent par le haut. Une seule vitesse par cellule : les paquets denses décollés de leur appui, étanches
-  (perméables, la percolation y laissait le mélange se resserrer sans limite), sont poussés comme des pistons. Essayés sans effet
-  notable : place des receveuses de la sédimentation comptée sur le bilan des cellules (un paquet décollé « pleut » d'un bloc),
-  viscosité de la phase dense fluidisée jusqu'à 2 Pa·s. Il faut un modèle à deux vitesses (gaz et grains, traînée entre les deux),
-  gros chantier.
+- Lit fluidisé : corrigé le 2026-12-18 (exposant de Rowe, dérive hors des lits qui percolent ; expansion d'Ergun, BUGFIXES.md
+  § 2). Restent les bulles de gaz d'un lit bouillonnant (au-delà de ~2 U_mf), qui demanderaient deux vitesses (gaz et grains).
 - Solidification : une seule température de fusion (pas d'intervalle liquidus–solidus : lave, cire) ; scénario « coulée de
   lave dans la mer » toujours écarté : le film de vapeur existe (2026-12-11), mais les traces de lave chauffées par la viscosité
-  (voir « Robustesse ») font des jets ; la neige fondante d'une eau
+  — corrigées le 2026-12-17 — ou le film de vapeur (voir « Robustesse ») font des jets ; la neige fondante d'une eau
   surfondue est faite de cristaux libres (pas de réseau de dendrites soudé : elle flotte et s'étale en courant de gravité, le front
   court deux fois plus vite le long de la surface) ; les liquides ne rayonnent pas (une lave à l'air refroidit bien trop lentement).
 - Allumer une charge FROIDE : le rayonnement du tas chauffe vite du bois (ou de la houille) froid posé sur les braises (1000 K au
@@ -71,9 +73,6 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
   du tas à 1 %, braises à 1250 K en 14 s) avant que ses gaz ne s'enflamment ; les scénarios partent donc d'un feu établi. Pistes :
   cheminée au-dessus du foyer (tirage), charge plus petite ou petit bois (morceaux de 5 mm : τ = 4 s au lieu de 66), séchage du
   bois.
-- Poches de combustible et d'air qui s'enflamment d'un coup dans une maille (braséro, feu de bois : pointes de 3000–3600 K,
-  ponctuelles) : le mélange froid hors de la flamme garde la cinétique globale ; il faudrait l'allumer progressivement (flamme
-  épaissie dans la poche) plutôt que d'un bloc.
 - Poudre noire : délai d'allumage d'un grain baigné de gaz chaud (aujourd'hui immédiat dès que le fluide dépasse 580 K ; vraie
   surface chauffée en ~1 ms à quelques dizaines de ms selon l'écoulement, nombre de Nusselt fonction de la vitesse) ; poudre dans un
   canon (charge confinée, jet à la bouche).
@@ -85,11 +84,10 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
   phases granulaires réagissent.
 
 ### Robustesse : contacts très chauds ↔ froids
-- Traces très visqueuses chauffées par la viscosité : μ de la maille = Σ α_k μ_k et Φ = μ |D|² partagée au prorata de α_k μ_k ;
-  une trace de lave (α = 2e-6) rend une maille d'air 750 fois plus visqueuse et prend presque toute sa chaleur visqueuse (traces à
-  3907 K, jets à 35 m/s, `hot_drop_into_water_diag`). Remède : une viscosité de mélange qui ne laisse pas une phase dispersée
-  dominer (Einstein : μ_air (1 + 2.5 α)) ; il touche toutes les mailles mixtes, à mesurer avec soin. C'est ce qui bloque la coulée
-  de lave dans la mer.
+- Traces très visqueuses : corrigé le 2026-12-17, seuils élargis le 2026-12-18 (loi de Taylor sous 1 %, BUGFIXES.md § 2). Restent,
+  dans le sillage d'une goutte de lave tombée dans l'eau, deux sauts de vitesse de 17 m/s : la viscosité implicite et la
+  projection, séparées, sur des faces d'air légères quand la pression saute (BUGFIXES.md § 1) ; remède : viscosité et pression
+  résolues ensemble sur ces faces. C'est ce qui bloque encore la coulée de lave dans la mer.
 - Ébullition en FILM (Leidenfrost) : faite dans une maille (2026-12-11, BUGFIXES.md). Reste entre mailles voisines (conduction
   harmonique, ≈ 460 W/(m²·K) à 2 mm, du même ordre que h_FB), et contre un corps rigide ou une paroi chaude.
 - Échange de chaleur entre groupes d'une cellule mixte : conduction de part et d'autre d'une interface supposée PLANE dans la
@@ -115,7 +113,7 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
   Gains à chercher : moins de noyaux par pas (fusion, moins d'itérations Newton / PCG / sous-pas lancées une à une), pas des noyaux
   plus rapides. À remesurer sur une carte dédiée (NVIDIA / AMD), et avec des grains (le frottement implicite et la percolation
   ajoutent des noyaux à chaque pas).
-- Suite de tests : environ 20 min sur la machine de développement libre (338 essais le 2026-12-11, exécutable de test en
+- Suite de tests : environ 26 min sur la machine de développement libre (395 essais le 2026-12-17, exécutable de test en
   release, le monophasique écarté : `--skip simulation::mono` ; jusqu'à 70 min la nuit, mémoire juste). Les comparaisons GPU
   calculent leur référence CPU sans tenir de jeton GPU. Le plus long : feu de charbon (référence CPU 84 s + GPU 49 s sur 1 s
   simulée), puis feu de bois, gel et fonte, colonne de sable, sable sur étagère (35 à 55 s chacun). La raccourcir encore : durées
@@ -160,31 +158,26 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
     face coupée (bord coupé au sens des volumes finis) ;
   - la chaleur passe encore par l'escalier : les mailles coupées restent fluides (fluide « mort », au repos, dans la forme), la
     conduction et l'échange avec le solide se font sur ses mailles entières ;
-  - d'autres formes (polygone, forme d'un corps), et un solide lisse qui se déplace (aujourd'hui, seule sa surface glisse ou
-    tourne).
+  - d'autres formes (forme d'un corps ; le polygone est fait), un bord lisse glissant, et un solide lisse qui se déplace
+    (aujourd'hui, seule sa surface glisse ou tourne).
 - Trémie : émetteur de grains à débit massique et à fraction choisie (sablier, charbon qui alimente un feu) ; l'émetteur
   remplit sa maille d'une seule phase, ce qui ne convient pas à une poudre (à vérifier).
 
 ### Bilans d'énergie et numérique (BUGFIXES.md § 1, « Numérique »)
-- Boîte emplie par une réserve à 3 bar : +0.2 % d'énergie (+531 J/kg en maille de 1 cm, +594 en 0.5 cm ; GPU +929 et +589),
-  indépendant de la maille et de l'énergie cinétique du schéma ; cause non trouvée. À 1.5 bar, l'écart tombe à +59 J/kg.
+- Boîte emplie par une réserve : écart de quelques 1e-4 h₀ (−284 à +277 J/kg selon la pression, la maille et le GPU) depuis
+  que l'énergie cinétique entrée dans les faces des murs est rendue en chaleur (2026-12-17 ; +531 J/kg à 3 bar avant) ; le reste,
+  de signe variable, est ouvert.
 - Évent de 2 × 2 mailles qui emplit une boîte : alterne ±100 m/s d'un pas à l'autre (79 % de la masse de ses mailles sort en un
   pas) ; bilan h₀ Δm inutilisable comme référence.
-- Jet d'une réserve un peu lent : 213 m/s au plus pour une réserve d'air à 1.5 bar dans 1 atm (Bernoulli : 234).
+- Jet d'une réserve trop lent (181 m/s pour 250 dans un tube, `reserve_tube_diag`) : cause trouvée le 2026-12-18 (la face de
+  sortie ne reçoit pas la quantité de mouvement qu'impose la pression totale ; BUGFIXES.md § 1) ; l'entrée à la vitesse de la face
+  donne 209 m/s mais défait le bilan d'enthalpie (−1.3 kJ/kg) : refaire avec elle le travail d'écoulement de la réserve.
 - Chaleur de la dissipation : à grand pas, le découpage viscosité implicite / projection perd jusqu'à 13 % de la puissance des
   parois près des bouts d'un canal (dt = 1 ms, ν dt/dx² = 20).
 
 ### Protocoles
-- Protocole : pouvoir modifier TOUS les paramètres de la simulation dans le protocole. Aujourd'hui, un protocole règle la grille,
-  la maille, la gravité, les matériaux, le calcul (CPU ou GPU), les bords, l'ambiant et le pas maximal (`pas max`) ; les autres
-  réglages du solveur ne se changent que dans la fenêtre multiphasique ou dans le code : nombres de Courant (`cfl`, `cfl_flame`),
-  tolérance et itérations de la pression et du frottement, lois actives (tension de surface, viscosité, conduction, changements
-  d'état, chimie, rayonnement, percolation), échange de chaleur entre phases, viscosité implicite, multigrille,
-  prédicteur-correcteur, nucléation, flamme épaissie et sous-pas de la flamme, limite de vitesse, énergie cinétique du schéma, …
-  Pistes : une commande `réglage <nom> = <valeur>` (au départ, et en action datée pour ceux qui peuvent changer en cours de
-  route), avec une table des réglages (nom en français, champ du solveur, unité, bornes, CPU / GPU) partagée avec la fenêtre ; un
-  nom inconnu ou une valeur hors bornes refusés à la lecture ; les réglages écrits dans la copie développée du protocole. Un
-  réglage n'est pas gardé dans un état sauvé (`kinetic_heat`, `#[serde(skip)]`) : à revoir en même temps.
+- Réglages : faits le 2026-12-17 (`réglage <nom> = <valeur>`, EXPERIENCES.md). Restent hors de la table : la croissance du pas
+  (×2) et la borne de gravité du pas (0.5 √(dx/g)), constantes ; la tolérance du Newton de la fermeture et ses 4 itérations.
 
 ### Fenêtre d'expérience
 - Filmer depuis la fenêtre d'expérience : un bouton qui enregistre la vue affichée, sans écrire de ligne (les protocoles ont
@@ -208,21 +201,24 @@ MULTIPHASE.md (solveur), EXPERIENCES.md (protocoles).
   contre 270.5 à dt ≤ 5e-6 ; 269 à dt ≤ 2e-5). Deux parts du 1er ordre : découpage de Lie diffusion ↔ réaction (raide : Strang perd
   son ordre ; réduit par les sous-pas `flame_thermo_substeps`) et couplage avec l'écoulement. Leviers : `cfl_flame` (borne de pas
   des flammes) et le prédicteur-correcteur.
-- Ondes de choc / détonations : le solveur de pression ne les gère pas, les explosions restent des déflagrations.
+- Ondes de choc / détonations : les explosions restent des déflagrations ; les chocs passent par le plan acoustique et
+  supersonique (section 1, FORLATER.md).
 - Dérive d'énergie pendant une explosion (jusqu'à ~5 % de la chaleur dégagée) : schéma en énergie interne, travail de pression
   discret. À remesurer depuis que l'énergie cinétique du schéma est rendue à l'énergie interne (2026-12-11).
 - Radicaux (OH, H, O) : en option (matériaux `combustion_radicaux`, 2026-12-10) ; sans eux, +28 K (H2–air) et +12 K (CH4–air)
   à l'équilibre adiabatique.
 - Suie : flammes de diffusion sans leur couleur jaune ni leur rayonnement.
 - Auto-allumage seulement approximatif (mécanismes globaux à une étape, facteurs A recalés sur la vitesse de flamme).
-- Jet de méthane : le pied de la flamme s'étale sur le fond à ~4 cm de la buse au lieu de s'accrocher à son bord.
+- Jet de méthane : le pied de la flamme s'étale sur le fond à ~4 cm de la buse au lieu de s'accrocher à son bord. Diagnostic du
+  2026-12-18 (BUGFIXES.md § 1) : pas d'oxygène au bord de la buse ; buse en tube surélevé essayée, sans accroche (mélange riche à
+  600 K au bord). Piste : modèle d'accroche au bord (chaleur rendue par le pied de la flamme à la lèvre), ou mailles de 1 mm.
 
 ### Matériaux
 - Plus d'exemples de matériaux : miel (il existe dans le monophasique, pas dans la bibliothèque multiphasique), cuivre (solide :
   corps et parois très conducteurs), …
 
 ### Mesures à compléter (voir MESURES.md, « À mesurer »)
-- Lit fluidisé face à l'expansion de Richardson–Zaki. (Front du barrage face à Martin & Moyce : fait, MESURES.md § 1.)
+- (Lit fluidisé face à l'expansion d'Ergun, front du barrage face à Martin & Moyce : faits, MESURES.md.)
 
 ### Autre
 - FLIP/PIC ?
