@@ -1,0 +1,40 @@
+
+départ scénario "Cuve" grille 64 x 32 maille 0.01 gravité 9.81
+
+bord haut ouvert
+
+mesurer toutes les 10 ms : P en (0.185, 0.165)
+
+émetteur rect (0.09, 0.10) (0.19, 0.09) "vapeur" (0, 0) m/s à 500 K à 2 bar
+
+
+solide rect (0.08, 0.08) (0.09, 0.17) "acier" adhérent isotherme 700 K
+solide rect (0.09, 0.08) (0.2, 0.09) "acier" adhérent isotherme 700 K
+solide rect (0.19, 0.09) (0.2, 0.16) "acier" adhérent isotherme 700 K
+solide rect (0.08, 0.17) (0.2, 0.18) "acier" adhérent isotherme 700 K
+
+clapet rect (0.19, 0.16) (0.2, 0.17) vers la droite seuil 3 bar
+
+paramètre NOM = "moteur"
+paramètre X = 0.30 # axe du vilebrequin (m)
+paramètre Y = 0.07
+paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
+paramètre BIELLE = 9 cm # entre les axes de la bielle
+paramètre ALESAGE = 4 cm
+paramètre PISTON = 2 cm # hauteur du piston
+paramètre CHAMBRE = 1 cm # hauteur de la chambre au point mort haut
+paramètre PAROI = 5 mm # parois du cylindre et culasse
+paramètre LUMIERE = 1 cm # largeur de la lumière de la culasse
+paramètre MATIERE = "acier"
+paramètre ANGLE = 0 # angle de départ depuis le point mort haut (°)
+paramètre ROTATION = 60 tr/min # vitesse de départ
+paramètre INERTIE = 0.5 # volant (kg·m par mètre de profondeur)
+paramètre COUPLE = "0" # couple appliqué (N) : formule en t, angle, tours, rotation (°/s)
+# calculés : la face de la culasse, le haut du piston au point mort bas
+paramètre HAUT = $(Y + RAYON + BIELLE + PISTON + CHAMBRE)
+paramètre BAS = $(Y + BIELLE - RAYON + PISTON)
+
+vilebrequin ($X, $Y) rayon $RAYON bielle $BIELLE $MATIERE alésage $ALESAGE piston $PISTON cylindre chambre $CHAMBRE paroi $PAROI angle $ANGLE libre rotation $ROTATION inertie $INERTIE couple $COUPLE nom $NOM
+
+
+simuler 10 s

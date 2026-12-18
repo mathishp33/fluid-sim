@@ -1,0 +1,96 @@
+\babel@toc {french}{}\relax 
+\contentsline {chapter}{Avant-propos}{iv}{chapter*.2}%
+\contentsline {paragraph}{Comment lire les équations.}{iv}{section*.3}%
+\contentsline {chapter}{\numberline {1}Les outils pour lire une loi physique}{1}{chapter.1}%
+\contentsline {section}{\numberline {1.1}Grandeurs, unités et dimensions}{1}{section.1.1}%
+\contentsline {section}{\numberline {1.2}Dérivées : décrire une évolution}{1}{section.1.2}%
+\contentsline {section}{\numberline {1.3}Gradient, divergence et laplacien}{1}{section.1.3}%
+\contentsline {section}{\numberline {1.4}Bilans et lois de conservation}{2}{section.1.4}%
+\contentsline {section}{\numberline {1.5}Flux}{2}{section.1.5}%
+\contentsline {section}{\numberline {1.6}Pression, masse volumique et température}{2}{section.1.6}%
+\contentsline {chapter}{\numberline {2}Le cadre : conserver masse, mouvement et énergie}{3}{chapter.2}%
+\contentsline {section}{\numberline {2.1}Pourquoi plusieurs équations ?}{3}{section.2.1}%
+\contentsline {section}{\numberline {2.2}Masse de chaque phase}{3}{section.2.2}%
+\contentsline {section}{\numberline {2.3}Quantité de mouvement : l'équation de Navier--Stokes}{3}{section.2.3}%
+\contentsline {section}{\numberline {2.4}Énergie interne}{4}{section.2.4}%
+\contentsline {section}{\numberline {2.5}Fermeture volumique : la pression remplit la maille}{4}{section.2.5}%
+\contentsline {section}{\numberline {2.6}Fractions volumiques}{4}{section.2.6}%
+\contentsline {section}{\numberline {2.7}Un modèle de mélange}{4}{section.2.7}%
+\contentsline {chapter}{\numberline {3}Matériaux : relier pression, température et propriétés}{5}{chapter.3}%
+\contentsline {section}{\numberline {3.1}Les équations d'état}{5}{section.3.1}%
+\contentsline {subsection}{\numberline {3.1.1}Gaz parfait}{5}{subsection.3.1.1}%
+\contentsline {subsection}{\numberline {3.1.2}Liquides : équation de Tait}{5}{subsection.3.1.2}%
+\contentsline {subsection}{\numberline {3.1.3}Dilatation thermique}{5}{subsection.3.1.3}%
+\contentsline {section}{\numberline {3.2}Capacités thermiques et énergie}{6}{section.3.2}%
+\contentsline {section}{\numberline {3.3}Viscosité et conductivité}{6}{section.3.3}%
+\contentsline {section}{\numberline {3.4}Diffusion moléculaire}{6}{section.3.4}%
+\contentsline {section}{\numberline {3.5}Compressibilité effective d'un mélange}{6}{section.3.5}%
+\contentsline {chapter}{\numberline {4}Écoulement : pression, viscosité et interfaces}{7}{chapter.4}%
+\contentsline {section}{\numberline {4.1}Équilibre hydrostatique}{7}{section.4.1}%
+\contentsline {section}{\numberline {4.2}Viscosité : frottement interne}{7}{section.4.2}%
+\contentsline {section}{\numberline {4.3}Tension superficielle}{7}{section.4.3}%
+\contentsline {section}{\numberline {4.4}Interfaces entre plusieurs liquides}{8}{section.4.4}%
+\contentsline {section}{\numberline {4.5}Pression implicite : idée de projection}{8}{section.4.5}%
+\contentsline {section}{\numberline {4.6}Parois et conditions de vitesse}{8}{section.4.6}%
+\contentsline {section}{\numberline {4.7}Bords ouverts}{8}{section.4.7}%
+\contentsline {chapter}{\numberline {5}Chaleur et transferts thermiques}{9}{chapter.5}%
+\contentsline {section}{\numberline {5.1}Conduction : loi de Fourier}{9}{section.5.1}%
+\contentsline {section}{\numberline {5.2}Travail de pression}{9}{section.5.2}%
+\contentsline {section}{\numberline {5.3}Dissipation visqueuse}{9}{section.5.3}%
+\contentsline {section}{\numberline {5.4}Échanges entre groupes thermiques}{9}{section.5.4}%
+\contentsline {section}{\numberline {5.5}Rayonnement thermique}{10}{section.5.5}%
+\contentsline {section}{\numberline {5.6}Ébullition en film et échange avec les grains}{10}{section.5.6}%
+\contentsline {section}{\numberline {5.7}Sources thermiques}{10}{section.5.7}%
+\contentsline {chapter}{\numberline {6}Changements d'état, chimie et combustion}{11}{chapter.6}%
+\contentsline {section}{\numberline {6.1}Chaleur latente}{11}{section.6.1}%
+\contentsline {section}{\numberline {6.2}Pression de vapeur saturante}{11}{section.6.2}%
+\contentsline {section}{\numberline {6.3}Ébullition, condensation et cavitation}{11}{section.6.3}%
+\contentsline {section}{\numberline {6.4}Évaporation dans un mélange gazeux}{12}{section.6.4}%
+\contentsline {section}{\numberline {6.5}Dissolution d'un gaz : loi de Henry}{12}{section.6.5}%
+\contentsline {section}{\numberline {6.6}Fusion et solidification}{12}{section.6.6}%
+\contentsline {section}{\numberline {6.7}Cinétique chimique}{12}{section.6.7}%
+\contentsline {section}{\numberline {6.8}Thermochimie et chaleur de réaction}{13}{section.6.8}%
+\contentsline {section}{\numberline {6.9}Combustion et flamme épaissie}{13}{section.6.9}%
+\contentsline {chapter}{\numberline {7}Grains, milieux poreux et corps rigides}{14}{chapter.7}%
+\contentsline {section}{\numberline {7.1}Grains : une phase dispersée}{14}{section.7.1}%
+\contentsline {section}{\numberline {7.2}Sédimentation et vitesse terminale}{14}{section.7.2}%
+\contentsline {section}{\numberline {7.3}Tassement et frottement granulaire}{14}{section.7.3}%
+\contentsline {section}{\numberline {7.4}Écoulement dans un milieu poreux}{14}{section.7.4}%
+\contentsline {section}{\numberline {7.5}Corps rigides : translation et rotation}{15}{section.7.5}%
+\contentsline {section}{\numberline {7.6}Contacts, ressorts et liaisons}{15}{section.7.6}%
+\contentsline {section}{\numberline {7.7}Couplage fluide--solide}{15}{section.7.7}%
+\contentsline {chapter}{\numberline {8}Bords et cellules spéciales : imposer une expérience}{16}{chapter.8}%
+\contentsline {section}{\numberline {8.1}Pourquoi des conditions aux limites ?}{16}{section.8.1}%
+\contentsline {section}{\numberline {8.2}Vitesse imposée et pression}{16}{section.8.2}%
+\contentsline {section}{\numberline {8.3}Entrées et sorties compressibles}{16}{section.8.3}%
+\contentsline {section}{\numberline {8.4}Objets fonctionnels dans le domaine}{16}{section.8.4}%
+\contentsline {section}{\numberline {8.5}Interpréter une couche éponge}{17}{section.8.5}%
+\contentsline {chapter}{\numberline {9}Méthodes numériques : transformer les équations en calcul}{18}{chapter.9}%
+\contentsline {section}{\numberline {9.1}Pourquoi discrétiser ?}{18}{section.9.1}%
+\contentsline {section}{\numberline {9.2}Volumes finis}{18}{section.9.2}%
+\contentsline {section}{\numberline {9.3}Grille MAC décalée}{18}{section.9.3}%
+\contentsline {section}{\numberline {9.4}Transport d'interface : VOF et PLIC}{18}{section.9.4}%
+\contentsline {section}{\numberline {9.5}Transport cohérent de la quantité de mouvement}{19}{section.9.5}%
+\contentsline {section}{\numberline {9.6}CFL et choix du pas de temps}{19}{section.9.6}%
+\contentsline {section}{\numberline {9.7}Explicite et implicite}{19}{section.9.7}%
+\contentsline {section}{\numberline {9.8}Newton et systèmes linéaires}{19}{section.9.8}%
+\contentsline {section}{\numberline {9.9}Gradient conjugué et multigrille}{19}{section.9.9}%
+\contentsline {section}{\numberline {9.10}Chimie raide et sous-pas}{20}{section.9.10}%
+\contentsline {section}{\numberline {9.11}Précision CPU et GPU}{20}{section.9.11}%
+\contentsline {chapter}{\numberline {10}Comment le solveur assemble les modèles}{21}{chapter.10}%
+\contentsline {section}{\numberline {10.1}L'état numérique}{21}{section.10.1}%
+\contentsline {section}{\numberline {10.2}Un pas de temps, dans l'ordre}{21}{section.10.2}%
+\contentsline {section}{\numberline {10.3}Pourquoi cet ordre ?}{21}{section.10.3}%
+\contentsline {section}{\numberline {10.4}Correction de pression et fermeture}{22}{section.10.4}%
+\contentsline {section}{\numberline {10.5}Grains et percolation dans la projection}{22}{section.10.5}%
+\contentsline {section}{\numberline {10.6}CPU parallèle et GPU}{22}{section.10.6}%
+\contentsline {section}{\numberline {10.7}Protocoles d'expérience}{22}{section.10.7}%
+\contentsline {chapter}{\numberline {11}Lire PHYSICS.md avec recul}{23}{chapter.11}%
+\contentsline {section}{\numberline {11.1}Ce que le fichier affirme}{23}{section.11.1}%
+\contentsline {section}{\numberline {11.2}Trois niveaux à distinguer}{23}{section.11.2}%
+\contentsline {section}{\numberline {11.3}Les hypothèses ont des conséquences}{23}{section.11.3}%
+\contentsline {section}{\numberline {11.4}Questions utiles pour évaluer un modèle}{23}{section.11.4}%
+\contentsline {section}{\numberline {11.5}Exemple de lecture : une goutte au repos}{24}{section.11.5}%
+\contentsline {section}{\numberline {11.6}Exemple de lecture : une goutte qui chauffe et s'évapore}{24}{section.11.6}%
+\contentsline {section}{\numberline {11.7}Parcours conseillé}{24}{section.11.7}%
+\contentsline {chapter}{Glossaire condensé}{25}{chapter*.4}%
