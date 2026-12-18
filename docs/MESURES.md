@@ -3,7 +3,7 @@
 Ce que vaut le simulateur, chiffres à l'appui : chaque ligne compare une grandeur calculée à une valeur de référence (solution
 exacte, corrélation, expérience publiée, bilan). Les chiffres viennent des essais de `cargo test --release` (solveur multiphasique
 CPU f64, sauf mention), dont le nom est donné quand il aide à les refaire ; le détail est dans MULTIPHASE.md, GRANULAIRE.md et
-SOLID.md. Mis à jour le 2026-12-16 (tube de Sod : masse de face unique).
+SOLID.md. Mis à jour le 2026-12-18 (tube de Sod : masse de face unique).
 
 Légende de la colonne « Écart » : **exact** = au chiffre imprimé ou à l'arrondi près ; un pourcentage = écart relatif à la
 référence ; « sous-résolu » = résultat connu pour dépendre de la maille (voir la colonne « Conditions »).

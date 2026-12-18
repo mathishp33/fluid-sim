@@ -2,7 +2,7 @@
 
 Les défauts du simulateur : d'abord ceux qui restent (symptôme, cause connue ou supposée, parade), puis ceux qui ont été corrigés,
 du plus récent au plus ancien (symptôme → cause → correction, avec le commit). Les chiffres de validation sont dans MESURES.md,
-les tâches à venir dans TODO.md. Mis à jour le 2026-12-17 ; les corrections d'avant le 2026-12-10 sont résumées en index ; le
+les tâches à venir dans TODO.md. Mis à jour le 2026-12-18 ; les corrections d'avant le 2026-12-10 sont résumées en index ; le
 détail des corrections de l'audit numérique (constats A1 à P7, N1 à N8 : méthodes comparées, mesures, essais) est dans AUDIT.md §
 5.
 

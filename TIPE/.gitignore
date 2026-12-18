@@ -1,0 +1,14 @@
+# fichiers produits par la compilation (TeXstudio, pdflatex, biber)
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.bbl
+*.bcf
+*.blg
+*.run.xml
+*.synctex.gz
+*.fls
+*.fdb_latexmk

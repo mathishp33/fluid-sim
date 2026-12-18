@@ -60,6 +60,8 @@ Voir GRANULAIRE.md.
 - Solidification eau ↔ glace (méthode enthalpique, Stefan) ; surfusion et front de dendrites ; cire et lave.
 - Fluidisation des lits de 1 mm et plus ; lits de grains fins perméables à deux pressions (fluide des pores, contacts).
 - Jet de méthane dont la flamme tient à l'air libre (bords ouverts à pression hydrostatique, combustion au rythme du mélange).
+- Lit fluidisé selon Ergun (2026-12-18) : exposant de Rowe juste, pas de dérive dans le squelette d'un lit qui percole ; au-delà
+  de U_mf, la perte de charge vaut le poids du lit et le lit gonfle de 12 % à 1.3 U_mf (`lit_fluidise.exp`, `lit_eau.exp`).
 
 ## Corps rigides et mécanismes (2026-11-24 → 12-17)
 
@@ -136,6 +138,9 @@ Voir SOLID.md.
 - Commandes des liaisons (2026-12-17, SOLID.md § 8) : moteur à vitesse imposée (rotation ou vérin de glissière, exact au 1e-9),
   couple ou force imposés, frottement sec collé-glissé (tient exactement sous f), butées et course (ressort unilatéral réglé sur
   le pas, rebond choisi), rupture au-delà d'une force et `défaire liaison` (aussi dans une règle) ; exemple `trebuchet.exp`.
+- Loi de paroi de l'échange de chaleur des corps (2026-12-18) : quand la couche limite est plus fine qu'une demi-maille,
+  corrélations du cylindre (Churchill–Chu, Churchill–Bernstein) ; disque chaud dans l'eau, h ≈ 1000 W/(m²·K) au lieu de 250 à
+  10 mailles par diamètre ; CPU et GPU.
 
 ## Bords et cellules spéciales
 
@@ -285,6 +290,11 @@ Voir EXPERIENCES.md.
 - Pression reconstruite aux faces (2026-12-17, FORLATER.md S5 b), CPU et GPU, `réglage pression_aux_faces` (oui par défaut) : la
   masse volumique transportée est celle de l'état de face, ρ(p_f, T_f), p_f reconstruite comme T_f (van Leer) ; problème
   « 1-2-3 » à 0.5 % en L1 (1.4 % avant), choc réfléchi de Mach 10 à 0.07 % de Rankine–Hugoniot (0.3 %).
+
+- Vingt et une expériences et quatre composants de plus (2026-12-18) : lit de grains sur une grille, plaque chauffante,
+  flotteur, cloison percée ; lits fluidisés, filtre à sable, casserole, panaches, flotteurs, houle, vidange de Torricelli,
+  Rayleigh–Taylor, goutte, bulle, Kelvin–Helmholtz, marche descendante, conduction, pendules dans l'air et l'eau, plan incliné,
+  balance instable, chute dans l'huile, sablier, jet parabolique, vases communicants (EXPERIENCES.md).
 
 ## Interface, matériaux, état
 

@@ -26,7 +26,14 @@ le mettre au point, ou en **ligne de commande**, sans affichage, pour enchaîner
 - `réglages.exp` : les réglages du solveur au premier `simuler`, en lignes `réglage` qui se relisent.
 
 Exemples : `experiences/barrage.exp`, `experiences/chauffage.exp` (balayage de trois températures), `experiences/champs.exp`
-(conditions initiales par formules). Des montages réutilisables — un cylindre de moteur, deux moteurs, un réservoir, une soupape, un
+(conditions initiales par formules). Par thème :
+- fluides : `goutte_bassin.exp`, `bulle_montante.exp`, `rayleigh_taylor.exp`, `kelvin_helmholtz.exp`, `marche_descendante.exp`,
+  `jet_parabolique.exp`, `vidange_torricelli.exp`, `vases_communicants.exp` ;
+- chaleur : `casserole.exp`, `deux_panaches.exp`, `conduction_barre.exp`, `rayleigh_benard.exp`, `tube_rijke.exp` ;
+- grains : `lit_fluidise.exp`, `lit_eau.exp`, `filtre_a_sable.exp`, `sablier.exp` ;
+- corps : `flotteurs_densites.exp`, `houle_flotteur.exp`, `pendules_eau_air.exp`, `plan_incline.exp`, `balance.exp`,
+  `chute_huile.exp`, `suspension.exp`, `trebuchet.exp`.
+Leurs en-têtes donnent la théorie attendue et les résultats relevés. Des montages réutilisables — un cylindre de moteur, deux moteurs, un réservoir, une soupape, un
 compresseur réglé, une chauffe par paliers — sont des **composants** (`experiences/composants/`), qu'une expérience inclut avec ses
 valeurs : voir « Composants » (§ 3).
 

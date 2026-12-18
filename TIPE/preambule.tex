@@ -1,0 +1,47 @@
+% Préambule : paquets, mise en page, macros
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{mathtools}
+\usepackage{physics}
+\usepackage{siunitx}
+\sisetup{locale = FR}
+
+\usepackage{graphicx}
+\graphicspath{{figures/}}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+
+\usepackage{geometry}
+\geometry{inner=3cm, outer=2.5cm, top=2.5cm, bottom=2.5cm}
+
+\usepackage[backend=biber, style=numeric, sorting=none]{biblatex}
+\addbibresource{bibliographie.bib}
+
+\usepackage{hyperref}
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=blue, urlcolor=blue}
+\usepackage[french]{cleveref}
+
+% ------------------------------------------ environnements
+\theoremstyle{definition}
+\newtheorem{definition}{Définition}[chapter]
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}[chapter]
+\newtheorem{lemme}{Lemme}[chapter]
+\theoremstyle{remark}
+\newtheorem*{remarque}{Remarque}
+
+% ------------------------------------------ macros
+\newcommand{\vect}[1]{\boldsymbol{#1}}   % vecteur
+\newcommand{\Dt}{\Delta t}               % pas de temps
+\newcommand{\Dx}{\Delta x}               % pas d'espace

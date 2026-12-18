@@ -1,0 +1,90 @@
+% TIPE — Phasme, simulation numérique multiphasique
+% Compilation : pdflatex → biber → pdflatex × 2 (TeXstudio : « Construire et voir »)
+\documentclass[12pt,a4paper,twoside,openright]{book}
+
+\input{preambule}
+
+\title{Simulation numérique multiphasique\\
+	\large Modélisation physique, méthodes numériques et architecture informatique}
+\author{}
+\date{\today}
+
+\begin{document}
+
+	\frontmatter
+	\include{pages/titre}
+	\include{pages/resume}
+	\include{pages/abstract}
+	\include{pages/remerciements}
+	\tableofcontents
+	\listoffigures
+	\listoftables
+	\include{pages/notations}
+
+	\mainmatter
+
+	% ------------------------------------------
+	\part{Présentation générale}
+	\label{part:presentation}
+	\include{presentation/01_introduction}
+	\include{presentation/02_le_simulateur_phasme}
+
+	% ------------------------------------------
+	\part{Fondements physiques}
+	\label{part:physique}
+	\include{physique/03_mecanique_des_fluides}
+	\include{physique/04_thermodynamique}
+	\include{physique/05_ecoulements_multiphasiques}
+	\include{physique/06_milieux_granulaires}
+	\include{physique/07_chimie_et_combustion}
+	\include{physique/08_corps_rigides_et_mecanismes}
+	\include{physique/09_ecoulements_compressibles_et_acoustique}
+
+	% ------------------------------------------
+	\part{Modélisation mathématique}
+	\label{part:modelisation}
+	\include{modelisation/10_equations_de_conservation}
+	\include{modelisation/11_fermeture_du_systeme}
+	\include{modelisation/12_representation_des_interfaces}
+	\include{modelisation/13_conditions_aux_limites}
+
+	% ------------------------------------------
+	\part{Méthodes numériques}
+	\label{part:numerique}
+	\include{numerique/14_discretisation_spatiale}
+	\include{numerique/15_transport}
+	\include{numerique/16_projection_et_pression}
+	\include{numerique/17_diffusion_implicite}
+	\include{numerique/18_couplage_multiphysique}
+	\include{numerique/19_stabilite_et_conservation}
+
+	% ------------------------------------------
+	\part{Architecture informatique}
+	\label{part:informatique}
+	\include{informatique/20_architecture_logicielle}
+	\include{informatique/21_structures_de_donnees}
+	\include{informatique/22_calcul_sur_gpu}
+	\include{informatique/23_langage_des_protocoles_d_experience}
+	\include{informatique/24_performances}
+
+	% ------------------------------------------
+	\part{Validation et applications}
+	\label{part:validation}
+	\include{validation/25_validation}
+	\include{validation/26_experiences_numeriques}
+	\include{validation/27_analyse_critique}
+	\include{validation/28_limites_et_perspectives}
+
+	% ------------------------------------------
+	\appendix
+	\part{Annexes}
+	\include{annexes/A_notations}
+	\include{annexes/B_parametres_physiques}
+	\include{annexes/C_demonstrations_mathematiques}
+	\include{annexes/D_algorithmes}
+	\include{annexes/E_langage_des_protocoles_reference}
+
+	\backmatter
+	\printbibliography[heading=bibintoc, title={Bibliographie}]
+
+\end{document}
