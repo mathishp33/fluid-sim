@@ -346,18 +346,110 @@ fn include_line(s: &str) -> Result<(String, Vec<(String, String)>), String> {
     Ok((file, args))
 }
 
+/// contenu exact d'un texte entièrement entre guillemets (espaces gardés)
+fn literal(t: &str) -> Option<&str> {
+    [('"', '"'), ('«', '»'), ('“', '”')].iter().find_map(|&(a, b)| {
+        let inner = t.strip_prefix(a)?.strip_suffix(b)?;
+        (!inner.contains(b)).then_some(inner)
+    })
+}
+
 /// valeur sans ses guillemets si elle n'est qu'un texte entre guillemets
 fn unquote(v: &str) -> &str {
     let t = v.trim();
-    for (a, b) in [('"', '"'), ('«', '»'), ('“', '”')] {
-        if t.len() >= a.len_utf8() + b.len_utf8() && t.starts_with(a) && t.ends_with(b) {
-            let inner = &t[a.len_utf8()..t.len() - b.len_utf8()];
-            if !inner.contains(b) {
-                return inner.trim();
+    literal(t).map_or(t, str::trim)
+}
+
+/// indices (en caractères) des caractères hors guillemets
+fn outside_quotes(cs: &[char]) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut close = None;
+    cs.iter().copied().enumerate().filter(move |&(_, c)| match close {
+        Some(q) => {
+            if c == q {
+                close = None;
             }
+            false
+        }
+        None => {
+            close = match c {
+                '"' => Some('"'),
+                '«' => Some('»'),
+                '“' => Some('”'),
+                _ => None,
+            };
+            close.is_none()
+        }
+    })
+}
+
+/// parenthèse qui ferme celle ouverte en `open`
+fn closing_paren(cs: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (k, c) in outside_quotes(&cs[open..]) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + k);
+                }
+            }
+            _ => {}
         }
     }
-    t
+    None
+}
+
+/// Concaténation `a + b + …` dont un terme au moins est une chaîne (littéral, paramètre entre guillemets, ou parenthèse qui en
+/// contient une). None : aucune chaîne, l'expression est un calcul. Dans une concaténation, un paramètre seul s'écrit tel quel et
+/// tout autre terme est calculé : « "p" + i + 1 » donne « p21 », « "p" + (i + 1) » donne « p3 ».
+fn concat(expr: &str, scope: &Scope) -> Option<Result<String, String>> {
+    let cs: Vec<char> = expr.chars().collect();
+    let (mut terms, mut start, mut depth) = (vec![], 0, 0i32);
+    for (i, c) in outside_quotes(&cs) {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '+' if depth == 0 => {
+                terms.push(cs[start..i].iter().collect::<String>());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    terms.push(cs[start..].iter().collect());
+    let value = |t: &str| scope.iter().find(|(n, _)| n == t.trim_start_matches('$')).map(|(_, v)| v.trim());
+    let strings: Vec<Option<Result<String, String>>> = terms
+        .iter()
+        .map(|t| {
+            let t = t.trim();
+            if let Some(x) = literal(t).or_else(|| value(t).and_then(literal)) {
+                return Some(Ok(x.to_string()));
+            }
+            let g: Vec<char> = t.chars().collect();
+            if g.first() == Some(&'(') && closing_paren(&g, 0) == Some(g.len() - 1) {
+                return concat(&g[1..g.len() - 1].iter().collect::<String>(), scope);
+            }
+            None
+        })
+        .collect();
+    if strings.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut out = String::new();
+    for (t, x) in terms.iter().zip(strings) {
+        let t = t.trim();
+        let piece = x.unwrap_or_else(|| match value(t) {
+            Some(v) => Ok(v.to_string()),
+            None if t.is_empty() => Err(format!("$({expr}) : il manque un terme autour d'un « + »")),
+            None => eval(t, scope).map(fmt_value),
+        });
+        match piece {
+            Ok(p) => out.push_str(&p),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    Some(Ok(out))
 }
 
 fn unknown(name: &str, scope: &Scope) -> String {
@@ -366,7 +458,7 @@ fn unknown(name: &str, scope: &Scope) -> String {
 }
 
 /// `$NOM` et `$(expression)` remplacés dans le code d'une ligne (pas dans son commentaire) : `$NOM` par sa valeur telle qu'écrite
-/// (entre guillemets, sans ses guillemets), `$(…)` par la valeur de l'expression
+/// (entre guillemets, sans ses guillemets), `$(…)` par la valeur de l'expression (calcul, ou concaténation de chaînes)
 pub(crate) fn substitute(line: &str, scope: &Scope) -> Result<String, String> {
     if !line.contains('$') {
         return Ok(line.to_string());
@@ -394,26 +486,31 @@ pub(crate) fn substitute(line: &str, scope: &Scope) -> Result<String, String> {
             continue;
         }
         if cs.get(i + 1) == Some(&'(') {
-            let mut depth = 0;
-            let mut j = i + 1;
-            while j < cs.len() {
-                match cs[j] {
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                j += 1;
-            }
-            if j >= cs.len() {
-                return Err("« $( » sans sa parenthèse fermante".into());
-            }
+            let Some(j) = closing_paren(&cs, i + 1) else { return Err("« $( » sans sa parenthèse fermante".into()) };
             let expr: String = cs[i + 2..j].iter().collect();
-            out.push_str(&fmt_value(eval(&expr, scope)?));
+            match concat(&expr, scope) {
+                None => out.push_str(&fmt_value(eval(&expr, scope)?)),
+                Some(r) => {
+                    let text = r?;
+                    // déjà entre guillemets dans la ligne : le texte seul ; sinon avec ses guillemets
+                    let (open, end) = match close {
+                        Some(q) => (None, q),
+                        None if text.contains('"') => (Some('«'), '»'),
+                        None => (Some('"'), '"'),
+                    };
+                    if text.contains(end) {
+                        return Err(format!("$({expr}) : le texte « {text} » contient le guillemet qui devrait le fermer"));
+                    }
+                    match open {
+                        Some(o) => {
+                            out.push(o);
+                            out.push_str(&text);
+                            out.push(end);
+                        }
+                        None => out.push_str(&text),
+                    }
+                }
+            }
             i = j + 1;
             continue;
         }
@@ -494,10 +591,23 @@ mod tests {
         assert_eq!(substitute("x $(2*$N + 1e-3) # $INCONNU en commentaire", &s).unwrap(), "x 6.001 # $INCONNU en commentaire");
         assert_eq!(substitute("prix en $ : 3", &s).unwrap(), "prix en $ : 3");
         assert!(substitute("disque ($Y, 0)", &s).unwrap_err().contains("« $Y » inconnue"));
-        assert!(substitute("$(NOM + 1)", &s).unwrap_err().contains("pas un nombre"));
+        assert!(substitute("$(NOM * 2)", &s).unwrap_err().contains("pas un nombre"));
         assert!(substitute("$(X + 1 cm)", &s).unwrap_err().contains("unités SI"));
         assert_eq!(fmt_value(0.1 + 0.2), "0.3");
         assert_eq!(fmt_value(-0.0), "0");
+    }
+
+    #[test]
+    fn concatenation() {
+        let s = scope(&[("NOM", "\"moteur\""), ("i", "2")]);
+        let sub = |l: &str| substitute(l, &s).unwrap();
+        assert_eq!(sub("nom $(NOM + \" gauche\")"), "nom \"moteur gauche\"");
+        assert_eq!(sub("nom $(NOM + \"_\" + (i + 1))"), "nom \"moteur_3\"");
+        assert_eq!(sub("nom $(NOM + i + 1)"), "nom \"moteur21\"");
+        assert_eq!(sub("nom \"$(NOM + \".a\")\""), "nom \"moteur.a\"");
+        assert_eq!(sub("nom $($NOM + \" (#1)\") # c"), "nom \"moteur (#1)\" # c");
+        assert_eq!(sub("x $(i + 1)"), "x 3");
+        assert!(substitute("$(NOM + )", &s).is_err());
     }
 
     #[test]

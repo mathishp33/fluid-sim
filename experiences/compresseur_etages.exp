@@ -1,0 +1,31 @@
+départ scénario "Cuve" grille 50 x 40 maille 0.005 gravité 9.81
+
+# MESURE : pression limite à la sortie du 3ème étage est 8 bar
+
+bord haut ouvert
+
+inclure "composants/compresseur.exp" avec NOM = "comp_e_1"; X = 0.03; Y = 0.05; COUPLE = "10"; ALESAGE = 4 cm; RAYON = 2 cm; BIELLE = 6 cm
+inclure "composants/compresseur.exp" avec NOM = "comp_e_2"; X = 0.08; Y = 0.06; COUPLE = "20"; ALESAGE = 3 cm; RAYON = 2 cm; BIELLE = 5 cm
+inclure "composants/compresseur.exp" avec NOM = "comp_e_3"; X = 0.12; Y = 0.07; COUPLE = "30"; ALESAGE = 2 cm; RAYON = 2 cm; BIELLE = 4 cm
+
+solide rect (0.005, 0.155) (0.01, 0.175) "acier" à 293.15 K
+solide rect (0.015, 0.155) (0.02, 0.175) "acier" à 293.15 K
+
+solide rect (0.04, 0.155) (0.045, 0.175) "acier" à 293.15 K
+solide rect (0.07, 0.155) (0.075, 0.175) "acier" à 293.15 K
+solide rect (0.04, 0.175) (0.075, 0.18) "acier" à 293.15 K
+solide rect (0.085, 0.155) (0.09, 0.175) "acier" à 293.15 K
+solide rect (0.115, 0.155) (0.12, 0.175) "acier" à 293.15 K
+solide rect (0.085, 0.175) (0.12, 0.18) "acier" à 293.15 K
+solide rect (0.12, 0.155) (0.125, 0.175) "acier" à 293.15 K
+solide rect (0.12, 0.175) (0.165, 0.18) "acier" à 293.15 K
+solide rect (0.16, 0.105) (0.165, 0.175) "acier" à 293.15 K
+solide rect (0.135, 0.1) (0.165, 0.105) "acier" à 293.15 K
+solide rect (0.055, 0.09) (0.06, 0.095) "acier" à 293.15 K
+solide rect (0.1, 0.09) (0.105, 0.095) "acier" à 293.15 K
+
+mesurer toutes les 10 ms : moyenne pression dans rect (0.047, 0.173) (0.0675, 0.157) comme "P étage 1", moyenne pression dans rect (0.0925, 0.1725) (0.1125, 0.1575) comme "P étage 2", moyenne pression dans rect (0.1375, 0.1725) (0.1575, 0.1075) comme "P étage 3", vilebrequin "comp_e_1" rotation comme "v rot étage 1", vilebrequin "comp_e_2" rotation comme "v rot étage 2", vilebrequin "comp_e_3" rotation comme "v rot étage 3"
+
+simuler jusqu'à ce que vilebrequin "comp_e_3" rotation < 0 au plus 0.5 s
+
+

@@ -11,20 +11,20 @@
 # sur une face de maille (0.075 avec des mailles de 5 mm).
 
 paramètre NOM = "moteur"
-paramètre X = 0.075                   # axe du vilebrequin (m)
+paramètre X = 0.075 # axe du vilebrequin (m)
 paramètre Y = 0.05
-paramètre RAYON = 2 cm                # rayon de manivelle : la course vaut deux rayons
-paramètre BIELLE = 6 cm               # entre les axes de la bielle
+paramètre RAYON = 2 cm # rayon de manivelle : la course vaut deux rayons
+paramètre BIELLE = 6 cm # entre les axes de la bielle
 paramètre ALESAGE = 4 cm
-paramètre PISTON = 1 cm               # hauteur du piston
-paramètre CHAMBRE = 1 cm              # hauteur de la chambre au point mort haut
-paramètre PAROI = 5 mm                # parois du cylindre et culasse
-paramètre LUMIERE = 1 cm              # largeur de la lumière de la culasse
+paramètre PISTON = 1 cm # hauteur du piston
+paramètre CHAMBRE = 1 cm # hauteur de la chambre au point mort haut
+paramètre PAROI = 5 mm # parois du cylindre et culasse
+paramètre LUMIERE = 1 cm # largeur de la lumière de la culasse
 paramètre MATIERE = "acier"
-paramètre ANGLE = 0                   # angle de départ depuis le point mort haut (°)
-paramètre ROTATION = 0 tr/min         # vitesse de départ
-paramètre INERTIE = 0.5               # volant (kg·m par mètre de profondeur)
-paramètre COUPLE = "0"                # couple appliqué (N) : formule en t, angle, tours, rotation (°/s)
+paramètre ANGLE = 0 # angle de départ depuis le point mort haut (°)
+paramètre ROTATION = 0 tr/min # vitesse de départ
+paramètre INERTIE = 0.5 # volant (kg·m par mètre de profondeur)
+paramètre COUPLE = "0" # couple appliqué (N) : formule en t, angle, tours, rotation (°/s)
 # calculés : la face de la culasse, le haut du piston au point mort bas
 paramètre HAUT = $(Y + RAYON + BIELLE + PISTON + CHAMBRE)
 paramètre BAS = $(Y + BIELLE - RAYON + PISTON)

@@ -3,7 +3,7 @@
   "height": 200,
   "dx": 0.01,
   "gravity": 9.81,
-  "precision": 10,
+  "precision": 2,
   "left_boundary": {
     "boundary_type": "Wall",
     "velocity_x_ms": 0.0,
@@ -36,7 +36,7 @@
     "offset": 1,
     "temperature": 293.15
   },
-  "mp_scenario": 5,
+  "mp_scenario": 9,
   "materials": {
     "fluids": [
       {

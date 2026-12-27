@@ -1,0 +1,21 @@
+départ scénario "Cuve" grille 60 x 100 maille 0.005 gravité 9.81
+
+matériaux "matériaux\combustion.json"
+
+mesurer toutes les 10 ms : T en (0.1125, 0.0925), fraction "dioxyde de carbone" en (0.1125, 0.0925), fraction "oxygène" en (0.1125, 0.0925), fraction "méthane" en (0.1125, 0.0925)
+
+bord haut ouvert
+bord gauche ouvert
+bord droite ouvert
+bord bas ouvert
+
+solide rect (0.11, 0) (0.15, 0.06) "acier" à 1200 K
+émetteur rect (0.11, 0.06) (0.12, 0.07) "méthane" (0, 0.5) m/s à 1200 K
+
+simuler 0.05 s
+
+allumer rect (0.11, 0.07) (0.12, 0.09) à 1500 K
+
+vidéo "flamme" 40 ms flamme 
+
+simuler 1.0 s
